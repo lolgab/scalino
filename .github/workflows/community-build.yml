@@ -1,0 +1,83 @@
+name: Community build
+
+# Compiles the test sources of macro libraries with scalino (tests/community-build/run.sh), so their
+# macros run on scalino-dotc's interpreter. Too slow for every push, so it runs after CI succeeds on
+# main, testing the dist that run built, and on demand.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      libs:
+        description: Libraries to build, space separated (default every tests/community-build/libs/*.sh)
+        required: false
+      run-id:
+        description: CI run whose dist-linux-x86_64 to test (default the latest successful one on main; artifacts last a day)
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: community-build
+  cancel-in-progress: true
+
+jobs:
+  community-build:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Pick the CI run
+        id: run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run-id }}
+        run: |
+          if [[ -z "$RUN_ID" ]]; then
+            RUN_ID="$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --status success \
+              --limit 1 --json databaseId -q '.[0].databaseId')"
+          fi
+          echo "id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-linux-x86_64
+          path: ${{ runner.temp }}
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+
+      - name: Unpack dist
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C dist -xzf "$RUNNER_TEMP/dist.tgz"
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/coursier
+          key: community-build-${{ hashFiles('tests/community-build/libs/*.sh') }}
+          restore-keys: community-build-
+
+      - name: Community build
+        shell: bash
+        env:
+          LIBS: ${{ inputs.libs }}
+        # shellcheck disable=SC2086 # $LIBS is a list
+        run: ./tests/community-build/run.sh -j 2 $LIBS
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: community-build-logs
+          path: .build-work/community-build/logs
+          retention-days: 14

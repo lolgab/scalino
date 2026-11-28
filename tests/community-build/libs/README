@@ -1,0 +1,27 @@
+One file per library, sourced by ../run.sh. The file name is the library's name in the build.
+
+  # one line: which macros the library has
+  REPO=owner/name               GitHub repository
+  TAG=v1.2.3                    release tag; the published version DEPS use, so tests match the jars
+  SOURCES=(core/src/test/scala core/src/test/scala-3)
+                                test directories, relative to the checkout. They become main-scope
+                                sources of the generated project (only .scala files are kept)
+  DEPS=(org::lib::1.2.3 org.scalameta::munit::1.3.6)
+                                the library itself plus what its tests need. `::` resolves the Scala
+                                Native artifact (Scala.js with PLATFORM=js)
+  EXCLUDE=(core/src/test/scala/a/JvmOnlySpec.scala)
+                                optional, find -path patterns relative to the checkout (`*` matches
+                                across `/`). Say why above each one. Exclude what does not depend on
+                                the macros working: unpublished modules, JVM-only APIs, code that
+                                Scala 3.10 itself rejects
+  OPTIONS=(-Xmax-inlines:64)    optional extra scalac options (after -source:3.9-migration -nowarn),
+                                one token each: -pagewidth:80, not -pagewidth 80
+  SOURCE_LEVEL=3.3              optional, replaces -source:3.9-migration
+  EXTRA='package x ...'         optional Scala source added to the project, for what the library's
+                                build generates (sbt-buildinfo and the like)
+  TIMEOUT=1800                  optional, seconds before the compile is killed (default 1200)
+  PLATFORM=js                   optional, for libraries with no Scala Native artifact
+  XFAIL="why"                   optional: expected to fail, with the reason (an interpreter gap)
+
+A new library should pass `run.sh --baseline <name>` (the same project compiled by scala-cli on the
+JVM, where macros run as bytecode) before anything is concluded from `run.sh <name>`.
