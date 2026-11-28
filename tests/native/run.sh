@@ -110,7 +110,8 @@ SH
 export FAILFLAG="$WORK/failflag"; rm -f "$HOOKLOG"
 "$SCALINO" run -w . --run-env FOO=watch --post-link "sh $WORK/maybe-fail.sh" > watch.log 2>&1 &
 WATCH_PID=$!
-wait_for() { for _ in $(seq 1 300); do grep -q "$1" watch.log && return 0; sleep 0.2; done; fail "'$1' not in watch.log: $(cat watch.log)"; }
+# each wait covers a compile and a link: over a minute on the Intel Mac runners
+wait_for() { local end=$(( $(date +%s) + ${WATCH_TIMEOUT:-300} )); while (( $(date +%s) < end )); do grep -q "$1" watch.log && return 0; sleep 0.2; done; fail "'$1' not in watch.log after ${WATCH_TIMEOUT:-300}s: $(cat watch.log)"; }
 wait_for "started v1 FOO=watch"
 sed -i.bak 's/v1/v2/' W.scala && rm -f W.scala.bak
 wait_for "started v2 FOO=watch"
@@ -120,7 +121,7 @@ awk '/started v1/{a=NR} /stopped/{b=NR} /started v2/{c=NR} END{exit !(a && b && 
 pid2="$(sed -n 's/.*started v2.*pid=\([0-9]*\).*/\1/p' watch.log)"
 touch "$FAILFLAG"
 sed -i.bak 's/v2/v3/' W.scala && rm -f W.scala.bak
-for _ in $(seq 1 300); do [[ "$(grep -c hooked "$HOOKLOG")" == 3 ]] && break; sleep 0.2; done
+end=$(( $(date +%s) + ${WATCH_TIMEOUT:-300} )); while (( $(date +%s) < end )); do [[ "$(grep -c hooked "$HOOKLOG")" == 3 ]] && break; sleep 0.2; done
 sleep 1
 ! grep -q "started v3" watch.log || fail "restarted after a failed hook"
 grep -q "failed with exit code 3" watch.log || fail "no hook failure reported: $(cat watch.log)"
