@@ -1,0 +1,805 @@
+diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+--- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+@@ -1157,8 +1157,26 @@
+             // matching the real `DefDef.unapply`'s exact shape/order.
+             case "DefDef" => Some {
+               case t: DefDef => Some(List(t.name.toString, t.paramss, t.tpt, if t.rhs.isEmpty then None else Some(t.rhs)))
++              case _ => None
++            }
++            // `case TermParamClause(params)` / `case TypeParamClause(params)` (a library `TreeMap`
++            // over a `DefDef`'s `paramss`): a clause IS its list of params; as real `QuotesImpl`'s
++            // type tests, an empty clause is a term clause.
++            case "TermParamClause" => Some {
++              case l: List[?] if l.forall(_.isInstanceOf[ValDef]) => Some(List(l))
+               case _ => None
+             }
++            case "TypeParamClause" => Some {
++              case l: List[?] if l.nonEmpty && l.forall(_.isInstanceOf[TypeDef]) => Some(List(l))
++              case _ => None
++            }
++            // `case Lambda(params, body)`: real `QuotesImpl`'s `Lambda.unapply`.
++            case "Lambda" => Some {
++              case b: Block =>
++                val q = scala.quoted.runtime.impl.QuotesImpl().asInstanceOf[scala.quoted.runtime.impl.QuotesImpl]
++                q.reflect.Lambda.unapply(b.asInstanceOf[q.reflect.Block]).map((params, body) => List(params, body))
++              case _ => None
++            }
+             // `case ValDef(name, tpt, rhs) =>` (`quotes.reflect.ValDef`'s own
+             // extractor) -- same story as `DefDef` just above.
+             case "ValDef" => Some {
+@@ -1442,10 +1460,11 @@
+                 case _ => None
+               }
+             case "Inlined" =>
+-              // `quotes.reflect.Inlined` -- a real `tpd.Inlined`: `call: Tree`,
+-              // `bindings: List[Definition]`, `body: Term` (named `expansion` on the real tree).
++              // `quotes.reflect.Inlined` -- a real `tpd.Inlined`: `call: Option[Tree]` (as real
++              // `QuotesImpl`: `optional(x.call)`), `bindings: List[Definition]`, `body: Term`
++              // (named `expansion` on the real tree).
+               Some {
+-                case i: Inlined @unchecked => Some(List(i.call, i.bindings, i.expansion))
++                case i: Inlined @unchecked => Some(List(if i.call.isEmpty then None else Some(i.call), i.bindings, i.expansion))
+                 case _ => None
+               }
+             // The rest of the common `quotes.reflect` tree-destructuring
+@@ -2583,6 +2602,7 @@
+   private def interpretStaticCall(moduleClass: Symbol, fn: Symbol, rawArgs: List[Tree], typeArgs: List[Type] = Nil)(using Env): Object =
+     lazy val args = evalNonErased(rawArgs, fn)
+     var intrinsic = programRuntimeCall(fn, args)
++    if intrinsic.isEmpty then intrinsic = hostLibraryOverride(fn, args)
+     if intrinsic.isEmpty then intrinsic = interpretCollectionFactory(moduleClass, fn, args)
+     if intrinsic.isEmpty then intrinsic = interpretBoxingIntrinsic(fn, args)
+     if intrinsic.isEmpty then intrinsic = interpretJavaReflectionIntrinsic(fn, args)
+@@ -2599,6 +2619,32 @@
+         case ddef: DefDef if !ddef.rhs.isEmpty => callUserDefDef(Some(ModuleValue(moduleClass)), ddef, args, typeArgs)
+         case _ => notInterpretable(fn)
+     }
++
++  /** Library methods whose bodies need what scalino-dotc's own runtime lacks, answered on the host
++   *  with the same result.
++   *
++   *  - utest's `StringUtilHelpers.stripScalaCorePrefixes` (its `assert` macro shortens every traced
++   *    value's type name with it): its regex starts with a negative lookbehind, `(?<!\.)`, which
++   *    Scala Native's RE2-based `java.util.regex` rejects. Same regex without it, and a match that
++   *    starts right after a `.` skipped the way the lookbehind skips it.
++   */
++  private def hostLibraryOverride(fn: Symbol, args: => List[Object]): Option[Object] =
++    if fn.name.toString == "stripScalaCorePrefixes" && fullNameOf(fn.owner).stripSuffix("$") == "utest.asserts.StringUtilHelpers" then
++      args match
++        case (s: String) :: Nil =>
++          val m = java.util.regex.Pattern.compile("""(scala|java\.lang)(\.\w+)*\.(\w+)""").matcher(s)
++          val sb = new java.lang.StringBuilder
++          var pos = 0
++          var from = 0
++          while from <= s.length && m.find(from) do
++            if m.start > 0 && s.charAt(m.start - 1) == '.' then from = m.start + 1
++            else
++              sb.append(s, pos, m.start).append(m.group(3))
++              pos = m.end
++              from = m.end
++          Some(sb.append(s, pos, s.length).toString)
++        case _ => None
++    else None
+ 
+   /** `Vector(...)`/`Set(...)`/`Seq(...)`/etc: `fn.owner` is useless here
+    *  (always the abstract `IterableFactory`/`SeqFactory` trait, since the
+@@ -4342,6 +4388,9 @@
+       inst.fields("head") :: asObjectList(inst.fields("next"))
+     case _ => Nil
+ 
++  /** A `List[Tree]` argument of a reflect API call, as a real list of trees (see `asObjectList`). */
++  private def treeList(v: Object): List[Tree] = asObjectList(v).asInstanceOf[List[Tree]]
++
+   /** Materializes anything that behaves like a collection into a real host
+    *  `Seq[Object]` -- needed wherever downstream code (ours, e.g.
+    *  `IterableFactory#from`, or interpreted library code) structurally
+@@ -4725,7 +4774,7 @@
+     // instead of failing ~230 string tests first.
+     if !quotesApiNames.contains(fn.name.toString) && !owner.mayBind then
+       return quotesApiFallthrough(fn, args)
+-    fn.name.toString match
++    val curated: Option[Object] = fn.name.toString match
+       case "reflect" if fn.owner == defn.QuotesClass =>
+         // `Quotes#reflect` is implemented by returning the Quotes instance
+         // itself (QuotesImpl mixes in the reflect module directly).
+@@ -4741,15 +4790,21 @@
+       // enough (a real per-argument position isn't threaded through this
+       // deep) -- and, for the two abort variants, actually stops
+       // expansion the same way an uncaught interpretation error would.
+-      case ("error" | "errorAndAbort" | "warning" | "info") if ownerName == "reportModule" =>
++      // `throwError` is the deprecated `errorAndAbort`. The overloads taking an `Expr` or a
++      // `Position` report there.
++      case ("error" | "errorAndAbort" | "throwError" | "warning" | "info") if ownerName == "reportModule" =>
+         val msg = args.collectFirst { case s: String => s }.getOrElse("")
++        val at: dotty.tools.dotc.util.SrcPos = args.collectFirst {
++          case p: dotty.tools.dotc.util.SourcePosition if p.exists => p
++          case e: ExprImpl if e.tree.sourcePos.exists => e.tree.sourcePos
++        }.getOrElse(pos)
+         fn.name.toString match
+-          case "info" => report.echo(msg, pos)
+-          case "warning" => report.warning(msg, pos)
+-          case "error" => report.error(msg, pos)
+-          case "errorAndAbort" =>
+-            report.error(msg, pos)
+-            throw new StopInterpretation(em"$msg", pos)
++          case "info" => report.echo(msg, at)
++          case "warning" => report.warning(msg, at)
++          case "error" => report.error(msg, at)
++          case _ =>
++            report.error(msg, at)
++            throw new StopInterpretation(em"$msg", at)
+         Some(().asInstanceOf[Object])
+ 
+       case "of" if ownerName == "TypeTreeModule" =>
+@@ -5721,13 +5776,15 @@
+           case (original: Tree) :: (qual: Tree) :: (mixOpt: Option[String @unchecked]) :: Nil =>
+             Some(tpd.cpy.Super(original)(qual, mixOpt.map(x => dotty.tools.dotc.ast.untpd.Ident(x.toTypeName)).getOrElse(dotty.tools.dotc.ast.untpd.EmptyTypeIdent)))
+           case _ => None
++      // The list arguments may be lists built by interpreted code (a library `TreeMap`'s
++      // `mapConserve`), hence `treeList`, as in `ApplyModule.apply`.
+       case "copy" if ownerName == "ApplyModule" =>
+         args match
+-          case (original: Tree) :: (fn2: Tree) :: (as: List[Tree @unchecked]) :: Nil => Some(tpd.cpy.Apply(original)(fn2, as))
++          case (original: Tree) :: (fn2: Tree) :: as :: Nil => Some(tpd.cpy.Apply(original)(fn2, treeList(as)))
+           case _ => None
+       case "copy" if ownerName == "TypeApplyModule" =>
+         args match
+-          case (original: Tree) :: (fn2: Tree) :: (as: List[Tree @unchecked]) :: Nil => Some(tpd.cpy.TypeApply(original)(fn2, as))
++          case (original: Tree) :: (fn2: Tree) :: as :: Nil => Some(tpd.cpy.TypeApply(original)(fn2, treeList(as)))
+           case _ => None
+       case "copy" if ownerName == "LiteralModule" =>
+         args match
+@@ -5812,7 +5869,10 @@
+             Some(tpd.cpy.DefDef(original)(name.toTermName, paramss.asInstanceOf[List[tpd.ParamClause]], tpt, rhsOpt.getOrElse(tpd.EmptyTree)))
+           case _ => None
+ 
+-      case _ => quotesApiFallthrough(fn, args)
++      case _ => None
++    // A case above that declines (`None`: e.g. its list pattern wants a host `List` and got one
++    // built by interpreted code) still gets the generic answer from the real `QuotesImpl`.
++    curated.orElse(quotesApiFallthrough(fn, args))
+   end interpretQuotesApi
+ 
+   /** An owner's name and its name without the module `$`, computed once per symbol: the guards of
+@@ -5834,8 +5894,598 @@
+    */
+   private def quotesApiFallthrough(fn: Symbol, args: List[Object]): Option[Object] =
+     val owner = fn.owner.name.toString
+-    if owner.endsWith("Module") then moduleConstructor(owner, fn.name.toString, args) else None
++    if owner.endsWith("Module") then moduleConstructor(owner, fn.name.toString, args)
++    else if owner.endsWith("Methods") then reflectMethods(owner, fn.name.toString, args)
++    else None
++
++  /** The `quotes.reflect` module methods (`Bind.copy`, `Symbol.newVal`, ...) with no case in
++   *  `interpretQuotesApi` or `moduleConstructor`, answered by the real `QuotesImpl` like
++   *  `reflectMethods` (same generator; `unapply`s are matched by `matchConcreteUnapply`).
++   */
++  private def reflectModules(owner: String, name: String, args: List[Object]): Option[Object] =
++    val q = scala.quoted.runtime.impl.QuotesImpl().asInstanceOf[scala.quoted.runtime.impl.QuotesImpl]
++    import q.reflect.{*, given}
++    try
++      (owner, name, args.length) match
++        case ("CompilationInfoModule", "isWhileTyping", 0) => Some((CompilationInfo.isWhileTyping).asInstanceOf[Object])
++        case ("CompilationInfoModule", "XmacroSettings", 0) => Some((CompilationInfo.XmacroSettings).asInstanceOf[Object])
++        case ("PackageClauseModule", "apply", 2) => Some((PackageClause.apply(args(0).asInstanceOf[Ref], asObjectList(args(1)).asInstanceOf[List[Tree]])).asInstanceOf[Object])
++        case ("PackageClauseModule", "copy", 3) => Some((PackageClause.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Ref], asObjectList(args(2)).asInstanceOf[List[Tree]])).asInstanceOf[Object])
++        case ("ImportModule", "apply", 2) => Some((Import.apply(args(0).asInstanceOf[Term], asObjectList(args(1)).asInstanceOf[List[Selector]])).asInstanceOf[Object])
++        case ("ImportModule", "copy", 3) => Some((Import.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], asObjectList(args(2)).asInstanceOf[List[Selector]])).asInstanceOf[Object])
++        case ("ClassDefModule", "apply", 3) => Some((ClassDef.apply(args(0).asInstanceOf[Symbol], asObjectList(args(1)).asInstanceOf[List[Tree /* Term | TypeTree */]], asObjectList(args(2)).asInstanceOf[List[Statement]])).asInstanceOf[Object])
++        case ("ClassDefModule", "copy", 6) => Some((ClassDef.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[String], args(2).asInstanceOf[DefDef], asObjectList(args(3)).asInstanceOf[List[Tree /* Term | TypeTree */]], args(4).asInstanceOf[Option[ValDef]], asObjectList(args(5)).asInstanceOf[List[Statement]])).asInstanceOf[Object])
++        case ("ClassDefModule", "module", 3) => Some((ClassDef.module(args(0).asInstanceOf[Symbol], asObjectList(args(1)).asInstanceOf[List[Tree /* Term | TypeTree */]], asObjectList(args(2)).asInstanceOf[List[Statement]])).asInstanceOf[Object])
++        case ("DefDefModule", "copy", 5) => Some((DefDef.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[String], asObjectList(args(2)).asInstanceOf[List[ParamClause]], args(3).asInstanceOf[TypeTree], args(4).asInstanceOf[Option[Term]])).asInstanceOf[Object])
++        case ("ValDefModule", "apply", 2) => Some((ValDef.apply(args(0).asInstanceOf[Symbol], args(1).asInstanceOf[Option[Term]])).asInstanceOf[Object])
++        case ("ValDefModule", "copy", 4) => Some((ValDef.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[String], args(2).asInstanceOf[TypeTree], args(3).asInstanceOf[Option[Term]])).asInstanceOf[Object])
++        case ("TypeDefModule", "apply", 1) => Some((TypeDef.apply(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("TypeDefModule", "copy", 3) => Some((TypeDef.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[String], args(2).asInstanceOf[Tree])).asInstanceOf[Object])
++        case ("TermModule", "betaReduce", 1) => Some((Term.betaReduce(args(0).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("RefModule", "term", 1) => Some((Ref.term(args(0).asInstanceOf[TermRef])).asInstanceOf[Object])
++        case ("RefModule", "apply", 1) => Some((Ref.apply(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("IdentModule", "apply", 1) => Some((Ident.apply(args(0).asInstanceOf[TermRef])).asInstanceOf[Object])
++        case ("IdentModule", "copy", 2) => Some((Ident.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("WildcardModule", "apply", 0) => Some((Wildcard.apply()).asInstanceOf[Object])
++        case ("SelectModule", "apply", 2) => Some((Select.apply(args(0).asInstanceOf[Term], args(1).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SelectModule", "unique", 2) => Some((Select.unique(args(0).asInstanceOf[Term], args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SelectModule", "overloaded", 4) => Some((Select.overloaded(args(0).asInstanceOf[Term], args(1).asInstanceOf[String], asObjectList(args(2)).asInstanceOf[List[TypeRepr]], asObjectList(args(3)).asInstanceOf[List[Term]])).asInstanceOf[Object])
++        case ("SelectModule", "overloaded", 5) => Some((Select.overloaded(args(0).asInstanceOf[Term], args(1).asInstanceOf[String], asObjectList(args(2)).asInstanceOf[List[TypeRepr]], asObjectList(args(3)).asInstanceOf[List[Term]], args(4).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("SelectModule", "copy", 3) => Some((Select.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], args(2).asInstanceOf[String])).asInstanceOf[Object])
++        case ("LiteralModule", "apply", 1) => Some((Literal.apply(args(0).asInstanceOf[Constant])).asInstanceOf[Object])
++        case ("LiteralModule", "copy", 2) => Some((Literal.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Constant])).asInstanceOf[Object])
++        case ("ThisModule", "apply", 1) => Some((This.apply(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("ThisModule", "copy", 2) => Some((This.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Option[String]])).asInstanceOf[Object])
++        case ("NewModule", "apply", 1) => Some((New.apply(args(0).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("NewModule", "copy", 2) => Some((New.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("NamedArgModule", "apply", 2) => Some((NamedArg.apply(args(0).asInstanceOf[String], args(1).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("NamedArgModule", "copy", 3) => Some((NamedArg.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[String], args(2).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("ApplyModule", "apply", 2) => Some((Apply.apply(args(0).asInstanceOf[Term], asObjectList(args(1)).asInstanceOf[List[Term]])).asInstanceOf[Object])
++        case ("ApplyModule", "copy", 3) => Some((Apply.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], asObjectList(args(2)).asInstanceOf[List[Term]])).asInstanceOf[Object])
++        case ("TypeApplyModule", "apply", 2) => Some((TypeApply.apply(args(0).asInstanceOf[Term], asObjectList(args(1)).asInstanceOf[List[TypeTree]])).asInstanceOf[Object])
++        case ("TypeApplyModule", "copy", 3) => Some((TypeApply.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], asObjectList(args(2)).asInstanceOf[List[TypeTree]])).asInstanceOf[Object])
++        case ("SuperModule", "apply", 2) => Some((Super.apply(args(0).asInstanceOf[Term], args(1).asInstanceOf[Option[String]])).asInstanceOf[Object])
++        case ("SuperModule", "copy", 3) => Some((Super.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], args(2).asInstanceOf[Option[String]])).asInstanceOf[Object])
++        case ("TypedModule", "apply", 2) => Some((Typed.apply(args(0).asInstanceOf[Term], args(1).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("TypedModule", "copy", 3) => Some((Typed.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], args(2).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("AssignModule", "apply", 2) => Some((Assign.apply(args(0).asInstanceOf[Term], args(1).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("AssignModule", "copy", 3) => Some((Assign.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], args(2).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("BlockModule", "apply", 2) => Some((Block.apply(asObjectList(args(0)).asInstanceOf[List[Statement]], args(1).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("BlockModule", "copy", 3) => Some((Block.copy(args(0).asInstanceOf[Tree])(asObjectList(args(1)).asInstanceOf[List[Statement]], args(2).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("ClosureModule", "apply", 2) => Some((Closure.apply(args(0).asInstanceOf[Term], args(1).asInstanceOf[Option[TypeRepr]])).asInstanceOf[Object])
++        case ("ClosureModule", "copy", 3) => Some((Closure.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Tree], args(2).asInstanceOf[Option[TypeRepr]])).asInstanceOf[Object])
++        case ("IfModule", "apply", 3) => Some((If.apply(args(0).asInstanceOf[Term], args(1).asInstanceOf[Term], args(2).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("IfModule", "copy", 4) => Some((If.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], args(2).asInstanceOf[Term], args(3).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("MatchModule", "apply", 2) => Some((Match.apply(args(0).asInstanceOf[Term], asObjectList(args(1)).asInstanceOf[List[CaseDef]])).asInstanceOf[Object])
++        case ("MatchModule", "copy", 3) => Some((Match.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], asObjectList(args(2)).asInstanceOf[List[CaseDef]])).asInstanceOf[Object])
++        case ("SummonFromModule", "apply", 1) => Some((SummonFrom.apply(asObjectList(args(0)).asInstanceOf[List[CaseDef]])).asInstanceOf[Object])
++        case ("SummonFromModule", "copy", 2) => Some((SummonFrom.copy(args(0).asInstanceOf[Tree])(asObjectList(args(1)).asInstanceOf[List[CaseDef]])).asInstanceOf[Object])
++        case ("TryModule", "apply", 3) => Some((Try.apply(args(0).asInstanceOf[Term], asObjectList(args(1)).asInstanceOf[List[CaseDef]], args(2).asInstanceOf[Option[Term]])).asInstanceOf[Object])
++        case ("TryModule", "copy", 4) => Some((Try.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], asObjectList(args(2)).asInstanceOf[List[CaseDef]], args(3).asInstanceOf[Option[Term]])).asInstanceOf[Object])
++        case ("ReturnModule", "apply", 2) => Some((Return.apply(args(0).asInstanceOf[Term], args(1).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("ReturnModule", "copy", 3) => Some((Return.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], args(2).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("RepeatedModule", "apply", 2) => Some((Repeated.apply(asObjectList(args(0)).asInstanceOf[List[Term]], args(1).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("RepeatedModule", "copy", 3) => Some((Repeated.copy(args(0).asInstanceOf[Tree])(asObjectList(args(1)).asInstanceOf[List[Term]], args(2).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("InlinedModule", "apply", 3) => Some((Inlined.apply(args(0).asInstanceOf[Option[Tree /* Term | TypeTree */]], asObjectList(args(1)).asInstanceOf[List[Definition]], args(2).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("InlinedModule", "copy", 4) => Some((Inlined.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Option[Tree /* Term | TypeTree */]], asObjectList(args(2)).asInstanceOf[List[Definition]], args(3).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("SelectOuterModule", "apply", 3) => Some((SelectOuter.apply(args(0).asInstanceOf[Term], args(1).asInstanceOf[String], args(2).asInstanceOf[Int])).asInstanceOf[Object])
++        case ("SelectOuterModule", "copy", 4) => Some((SelectOuter.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], args(2).asInstanceOf[String], args(3).asInstanceOf[Int])).asInstanceOf[Object])
++        case ("WhileModule", "apply", 2) => Some((While.apply(args(0).asInstanceOf[Term], args(1).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("WhileModule", "copy", 3) => Some((While.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], args(2).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("TypedOrTestModule", "apply", 2) => Some((TypedOrTest.apply(args(0).asInstanceOf[Tree], args(1).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("TypedOrTestModule", "copy", 3) => Some((TypedOrTest.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Tree], args(2).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("TypeTreeModule", "ref", 1) => Some((TypeTree.ref(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("InferredModule", "apply", 1) => Some((Inferred.apply(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeIdentModule", "apply", 1) => Some((TypeIdent.apply(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("TypeIdentModule", "copy", 2) => Some((TypeIdent.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("TypeSelectModule", "apply", 2) => Some((TypeSelect.apply(args(0).asInstanceOf[Term], args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("TypeSelectModule", "copy", 3) => Some((TypeSelect.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], args(2).asInstanceOf[String])).asInstanceOf[Object])
++        case ("TypeProjectionModule", "apply", 2) => Some((TypeProjection.apply(args(0).asInstanceOf[TypeTree], args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("TypeProjectionModule", "copy", 3) => Some((TypeProjection.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[TypeTree], args(2).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SingletonModule", "apply", 1) => Some((Singleton.apply(args(0).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("SingletonModule", "copy", 2) => Some((Singleton.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("RefinedModule", "apply", 3) => Some((Refined.apply(args(0).asInstanceOf[TypeTree], asObjectList(args(1)).asInstanceOf[List[Definition]], args(2).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("RefinedModule", "copy", 3) => Some((Refined.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[TypeTree], asObjectList(args(2)).asInstanceOf[List[Definition]])).asInstanceOf[Object])
++        case ("AppliedModule", "apply", 2) => Some((Applied.apply(args(0).asInstanceOf[TypeTree], asObjectList(args(1)).asInstanceOf[List[Tree /*TypeTree | TypeBoundsTree*/]])).asInstanceOf[Object])
++        case ("AppliedModule", "copy", 3) => Some((Applied.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[TypeTree], asObjectList(args(2)).asInstanceOf[List[Tree /*TypeTree | TypeBoundsTree*/]])).asInstanceOf[Object])
++        case ("AnnotatedModule", "apply", 2) => Some((Annotated.apply(args(0).asInstanceOf[TypeTree], args(1).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("AnnotatedModule", "copy", 3) => Some((Annotated.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[TypeTree], args(2).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("MatchTypeTreeModule", "apply", 3) => Some((MatchTypeTree.apply(args(0).asInstanceOf[Option[TypeTree]], args(1).asInstanceOf[TypeTree], asObjectList(args(2)).asInstanceOf[List[TypeCaseDef]])).asInstanceOf[Object])
++        case ("MatchTypeTreeModule", "copy", 4) => Some((MatchTypeTree.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Option[TypeTree]], args(2).asInstanceOf[TypeTree], asObjectList(args(3)).asInstanceOf[List[TypeCaseDef]])).asInstanceOf[Object])
++        case ("ByNameModule", "apply", 1) => Some((ByName.apply(args(0).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("ByNameModule", "copy", 2) => Some((ByName.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("LambdaTypeTreeModule", "apply", 2) => Some((LambdaTypeTree.apply(asObjectList(args(0)).asInstanceOf[List[TypeDef]], args(1).asInstanceOf[Tree /*TypeTree | TypeBoundsTree*/])).asInstanceOf[Object])
++        case ("LambdaTypeTreeModule", "copy", 3) => Some((LambdaTypeTree.copy(args(0).asInstanceOf[Tree])(asObjectList(args(1)).asInstanceOf[List[TypeDef]], args(2).asInstanceOf[Tree /*TypeTree | TypeBoundsTree*/])).asInstanceOf[Object])
++        case ("TypeBindModule", "copy", 3) => Some((TypeBind.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[String], args(2).asInstanceOf[Tree /*TypeTree | TypeBoundsTree*/])).asInstanceOf[Object])
++        case ("TypeBlockModule", "apply", 2) => Some((TypeBlock.apply(asObjectList(args(0)).asInstanceOf[List[TypeDef]], args(1).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("TypeBlockModule", "copy", 3) => Some((TypeBlock.copy(args(0).asInstanceOf[Tree])(asObjectList(args(1)).asInstanceOf[List[TypeDef]], args(2).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("TypeBoundsTreeModule", "apply", 2) => Some((TypeBoundsTree.apply(args(0).asInstanceOf[TypeTree], args(1).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("TypeBoundsTreeModule", "copy", 3) => Some((TypeBoundsTree.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[TypeTree], args(2).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("WildcardTypeTreeModule", "apply", 1) => Some((WildcardTypeTree.apply(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("CaseDefModule", "apply", 3) => Some((CaseDef.apply(args(0).asInstanceOf[Tree], args(1).asInstanceOf[Option[Term]], args(2).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("CaseDefModule", "copy", 4) => Some((CaseDef.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Tree], args(2).asInstanceOf[Option[Term]], args(3).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("TypeCaseDefModule", "apply", 2) => Some((TypeCaseDef.apply(args(0).asInstanceOf[TypeTree], args(1).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("TypeCaseDefModule", "copy", 3) => Some((TypeCaseDef.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[TypeTree], args(2).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("BindModule", "apply", 2) => Some((Bind.apply(args(0).asInstanceOf[Symbol], args(1).asInstanceOf[Tree])).asInstanceOf[Object])
++        case ("BindModule", "copy", 3) => Some((Bind.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[String], args(2).asInstanceOf[Tree])).asInstanceOf[Object])
++        case ("UnapplyModule", "apply", 3) => Some((Unapply.apply(args(0).asInstanceOf[Term], asObjectList(args(1)).asInstanceOf[List[Term]], asObjectList(args(2)).asInstanceOf[List[Tree]])).asInstanceOf[Object])
++        case ("UnapplyModule", "copy", 4) => Some((Unapply.copy(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Term], asObjectList(args(2)).asInstanceOf[List[Term]], asObjectList(args(3)).asInstanceOf[List[Tree]])).asInstanceOf[Object])
++        case ("AlternativesModule", "apply", 1) => Some((Alternatives.apply(asObjectList(args(0)).asInstanceOf[List[Tree]])).asInstanceOf[Object])
++        case ("AlternativesModule", "copy", 2) => Some((Alternatives.copy(args(0).asInstanceOf[Tree])(asObjectList(args(1)).asInstanceOf[List[Tree]])).asInstanceOf[Object])
++        case ("TermParamClauseModule", "apply", 1) => Some((TermParamClause.apply(asObjectList(args(0)).asInstanceOf[List[ValDef]])).asInstanceOf[Object])
++        case ("TypeParamClauseModule", "apply", 1) => Some((TypeParamClause.apply(asObjectList(args(0)).asInstanceOf[List[TypeDef]])).asInstanceOf[Object])
++        case ("ConstantTypeModule", "apply", 1) => Some((ConstantType.apply(args(0).asInstanceOf[Constant])).asInstanceOf[Object])
++        case ("TermRefModule", "apply", 2) => Some((TermRef.apply(args(0).asInstanceOf[TypeRepr], args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SuperTypeModule", "apply", 2) => Some((SuperType.apply(args(0).asInstanceOf[TypeRepr], args(1).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("RefinementModule", "apply", 3) => Some((Refinement.apply(args(0).asInstanceOf[TypeRepr], args(1).asInstanceOf[String], args(2).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("AppliedTypeModule", "apply", 2) => Some((AppliedType.apply(args(0).asInstanceOf[TypeRepr], asObjectList(args(1)).asInstanceOf[List[TypeRepr]])).asInstanceOf[Object])
++        case ("AnnotatedTypeModule", "apply", 2) => Some((AnnotatedType.apply(args(0).asInstanceOf[TypeRepr], args(1).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("AndTypeModule", "apply", 2) => Some((AndType.apply(args(0).asInstanceOf[TypeRepr], args(1).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("OrTypeModule", "apply", 2) => Some((OrType.apply(args(0).asInstanceOf[TypeRepr], args(1).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("MatchTypeModule", "apply", 3) => Some((MatchType.apply(args(0).asInstanceOf[TypeRepr], args(1).asInstanceOf[TypeRepr], asObjectList(args(2)).asInstanceOf[List[TypeRepr]])).asInstanceOf[Object])
++        case ("ByNameTypeModule", "apply", 1) => Some((ByNameType.apply(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("MatchCaseModule", "apply", 2) => Some((MatchCase.apply(args(0).asInstanceOf[TypeRepr], args(1).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeBoundsModule", "apply", 2) => Some((TypeBounds.apply(args(0).asInstanceOf[TypeRepr], args(1).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeBoundsModule", "empty", 0) => Some((TypeBounds.empty).asInstanceOf[Object])
++        case ("TypeBoundsModule", "upper", 1) => Some((TypeBounds.upper(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeBoundsModule", "lower", 1) => Some((TypeBounds.lower(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("FlexibleTypeModule", "apply", 1) => Some((FlexibleType.apply(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("BooleanConstantModule", "apply", 1) => Some((BooleanConstant.apply(args(0).asInstanceOf[Boolean])).asInstanceOf[Object])
++        case ("ByteConstantModule", "apply", 1) => Some((ByteConstant.apply(args(0).asInstanceOf[Byte])).asInstanceOf[Object])
++        case ("ShortConstantModule", "apply", 1) => Some((ShortConstant.apply(args(0).asInstanceOf[Short])).asInstanceOf[Object])
++        case ("IntConstantModule", "apply", 1) => Some((IntConstant.apply(args(0).asInstanceOf[Int])).asInstanceOf[Object])
++        case ("LongConstantModule", "apply", 1) => Some((LongConstant.apply(args(0).asInstanceOf[Long])).asInstanceOf[Object])
++        case ("FloatConstantModule", "apply", 1) => Some((FloatConstant.apply(args(0).asInstanceOf[Float])).asInstanceOf[Object])
++        case ("DoubleConstantModule", "apply", 1) => Some((DoubleConstant.apply(args(0).asInstanceOf[Double])).asInstanceOf[Object])
++        case ("CharConstantModule", "apply", 1) => Some((CharConstant.apply(args(0).asInstanceOf[Char])).asInstanceOf[Object])
++        case ("StringConstantModule", "apply", 1) => Some((StringConstant.apply(args(0).asInstanceOf[String])).asInstanceOf[Object])
++        case ("UnitConstantModule", "apply", 0) => Some((UnitConstant.apply()).asInstanceOf[Object])
++        case ("NullConstantModule", "apply", 0) => Some((NullConstant.apply()).asInstanceOf[Object])
++        case ("ClassOfConstantModule", "apply", 1) => Some((ClassOfConstant.apply(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("ImplicitsModule", "search", 1) => Some((Implicits.search(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("SymbolModule", "spliceOwner", 0) => Some((Symbol.spliceOwner).asInstanceOf[Object])
++        case ("SymbolModule", "requiredPackage", 1) => Some((Symbol.requiredPackage(args(0).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolModule", "requiredClass", 1) => Some((Symbol.requiredClass(args(0).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolModule", "requiredModule", 1) => Some((Symbol.requiredModule(args(0).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolModule", "requiredMethod", 1) => Some((Symbol.requiredMethod(args(0).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolModule", "classSymbol", 1) => Some((Symbol.classSymbol(args(0).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolModule", "newMethod", 3) => Some((Symbol.newMethod(args(0).asInstanceOf[Symbol], args(1).asInstanceOf[String], args(2).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("SymbolModule", "newMethod", 5) => Some((Symbol.newMethod(args(0).asInstanceOf[Symbol], args(1).asInstanceOf[String], args(2).asInstanceOf[TypeRepr], args(3).asInstanceOf[Flags], args(4).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolModule", "newVal", 5) => Some((Symbol.newVal(args(0).asInstanceOf[Symbol], args(1).asInstanceOf[String], args(2).asInstanceOf[TypeRepr], args(3).asInstanceOf[Flags], args(4).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolModule", "newBind", 4) => Some((Symbol.newBind(args(0).asInstanceOf[Symbol], args(1).asInstanceOf[String], args(2).asInstanceOf[Flags], args(3).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("SymbolModule", "newTypeAlias", 5) => Some((Symbol.newTypeAlias(args(0).asInstanceOf[Symbol], args(1).asInstanceOf[String], args(2).asInstanceOf[Flags], args(3).asInstanceOf[TypeRepr], args(4).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolModule", "newBoundedType", 5) => Some((Symbol.newBoundedType(args(0).asInstanceOf[Symbol], args(1).asInstanceOf[String], args(2).asInstanceOf[Flags], args(3).asInstanceOf[TypeBounds], args(4).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolModule", "noSymbol", 0) => Some((Symbol.noSymbol).asInstanceOf[Object])
++        case ("SymbolModule", "freshName", 1) => Some((Symbol.freshName(args(0).asInstanceOf[String])).asInstanceOf[Object])
++        case ("defnModule", "RootPackage", 0) => Some((defn.RootPackage).asInstanceOf[Object])
++        case ("defnModule", "RootClass", 0) => Some((defn.RootClass).asInstanceOf[Object])
++        case ("defnModule", "EmptyPackageClass", 0) => Some((defn.EmptyPackageClass).asInstanceOf[Object])
++        case ("defnModule", "ScalaPackage", 0) => Some((defn.ScalaPackage).asInstanceOf[Object])
++        case ("defnModule", "ScalaPackageClass", 0) => Some((defn.ScalaPackageClass).asInstanceOf[Object])
++        case ("defnModule", "AnyClass", 0) => Some((defn.AnyClass).asInstanceOf[Object])
++        case ("defnModule", "MatchableClass", 0) => Some((defn.MatchableClass).asInstanceOf[Object])
++        case ("defnModule", "AnyValClass", 0) => Some((defn.AnyValClass).asInstanceOf[Object])
++        case ("defnModule", "ObjectClass", 0) => Some((defn.ObjectClass).asInstanceOf[Object])
++        case ("defnModule", "AnyRefClass", 0) => Some((defn.AnyRefClass).asInstanceOf[Object])
++        case ("defnModule", "NullClass", 0) => Some((defn.NullClass).asInstanceOf[Object])
++        case ("defnModule", "NothingClass", 0) => Some((defn.NothingClass).asInstanceOf[Object])
++        case ("defnModule", "UnitClass", 0) => Some((defn.UnitClass).asInstanceOf[Object])
++        case ("defnModule", "ByteClass", 0) => Some((defn.ByteClass).asInstanceOf[Object])
++        case ("defnModule", "ShortClass", 0) => Some((defn.ShortClass).asInstanceOf[Object])
++        case ("defnModule", "CharClass", 0) => Some((defn.CharClass).asInstanceOf[Object])
++        case ("defnModule", "IntClass", 0) => Some((defn.IntClass).asInstanceOf[Object])
++        case ("defnModule", "LongClass", 0) => Some((defn.LongClass).asInstanceOf[Object])
++        case ("defnModule", "FloatClass", 0) => Some((defn.FloatClass).asInstanceOf[Object])
++        case ("defnModule", "DoubleClass", 0) => Some((defn.DoubleClass).asInstanceOf[Object])
++        case ("defnModule", "BooleanClass", 0) => Some((defn.BooleanClass).asInstanceOf[Object])
++        case ("defnModule", "StringClass", 0) => Some((defn.StringClass).asInstanceOf[Object])
++        case ("defnModule", "ClassClass", 0) => Some((defn.ClassClass).asInstanceOf[Object])
++        case ("defnModule", "ArrayClass", 0) => Some((defn.ArrayClass).asInstanceOf[Object])
++        case ("defnModule", "PredefModule", 0) => Some((defn.PredefModule).asInstanceOf[Object])
++        case ("defnModule", "Predef_classOf", 0) => Some((defn.Predef_classOf).asInstanceOf[Object])
++        case ("defnModule", "JavaLangPackage", 0) => Some((defn.JavaLangPackage).asInstanceOf[Object])
++        case ("defnModule", "ArrayModule", 0) => Some((defn.ArrayModule).asInstanceOf[Object])
++        case ("defnModule", "Array_apply", 0) => Some((defn.Array_apply).asInstanceOf[Object])
++        case ("defnModule", "Array_clone", 0) => Some((defn.Array_clone).asInstanceOf[Object])
++        case ("defnModule", "Array_length", 0) => Some((defn.Array_length).asInstanceOf[Object])
++        case ("defnModule", "Array_update", 0) => Some((defn.Array_update).asInstanceOf[Object])
++        case ("defnModule", "RepeatedParamClass", 0) => Some((defn.RepeatedParamClass).asInstanceOf[Object])
++        case ("defnModule", "RepeatedAnnot", 0) => Some((defn.RepeatedAnnot).asInstanceOf[Object])
++        case ("defnModule", "OptionClass", 0) => Some((defn.OptionClass).asInstanceOf[Object])
++        case ("defnModule", "NoneModule", 0) => Some((defn.NoneModule).asInstanceOf[Object])
++        case ("defnModule", "SomeModule", 0) => Some((defn.SomeModule).asInstanceOf[Object])
++        case ("defnModule", "ProductClass", 0) => Some((defn.ProductClass).asInstanceOf[Object])
++        case ("defnModule", "FunctionClass", 1) => Some((defn.FunctionClass(args(0).asInstanceOf[Int])).asInstanceOf[Object])
++        case ("defnModule", "FunctionClass", 2) => Some((defn.FunctionClass(args(0).asInstanceOf[Int], args(1).asInstanceOf[Boolean])).asInstanceOf[Object])
++        case ("defnModule", "PolyFunctionClass", 0) => Some((defn.PolyFunctionClass).asInstanceOf[Object])
++        case ("defnModule", "TupleClass", 1) => Some((defn.TupleClass(args(0).asInstanceOf[Int])).asInstanceOf[Object])
++        case ("defnModule", "isTupleClass", 1) => Some((defn.isTupleClass(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("defnModule", "ScalaPrimitiveValueClasses", 0) => Some((defn.ScalaPrimitiveValueClasses).asInstanceOf[Object])
++        case ("defnModule", "ScalaNumericValueClasses", 0) => Some((defn.ScalaNumericValueClasses).asInstanceOf[Object])
++        case ("FlagsModule", "Abstract", 0) => Some((Flags.Abstract).asInstanceOf[Object])
++        case ("FlagsModule", "AbsOverride", 0) => Some((Flags.AbsOverride).asInstanceOf[Object])
++        case ("FlagsModule", "Artifact", 0) => Some((Flags.Artifact).asInstanceOf[Object])
++        case ("FlagsModule", "Case", 0) => Some((Flags.Case).asInstanceOf[Object])
++        case ("FlagsModule", "CaseAccessor", 0) => Some((Flags.CaseAccessor).asInstanceOf[Object])
++        case ("FlagsModule", "Contravariant", 0) => Some((Flags.Contravariant).asInstanceOf[Object])
++        case ("FlagsModule", "Covariant", 0) => Some((Flags.Covariant).asInstanceOf[Object])
++        case ("FlagsModule", "Deferred", 0) => Some((Flags.Deferred).asInstanceOf[Object])
++        case ("FlagsModule", "EmptyFlags", 0) => Some((Flags.EmptyFlags).asInstanceOf[Object])
++        case ("FlagsModule", "Enum", 0) => Some((Flags.Enum).asInstanceOf[Object])
++        case ("FlagsModule", "Erased", 0) => Some((Flags.Erased).asInstanceOf[Object])
++        case ("FlagsModule", "Exported", 0) => Some((Flags.Exported).asInstanceOf[Object])
++        case ("FlagsModule", "ExtensionMethod", 0) => Some((Flags.ExtensionMethod).asInstanceOf[Object])
++        case ("FlagsModule", "FieldAccessor", 0) => Some((Flags.FieldAccessor).asInstanceOf[Object])
++        case ("FlagsModule", "Final", 0) => Some((Flags.Final).asInstanceOf[Object])
++        case ("FlagsModule", "Given", 0) => Some((Flags.Given).asInstanceOf[Object])
++        case ("FlagsModule", "HasDefault", 0) => Some((Flags.HasDefault).asInstanceOf[Object])
++        case ("FlagsModule", "Implicit", 0) => Some((Flags.Implicit).asInstanceOf[Object])
++        case ("FlagsModule", "Infix", 0) => Some((Flags.Infix).asInstanceOf[Object])
++        case ("FlagsModule", "Inline", 0) => Some((Flags.Inline).asInstanceOf[Object])
++        case ("FlagsModule", "Invisible", 0) => Some((Flags.Invisible).asInstanceOf[Object])
++        case ("FlagsModule", "JavaDefined", 0) => Some((Flags.JavaDefined).asInstanceOf[Object])
++        case ("FlagsModule", "JavaStatic", 0) => Some((Flags.JavaStatic).asInstanceOf[Object])
++        case ("FlagsModule", "JavaAnnotation", 0) => Some((Flags.JavaAnnotation).asInstanceOf[Object])
++        case ("FlagsModule", "Lazy", 0) => Some((Flags.Lazy).asInstanceOf[Object])
++        case ("FlagsModule", "Local", 0) => Some((Flags.Local).asInstanceOf[Object])
++        case ("FlagsModule", "Macro", 0) => Some((Flags.Macro).asInstanceOf[Object])
++        case ("FlagsModule", "Method", 0) => Some((Flags.Method).asInstanceOf[Object])
++        case ("FlagsModule", "Module", 0) => Some((Flags.Module).asInstanceOf[Object])
++        case ("FlagsModule", "Mutable", 0) => Some((Flags.Mutable).asInstanceOf[Object])
++        case ("FlagsModule", "NoInits", 0) => Some((Flags.NoInits).asInstanceOf[Object])
++        case ("FlagsModule", "Opaque", 0) => Some((Flags.Opaque).asInstanceOf[Object])
++        case ("FlagsModule", "Open", 0) => Some((Flags.Open).asInstanceOf[Object])
++        case ("FlagsModule", "Override", 0) => Some((Flags.Override).asInstanceOf[Object])
++        case ("FlagsModule", "Package", 0) => Some((Flags.Package).asInstanceOf[Object])
++        case ("FlagsModule", "Param", 0) => Some((Flags.Param).asInstanceOf[Object])
++        case ("FlagsModule", "ParamAccessor", 0) => Some((Flags.ParamAccessor).asInstanceOf[Object])
++        case ("FlagsModule", "Private", 0) => Some((Flags.Private).asInstanceOf[Object])
++        case ("FlagsModule", "PrivateLocal", 0) => Some((Flags.PrivateLocal).asInstanceOf[Object])
++        case ("FlagsModule", "Protected", 0) => Some((Flags.Protected).asInstanceOf[Object])
++        case ("FlagsModule", "Scala2x", 0) => Some((Flags.Scala2x).asInstanceOf[Object])
++        case ("FlagsModule", "Sealed", 0) => Some((Flags.Sealed).asInstanceOf[Object])
++        case ("FlagsModule", "StableRealizable", 0) => Some((Flags.StableRealizable).asInstanceOf[Object])
++        case ("FlagsModule", "Synthetic", 0) => Some((Flags.Synthetic).asInstanceOf[Object])
++        case ("FlagsModule", "Trait", 0) => Some((Flags.Trait).asInstanceOf[Object])
++        case ("FlagsModule", "Transparent", 0) => Some((Flags.Transparent).asInstanceOf[Object])
++        case ("PositionModule", "ofMacroExpansion", 0) => Some((Position.ofMacroExpansion).asInstanceOf[Object])
++        case ("PositionModule", "apply", 3) => Some((Position.apply(args(0).asInstanceOf[SourceFile], args(1).asInstanceOf[Int], args(2).asInstanceOf[Int])).asInstanceOf[Object])
++        case ("SourceFileModule", "current", 0) => Some((SourceFile.current).asInstanceOf[Object])
++        case ("reportModule", "error", 1) => Some((report.error(args(0).asInstanceOf[String])).asInstanceOf[Object])
++        case ("reportModule", "errorAndAbort", 1) => Some((report.errorAndAbort(args(0).asInstanceOf[String])).asInstanceOf[Object])
++        case ("reportModule", "throwError", 1) => Some((report.throwError(args(0).asInstanceOf[String])).asInstanceOf[Object])
++        case ("reportModule", "warning", 1) => Some((report.warning(args(0).asInstanceOf[String])).asInstanceOf[Object])
++        case ("reportModule", "info", 1) => Some((report.info(args(0).asInstanceOf[String])).asInstanceOf[Object])
++        case ("PrinterModule", "TreeCode", 0) => Some((Printer.TreeCode).asInstanceOf[Object])
++        case ("PrinterModule", "TreeShortCode", 0) => Some((Printer.TreeShortCode).asInstanceOf[Object])
++        case ("PrinterModule", "TreeAnsiCode", 0) => Some((Printer.TreeAnsiCode).asInstanceOf[Object])
++        case ("PrinterModule", "TreeStructure", 0) => Some((Printer.TreeStructure).asInstanceOf[Object])
++        case ("PrinterModule", "TypeReprCode", 0) => Some((Printer.TypeReprCode).asInstanceOf[Object])
++        case ("PrinterModule", "TypeReprShortCode", 0) => Some((Printer.TypeReprShortCode).asInstanceOf[Object])
++        case ("PrinterModule", "TypeReprAnsiCode", 0) => Some((Printer.TypeReprAnsiCode).asInstanceOf[Object])
++        case ("PrinterModule", "TypeReprStructure", 0) => Some((Printer.TypeReprStructure).asInstanceOf[Object])
++        case ("PrinterModule", "ConstantCode", 0) => Some((Printer.ConstantCode).asInstanceOf[Object])
++        case ("PrinterModule", "ConstantStructure", 0) => Some((Printer.ConstantStructure).asInstanceOf[Object])
++        case _ => None
++    catch case _: ClassCastException => None // an argument of another shape
+ 
++  /** Every `quotes.reflect` extension method (`*Methods`) with no case in `interpretQuotesApi`,
++   *  answered by the real `QuotesImpl`: the reflect types are aliases of dotc's own trees, types
++   *  and symbols, which is what the interpreter holds, so the call is the compiler's own
++   *  implementation. Generated from library/src/scala/quoted/Quotes.scala (every extension method
++   *  without type parameters, `using` clauses or function/varargs parameters; the receiver is
++   *  `args.head`); list arguments may be lists built by interpreted code, hence `asObjectList`.
++   */
++  private def reflectMethods(owner: String, name: String, args: List[Object]): Option[Object] =
++    val q = scala.quoted.runtime.impl.QuotesImpl().asInstanceOf[scala.quoted.runtime.impl.QuotesImpl]
++    import q.reflect.{*, given}
++    try
++      (owner, name, args.length) match
++        case ("TreeMethods", "pos", 1) => Some((TreeMethods.pos(args(0).asInstanceOf[Tree])).asInstanceOf[Object])
++        case ("TreeMethods", "symbol", 1) => Some((TreeMethods.symbol(args(0).asInstanceOf[Tree])).asInstanceOf[Object])
++        case ("TreeMethods", "isExpr", 1) => Some((TreeMethods.isExpr(args(0).asInstanceOf[Tree])).asInstanceOf[Object])
++        case ("TreeMethods", "asExpr", 1) => Some((TreeMethods.asExpr(args(0).asInstanceOf[Tree])).asInstanceOf[Object])
++        case ("TreeMethods", "changeOwner", 2) => Some((TreeMethods.changeOwner(args(0).asInstanceOf[Tree])(args(1).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("PackageClauseMethods", "pid", 1) => Some((PackageClauseMethods.pid(args(0).asInstanceOf[PackageClause])).asInstanceOf[Object])
++        case ("PackageClauseMethods", "stats", 1) => Some((PackageClauseMethods.stats(args(0).asInstanceOf[PackageClause])).asInstanceOf[Object])
++        case ("ImportMethods", "expr", 1) => Some((ImportMethods.expr(args(0).asInstanceOf[Import])).asInstanceOf[Object])
++        case ("ImportMethods", "selectors", 1) => Some((ImportMethods.selectors(args(0).asInstanceOf[Import])).asInstanceOf[Object])
++        case ("ExportMethods", "expr", 1) => Some((ExportMethods.expr(args(0).asInstanceOf[Export])).asInstanceOf[Object])
++        case ("ExportMethods", "selectors", 1) => Some((ExportMethods.selectors(args(0).asInstanceOf[Export])).asInstanceOf[Object])
++        case ("DefinitionMethods", "name", 1) => Some((DefinitionMethods.name(args(0).asInstanceOf[Definition])).asInstanceOf[Object])
++        case ("ClassDefMethods", "constructor", 1) => Some((ClassDefMethods.constructor(args(0).asInstanceOf[ClassDef])).asInstanceOf[Object])
++        case ("ClassDefMethods", "parents", 1) => Some((ClassDefMethods.parents(args(0).asInstanceOf[ClassDef])).asInstanceOf[Object])
++        case ("ClassDefMethods", "self", 1) => Some((ClassDefMethods.self(args(0).asInstanceOf[ClassDef])).asInstanceOf[Object])
++        case ("ClassDefMethods", "body", 1) => Some((ClassDefMethods.body(args(0).asInstanceOf[ClassDef])).asInstanceOf[Object])
++        case ("ValOrDefDefMethods", "tpt", 1) => Some((ValOrDefDefMethods.tpt(args(0).asInstanceOf[ValOrDefDef])).asInstanceOf[Object])
++        case ("ValOrDefDefMethods", "rhs", 1) => Some((ValOrDefDefMethods.rhs(args(0).asInstanceOf[ValOrDefDef])).asInstanceOf[Object])
++        case ("DefDefMethods", "paramss", 1) => Some((DefDefMethods.paramss(args(0).asInstanceOf[DefDef])).asInstanceOf[Object])
++        case ("DefDefMethods", "leadingTypeParams", 1) => Some((DefDefMethods.leadingTypeParams(args(0).asInstanceOf[DefDef])).asInstanceOf[Object])
++        case ("DefDefMethods", "trailingParamss", 1) => Some((DefDefMethods.trailingParamss(args(0).asInstanceOf[DefDef])).asInstanceOf[Object])
++        case ("DefDefMethods", "termParamss", 1) => Some((DefDefMethods.termParamss(args(0).asInstanceOf[DefDef])).asInstanceOf[Object])
++        case ("DefDefMethods", "returnTpt", 1) => Some((DefDefMethods.returnTpt(args(0).asInstanceOf[DefDef])).asInstanceOf[Object])
++        case ("DefDefMethods", "rhs", 1) => Some((DefDefMethods.rhs(args(0).asInstanceOf[DefDef])).asInstanceOf[Object])
++        case ("ValDefMethods", "tpt", 1) => Some((ValDefMethods.tpt(args(0).asInstanceOf[ValDef])).asInstanceOf[Object])
++        case ("ValDefMethods", "rhs", 1) => Some((ValDefMethods.rhs(args(0).asInstanceOf[ValDef])).asInstanceOf[Object])
++        case ("TypeDefMethods", "rhs", 1) => Some((TypeDefMethods.rhs(args(0).asInstanceOf[TypeDef])).asInstanceOf[Object])
++        case ("TermMethods", "tpe", 1) => Some((TermMethods.tpe(args(0).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("TermMethods", "underlyingArgument", 1) => Some((TermMethods.underlyingArgument(args(0).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("TermMethods", "underlying", 1) => Some((TermMethods.underlying(args(0).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("TermMethods", "etaExpand", 2) => Some((TermMethods.etaExpand(args(0).asInstanceOf[Term])(args(1).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("TermMethods", "appliedTo", 2) => Some((TermMethods.appliedTo(args(0).asInstanceOf[Term])(args(1).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("TermMethods", "appliedToArgs", 2) => Some((TermMethods.appliedToArgs(args(0).asInstanceOf[Term])(asObjectList(args(1)).asInstanceOf[List[Term]])).asInstanceOf[Object])
++        case ("TermMethods", "appliedToArgss", 2) => Some((TermMethods.appliedToArgss(args(0).asInstanceOf[Term])(asObjectList(args(1)).asInstanceOf[List[List[Term]]])).asInstanceOf[Object])
++        case ("TermMethods", "appliedToNone", 1) => Some((TermMethods.appliedToNone(args(0).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("TermMethods", "ensureApplied", 1) => Some((TermMethods.ensureApplied(args(0).asInstanceOf[Term])).asInstanceOf[Object])
++        case ("TermMethods", "appliedToType", 2) => Some((TermMethods.appliedToType(args(0).asInstanceOf[Term])(args(1).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TermMethods", "appliedToTypes", 2) => Some((TermMethods.appliedToTypes(args(0).asInstanceOf[Term])(asObjectList(args(1)).asInstanceOf[List[TypeRepr]])).asInstanceOf[Object])
++        case ("TermMethods", "appliedToTypeTrees", 2) => Some((TermMethods.appliedToTypeTrees(args(0).asInstanceOf[Term])(asObjectList(args(1)).asInstanceOf[List[TypeTree]])).asInstanceOf[Object])
++        case ("TermMethods", "select", 2) => Some((TermMethods.select(args(0).asInstanceOf[Term])(args(1).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("IdentMethods", "name", 1) => Some((IdentMethods.name(args(0).asInstanceOf[Ident])).asInstanceOf[Object])
++        case ("SelectMethods", "qualifier", 1) => Some((SelectMethods.qualifier(args(0).asInstanceOf[Select])).asInstanceOf[Object])
++        case ("SelectMethods", "name", 1) => Some((SelectMethods.name(args(0).asInstanceOf[Select])).asInstanceOf[Object])
++        case ("SelectMethods", "signature", 1) => Some((SelectMethods.signature(args(0).asInstanceOf[Select])).asInstanceOf[Object])
++        case ("LiteralMethods", "constant", 1) => Some((LiteralMethods.constant(args(0).asInstanceOf[Literal])).asInstanceOf[Object])
++        case ("ThisMethods", "id", 1) => Some((ThisMethods.id(args(0).asInstanceOf[This])).asInstanceOf[Object])
++        case ("NewMethods", "tpt", 1) => Some((NewMethods.tpt(args(0).asInstanceOf[New])).asInstanceOf[Object])
++        case ("NamedArgMethods", "name", 1) => Some((NamedArgMethods.name(args(0).asInstanceOf[NamedArg])).asInstanceOf[Object])
++        case ("NamedArgMethods", "value", 1) => Some((NamedArgMethods.value(args(0).asInstanceOf[NamedArg])).asInstanceOf[Object])
++        case ("ApplyMethods", "fun", 1) => Some((ApplyMethods.fun(args(0).asInstanceOf[Apply])).asInstanceOf[Object])
++        case ("ApplyMethods", "args", 1) => Some((ApplyMethods.args(args(0).asInstanceOf[Apply])).asInstanceOf[Object])
++        case ("TypeApplyMethods", "fun", 1) => Some((TypeApplyMethods.fun(args(0).asInstanceOf[TypeApply])).asInstanceOf[Object])
++        case ("TypeApplyMethods", "args", 1) => Some((TypeApplyMethods.args(args(0).asInstanceOf[TypeApply])).asInstanceOf[Object])
++        case ("SuperMethods", "qualifier", 1) => Some((SuperMethods.qualifier(args(0).asInstanceOf[Super])).asInstanceOf[Object])
++        case ("SuperMethods", "id", 1) => Some((SuperMethods.id(args(0).asInstanceOf[Super])).asInstanceOf[Object])
++        case ("SuperMethods", "idPos", 1) => Some((SuperMethods.idPos(args(0).asInstanceOf[Super])).asInstanceOf[Object])
++        case ("TypedMethods", "expr", 1) => Some((TypedMethods.expr(args(0).asInstanceOf[Typed])).asInstanceOf[Object])
++        case ("TypedMethods", "tpt", 1) => Some((TypedMethods.tpt(args(0).asInstanceOf[Typed])).asInstanceOf[Object])
++        case ("AssignMethods", "lhs", 1) => Some((AssignMethods.lhs(args(0).asInstanceOf[Assign])).asInstanceOf[Object])
++        case ("AssignMethods", "rhs", 1) => Some((AssignMethods.rhs(args(0).asInstanceOf[Assign])).asInstanceOf[Object])
++        case ("BlockMethods", "statements", 1) => Some((BlockMethods.statements(args(0).asInstanceOf[Block])).asInstanceOf[Object])
++        case ("BlockMethods", "expr", 1) => Some((BlockMethods.expr(args(0).asInstanceOf[Block])).asInstanceOf[Object])
++        case ("ClosureMethods", "meth", 1) => Some((ClosureMethods.meth(args(0).asInstanceOf[Closure])).asInstanceOf[Object])
++        case ("ClosureMethods", "tpeOpt", 1) => Some((ClosureMethods.tpeOpt(args(0).asInstanceOf[Closure])).asInstanceOf[Object])
++        case ("IfMethods", "cond", 1) => Some((IfMethods.cond(args(0).asInstanceOf[If])).asInstanceOf[Object])
++        case ("IfMethods", "thenp", 1) => Some((IfMethods.thenp(args(0).asInstanceOf[If])).asInstanceOf[Object])
++        case ("IfMethods", "elsep", 1) => Some((IfMethods.elsep(args(0).asInstanceOf[If])).asInstanceOf[Object])
++        case ("IfMethods", "isInline", 1) => Some((IfMethods.isInline(args(0).asInstanceOf[If])).asInstanceOf[Object])
++        case ("MatchMethods", "scrutinee", 1) => Some((MatchMethods.scrutinee(args(0).asInstanceOf[Match])).asInstanceOf[Object])
++        case ("MatchMethods", "cases", 1) => Some((MatchMethods.cases(args(0).asInstanceOf[Match])).asInstanceOf[Object])
++        case ("MatchMethods", "isInline", 1) => Some((MatchMethods.isInline(args(0).asInstanceOf[Match])).asInstanceOf[Object])
++        case ("SummonFromMethods", "cases", 1) => Some((SummonFromMethods.cases(args(0).asInstanceOf[SummonFrom])).asInstanceOf[Object])
++        case ("TryMethods", "body", 1) => Some((TryMethods.body(args(0).asInstanceOf[Try])).asInstanceOf[Object])
++        case ("TryMethods", "cases", 1) => Some((TryMethods.cases(args(0).asInstanceOf[Try])).asInstanceOf[Object])
++        case ("TryMethods", "finalizer", 1) => Some((TryMethods.finalizer(args(0).asInstanceOf[Try])).asInstanceOf[Object])
++        case ("ReturnMethods", "expr", 1) => Some((ReturnMethods.expr(args(0).asInstanceOf[Return])).asInstanceOf[Object])
++        case ("ReturnMethods", "from", 1) => Some((ReturnMethods.from(args(0).asInstanceOf[Return])).asInstanceOf[Object])
++        case ("RepeatedMethods", "elems", 1) => Some((RepeatedMethods.elems(args(0).asInstanceOf[Repeated])).asInstanceOf[Object])
++        case ("RepeatedMethods", "elemtpt", 1) => Some((RepeatedMethods.elemtpt(args(0).asInstanceOf[Repeated])).asInstanceOf[Object])
++        case ("InlinedMethods", "call", 1) => Some((InlinedMethods.call(args(0).asInstanceOf[Inlined])).asInstanceOf[Object])
++        case ("InlinedMethods", "bindings", 1) => Some((InlinedMethods.bindings(args(0).asInstanceOf[Inlined])).asInstanceOf[Object])
++        case ("InlinedMethods", "body", 1) => Some((InlinedMethods.body(args(0).asInstanceOf[Inlined])).asInstanceOf[Object])
++        case ("SelectOuterMethods", "qualifier", 1) => Some((SelectOuterMethods.qualifier(args(0).asInstanceOf[SelectOuter])).asInstanceOf[Object])
++        case ("SelectOuterMethods", "name", 1) => Some((SelectOuterMethods.name(args(0).asInstanceOf[SelectOuter])).asInstanceOf[Object])
++        case ("SelectOuterMethods", "level", 1) => Some((SelectOuterMethods.level(args(0).asInstanceOf[SelectOuter])).asInstanceOf[Object])
++        case ("WhileMethods", "cond", 1) => Some((WhileMethods.cond(args(0).asInstanceOf[While])).asInstanceOf[Object])
++        case ("WhileMethods", "body", 1) => Some((WhileMethods.body(args(0).asInstanceOf[While])).asInstanceOf[Object])
++        case ("TypedOrTestMethods", "tree", 1) => Some((TypedOrTestMethods.tree(args(0).asInstanceOf[TypedOrTest])).asInstanceOf[Object])
++        case ("TypedOrTestMethods", "tpt", 1) => Some((TypedOrTestMethods.tpt(args(0).asInstanceOf[TypedOrTest])).asInstanceOf[Object])
++        case ("TypeTreeMethods", "tpe", 1) => Some((TypeTreeMethods.tpe(args(0).asInstanceOf[TypeTree])).asInstanceOf[Object])
++        case ("TypeIdentMethods", "name", 1) => Some((TypeIdentMethods.name(args(0).asInstanceOf[TypeIdent])).asInstanceOf[Object])
++        case ("TypeSelectMethods", "qualifier", 1) => Some((TypeSelectMethods.qualifier(args(0).asInstanceOf[TypeSelect])).asInstanceOf[Object])
++        case ("TypeSelectMethods", "name", 1) => Some((TypeSelectMethods.name(args(0).asInstanceOf[TypeSelect])).asInstanceOf[Object])
++        case ("TypeProjectionMethods", "qualifier", 1) => Some((TypeProjectionMethods.qualifier(args(0).asInstanceOf[TypeProjection])).asInstanceOf[Object])
++        case ("TypeProjectionMethods", "name", 1) => Some((TypeProjectionMethods.name(args(0).asInstanceOf[TypeProjection])).asInstanceOf[Object])
++        case ("SingletonMethods", "ref", 1) => Some((SingletonMethods.ref(args(0).asInstanceOf[Singleton])).asInstanceOf[Object])
++        case ("RefinedMethods", "tpt", 1) => Some((RefinedMethods.tpt(args(0).asInstanceOf[Refined])).asInstanceOf[Object])
++        case ("RefinedMethods", "refinements", 1) => Some((RefinedMethods.refinements(args(0).asInstanceOf[Refined])).asInstanceOf[Object])
++        case ("AppliedMethods", "tpt", 1) => Some((AppliedMethods.tpt(args(0).asInstanceOf[Applied])).asInstanceOf[Object])
++        case ("AppliedMethods", "args", 1) => Some((AppliedMethods.args(args(0).asInstanceOf[Applied])).asInstanceOf[Object])
++        case ("AnnotatedMethods", "arg", 1) => Some((AnnotatedMethods.arg(args(0).asInstanceOf[Annotated])).asInstanceOf[Object])
++        case ("AnnotatedMethods", "annotation", 1) => Some((AnnotatedMethods.annotation(args(0).asInstanceOf[Annotated])).asInstanceOf[Object])
++        case ("MatchTypeTreeMethods", "bound", 1) => Some((MatchTypeTreeMethods.bound(args(0).asInstanceOf[MatchTypeTree])).asInstanceOf[Object])
++        case ("MatchTypeTreeMethods", "selector", 1) => Some((MatchTypeTreeMethods.selector(args(0).asInstanceOf[MatchTypeTree])).asInstanceOf[Object])
++        case ("MatchTypeTreeMethods", "cases", 1) => Some((MatchTypeTreeMethods.cases(args(0).asInstanceOf[MatchTypeTree])).asInstanceOf[Object])
++        case ("ByNameMethods", "result", 1) => Some((ByNameMethods.result(args(0).asInstanceOf[ByName])).asInstanceOf[Object])
++        case ("LambdaTypeTreeMethods", "tparams", 1) => Some((LambdaTypeTreeMethods.tparams(args(0).asInstanceOf[LambdaTypeTree])).asInstanceOf[Object])
++        case ("LambdaTypeTreeMethods", "body", 1) => Some((LambdaTypeTreeMethods.body(args(0).asInstanceOf[LambdaTypeTree])).asInstanceOf[Object])
++        case ("TypeBindMethods", "name", 1) => Some((TypeBindMethods.name(args(0).asInstanceOf[TypeBind])).asInstanceOf[Object])
++        case ("TypeBindMethods", "body", 1) => Some((TypeBindMethods.body(args(0).asInstanceOf[TypeBind])).asInstanceOf[Object])
++        case ("TypeBlockMethods", "aliases", 1) => Some((TypeBlockMethods.aliases(args(0).asInstanceOf[TypeBlock])).asInstanceOf[Object])
++        case ("TypeBlockMethods", "tpt", 1) => Some((TypeBlockMethods.tpt(args(0).asInstanceOf[TypeBlock])).asInstanceOf[Object])
++        case ("TypeBoundsTreeMethods", "tpe", 1) => Some((TypeBoundsTreeMethods.tpe(args(0).asInstanceOf[TypeBoundsTree])).asInstanceOf[Object])
++        case ("TypeBoundsTreeMethods", "low", 1) => Some((TypeBoundsTreeMethods.low(args(0).asInstanceOf[TypeBoundsTree])).asInstanceOf[Object])
++        case ("TypeBoundsTreeMethods", "hi", 1) => Some((TypeBoundsTreeMethods.hi(args(0).asInstanceOf[TypeBoundsTree])).asInstanceOf[Object])
++        case ("WildcardTypeTreeMethods", "tpe", 1) => Some((WildcardTypeTreeMethods.tpe(args(0).asInstanceOf[WildcardTypeTree])).asInstanceOf[Object])
++        case ("CaseDefMethods", "pattern", 1) => Some((CaseDefMethods.pattern(args(0).asInstanceOf[CaseDef])).asInstanceOf[Object])
++        case ("CaseDefMethods", "guard", 1) => Some((CaseDefMethods.guard(args(0).asInstanceOf[CaseDef])).asInstanceOf[Object])
++        case ("CaseDefMethods", "rhs", 1) => Some((CaseDefMethods.rhs(args(0).asInstanceOf[CaseDef])).asInstanceOf[Object])
++        case ("TypeCaseDefMethods", "pattern", 1) => Some((TypeCaseDefMethods.pattern(args(0).asInstanceOf[TypeCaseDef])).asInstanceOf[Object])
++        case ("TypeCaseDefMethods", "rhs", 1) => Some((TypeCaseDefMethods.rhs(args(0).asInstanceOf[TypeCaseDef])).asInstanceOf[Object])
++        case ("BindMethods", "name", 1) => Some((BindMethods.name(args(0).asInstanceOf[Bind])).asInstanceOf[Object])
++        case ("BindMethods", "pattern", 1) => Some((BindMethods.pattern(args(0).asInstanceOf[Bind])).asInstanceOf[Object])
++        case ("UnapplyMethods", "fun", 1) => Some((UnapplyMethods.fun(args(0).asInstanceOf[Unapply])).asInstanceOf[Object])
++        case ("UnapplyMethods", "implicits", 1) => Some((UnapplyMethods.implicits(args(0).asInstanceOf[Unapply])).asInstanceOf[Object])
++        case ("UnapplyMethods", "patterns", 1) => Some((UnapplyMethods.patterns(args(0).asInstanceOf[Unapply])).asInstanceOf[Object])
++        case ("AlternativesMethods", "patterns", 1) => Some((AlternativesMethods.patterns(args(0).asInstanceOf[Alternatives])).asInstanceOf[Object])
++        case ("ParamClauseMethods", "params", 1) => Some((ParamClauseMethods.params(args(0).asInstanceOf[ParamClause])).asInstanceOf[Object])
++        case ("TermParamClauseMethods", "params", 1) => Some((TermParamClauseMethods.params(args(0).asInstanceOf[TermParamClause])).asInstanceOf[Object])
++        case ("TermParamClauseMethods", "isImplicit", 1) => Some((TermParamClauseMethods.isImplicit(args(0).asInstanceOf[TermParamClause])).asInstanceOf[Object])
++        case ("TermParamClauseMethods", "isGiven", 1) => Some((TermParamClauseMethods.isGiven(args(0).asInstanceOf[TermParamClause])).asInstanceOf[Object])
++        case ("TermParamClauseMethods", "isErased", 1) => Some((TermParamClauseMethods.isErased(args(0).asInstanceOf[TermParamClause])).asInstanceOf[Object])
++        case ("TermParamClauseMethods", "erasedArgs", 1) => Some((TermParamClauseMethods.erasedArgs(args(0).asInstanceOf[TermParamClause])).asInstanceOf[Object])
++        case ("TermParamClauseMethods", "hasErasedArgs", 1) => Some((TermParamClauseMethods.hasErasedArgs(args(0).asInstanceOf[TermParamClause])).asInstanceOf[Object])
++        case ("TypeParamClauseMethods", "params", 1) => Some((TypeParamClauseMethods.params(args(0).asInstanceOf[TypeParamClause])).asInstanceOf[Object])
++        case ("SimpleSelectorMethods", "name", 1) => Some((SimpleSelectorMethods.name(args(0).asInstanceOf[SimpleSelector])).asInstanceOf[Object])
++        case ("SimpleSelectorMethods", "namePos", 1) => Some((SimpleSelectorMethods.namePos(args(0).asInstanceOf[SimpleSelector])).asInstanceOf[Object])
++        case ("RenameSelectorMethods", "fromName", 1) => Some((RenameSelectorMethods.fromName(args(0).asInstanceOf[RenameSelector])).asInstanceOf[Object])
++        case ("RenameSelectorMethods", "fromPos", 1) => Some((RenameSelectorMethods.fromPos(args(0).asInstanceOf[RenameSelector])).asInstanceOf[Object])
++        case ("RenameSelectorMethods", "toName", 1) => Some((RenameSelectorMethods.toName(args(0).asInstanceOf[RenameSelector])).asInstanceOf[Object])
++        case ("RenameSelectorMethods", "toPos", 1) => Some((RenameSelectorMethods.toPos(args(0).asInstanceOf[RenameSelector])).asInstanceOf[Object])
++        case ("OmitSelectorMethods", "name", 1) => Some((OmitSelectorMethods.name(args(0).asInstanceOf[OmitSelector])).asInstanceOf[Object])
++        case ("OmitSelectorMethods", "namePos", 1) => Some((OmitSelectorMethods.namePos(args(0).asInstanceOf[OmitSelector])).asInstanceOf[Object])
++        case ("GivenSelectorMethods", "bound", 1) => Some((GivenSelectorMethods.bound(args(0).asInstanceOf[GivenSelector])).asInstanceOf[Object])
++        case ("TypeReprMethods", "asType", 1) => Some((TypeReprMethods.asType(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "widen", 1) => Some((TypeReprMethods.widen(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "widenTermRefByName", 1) => Some((TypeReprMethods.widenTermRefByName(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "widenByName", 1) => Some((TypeReprMethods.widenByName(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "dealias", 1) => Some((TypeReprMethods.dealias(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "dealiasKeepOpaques", 1) => Some((TypeReprMethods.dealiasKeepOpaques(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "simplified", 1) => Some((TypeReprMethods.simplified(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "classSymbol", 1) => Some((TypeReprMethods.classSymbol(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "typeSymbol", 1) => Some((TypeReprMethods.typeSymbol(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "termSymbol", 1) => Some((TypeReprMethods.termSymbol(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "isSingleton", 1) => Some((TypeReprMethods.isSingleton(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "memberType", 2) => Some((TypeReprMethods.memberType(args(0).asInstanceOf[TypeRepr])(args(1).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("TypeReprMethods", "baseClasses", 1) => Some((TypeReprMethods.baseClasses(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "baseType", 2) => Some((TypeReprMethods.baseType(args(0).asInstanceOf[TypeRepr])(args(1).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("TypeReprMethods", "derivesFrom", 2) => Some((TypeReprMethods.derivesFrom(args(0).asInstanceOf[TypeRepr])(args(1).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("TypeReprMethods", "isFunctionType", 1) => Some((TypeReprMethods.isFunctionType(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "isContextFunctionType", 1) => Some((TypeReprMethods.isContextFunctionType(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "isErasedFunctionType", 1) => Some((TypeReprMethods.isErasedFunctionType(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "isDependentFunctionType", 1) => Some((TypeReprMethods.isDependentFunctionType(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "isTupleN", 1) => Some((TypeReprMethods.isTupleN(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("TypeReprMethods", "select", 2) => Some((TypeReprMethods.select(args(0).asInstanceOf[TypeRepr])(args(1).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("TypeReprMethods", "substituteTypes", 3) => Some((TypeReprMethods.substituteTypes(args(0).asInstanceOf[TypeRepr])(asObjectList(args(1)).asInstanceOf[List[Symbol]], asObjectList(args(2)).asInstanceOf[List[TypeRepr]])).asInstanceOf[Object])
++        case ("TypeReprMethods", "typeArgs", 1) => Some((TypeReprMethods.typeArgs(args(0).asInstanceOf[TypeRepr])).asInstanceOf[Object])
++        case ("ConstantTypeMethods", "constant", 1) => Some((ConstantTypeMethods.constant(args(0).asInstanceOf[ConstantType])).asInstanceOf[Object])
++        case ("NamedTypeMethods", "qualifier", 1) => Some((NamedTypeMethods.qualifier(args(0).asInstanceOf[NamedType])).asInstanceOf[Object])
++        case ("NamedTypeMethods", "name", 1) => Some((NamedTypeMethods.name(args(0).asInstanceOf[NamedType])).asInstanceOf[Object])
++        case ("TypeRefMethods", "isOpaqueAlias", 1) => Some((TypeRefMethods.isOpaqueAlias(args(0).asInstanceOf[TypeRef])).asInstanceOf[Object])
++        case ("TypeRefMethods", "translucentSuperType", 1) => Some((TypeRefMethods.translucentSuperType(args(0).asInstanceOf[TypeRef])).asInstanceOf[Object])
++        case ("SuperTypeMethods", "thistpe", 1) => Some((SuperTypeMethods.thistpe(args(0).asInstanceOf[SuperType])).asInstanceOf[Object])
++        case ("SuperTypeMethods", "supertpe", 1) => Some((SuperTypeMethods.supertpe(args(0).asInstanceOf[SuperType])).asInstanceOf[Object])
++        case ("RefinementMethods", "parent", 1) => Some((RefinementMethods.parent(args(0).asInstanceOf[Refinement])).asInstanceOf[Object])
++        case ("RefinementMethods", "name", 1) => Some((RefinementMethods.name(args(0).asInstanceOf[Refinement])).asInstanceOf[Object])
++        case ("RefinementMethods", "info", 1) => Some((RefinementMethods.info(args(0).asInstanceOf[Refinement])).asInstanceOf[Object])
++        case ("AppliedTypeMethods", "tycon", 1) => Some((AppliedTypeMethods.tycon(args(0).asInstanceOf[AppliedType])).asInstanceOf[Object])
++        case ("AppliedTypeMethods", "args", 1) => Some((AppliedTypeMethods.args(args(0).asInstanceOf[AppliedType])).asInstanceOf[Object])
++        case ("AnnotatedTypeMethods", "underlying", 1) => Some((AnnotatedTypeMethods.underlying(args(0).asInstanceOf[AnnotatedType])).asInstanceOf[Object])
++        case ("AnnotatedTypeMethods", "annotation", 1) => Some((AnnotatedTypeMethods.annotation(args(0).asInstanceOf[AnnotatedType])).asInstanceOf[Object])
++        case ("AndOrTypeMethods", "left", 1) => Some((AndOrTypeMethods.left(args(0).asInstanceOf[AndOrType])).asInstanceOf[Object])
++        case ("AndOrTypeMethods", "right", 1) => Some((AndOrTypeMethods.right(args(0).asInstanceOf[AndOrType])).asInstanceOf[Object])
++        case ("MatchTypeMethods", "bound", 1) => Some((MatchTypeMethods.bound(args(0).asInstanceOf[MatchType])).asInstanceOf[Object])
++        case ("MatchTypeMethods", "scrutinee", 1) => Some((MatchTypeMethods.scrutinee(args(0).asInstanceOf[MatchType])).asInstanceOf[Object])
++        case ("MatchTypeMethods", "cases", 1) => Some((MatchTypeMethods.cases(args(0).asInstanceOf[MatchType])).asInstanceOf[Object])
++        case ("ByNameTypeMethods", "underlying", 1) => Some((ByNameTypeMethods.underlying(args(0).asInstanceOf[ByNameType])).asInstanceOf[Object])
++        case ("ParamRefMethods", "binder", 1) => Some((ParamRefMethods.binder(args(0).asInstanceOf[ParamRef])).asInstanceOf[Object])
++        case ("ParamRefMethods", "paramNum", 1) => Some((ParamRefMethods.paramNum(args(0).asInstanceOf[ParamRef])).asInstanceOf[Object])
++        case ("ThisTypeMethods", "tref", 1) => Some((ThisTypeMethods.tref(args(0).asInstanceOf[ThisType])).asInstanceOf[Object])
++        case ("RecursiveThisMethods", "binder", 1) => Some((RecursiveThisMethods.binder(args(0).asInstanceOf[RecursiveThis])).asInstanceOf[Object])
++        case ("RecursiveTypeMethods", "underlying", 1) => Some((RecursiveTypeMethods.underlying(args(0).asInstanceOf[RecursiveType])).asInstanceOf[Object])
++        case ("RecursiveTypeMethods", "recThis", 1) => Some((RecursiveTypeMethods.recThis(args(0).asInstanceOf[RecursiveType])).asInstanceOf[Object])
++        case ("LambdaTypeMethods", "paramNames", 1) => Some((LambdaTypeMethods.paramNames(args(0).asInstanceOf[LambdaType])).asInstanceOf[Object])
++        case ("LambdaTypeMethods", "paramTypes", 1) => Some((LambdaTypeMethods.paramTypes(args(0).asInstanceOf[LambdaType])).asInstanceOf[Object])
++        case ("LambdaTypeMethods", "resType", 1) => Some((LambdaTypeMethods.resType(args(0).asInstanceOf[LambdaType])).asInstanceOf[Object])
++        case ("MethodTypeMethods", "isImplicit", 1) => Some((MethodTypeMethods.isImplicit(args(0).asInstanceOf[MethodType])).asInstanceOf[Object])
++        case ("MethodTypeMethods", "isContextual", 1) => Some((MethodTypeMethods.isContextual(args(0).asInstanceOf[MethodType])).asInstanceOf[Object])
++        case ("MethodTypeMethods", "methodTypeKind", 1) => Some((MethodTypeMethods.methodTypeKind(args(0).asInstanceOf[MethodType])).asInstanceOf[Object])
++        case ("MethodTypeMethods", "isErased", 1) => Some((MethodTypeMethods.isErased(args(0).asInstanceOf[MethodType])).asInstanceOf[Object])
++        case ("MethodTypeMethods", "erasedParams", 1) => Some((MethodTypeMethods.erasedParams(args(0).asInstanceOf[MethodType])).asInstanceOf[Object])
++        case ("MethodTypeMethods", "hasErasedParams", 1) => Some((MethodTypeMethods.hasErasedParams(args(0).asInstanceOf[MethodType])).asInstanceOf[Object])
++        case ("MethodTypeMethods", "param", 2) => Some((MethodTypeMethods.param(args(0).asInstanceOf[MethodType])(args(1).asInstanceOf[Int])).asInstanceOf[Object])
++        case ("PolyTypeMethods", "param", 2) => Some((PolyTypeMethods.param(args(0).asInstanceOf[PolyType])(args(1).asInstanceOf[Int])).asInstanceOf[Object])
++        case ("PolyTypeMethods", "paramBounds", 1) => Some((PolyTypeMethods.paramBounds(args(0).asInstanceOf[PolyType])).asInstanceOf[Object])
++        case ("TypeLambdaMethods", "param", 2) => Some((TypeLambdaMethods.param(args(0).asInstanceOf[TypeLambda])(args(1).asInstanceOf[Int])).asInstanceOf[Object])
++        case ("TypeLambdaMethods", "paramBounds", 1) => Some((TypeLambdaMethods.paramBounds(args(0).asInstanceOf[TypeLambda])).asInstanceOf[Object])
++        case ("TypeLambdaMethods", "paramVariances", 1) => Some((TypeLambdaMethods.paramVariances(args(0).asInstanceOf[TypeLambda])).asInstanceOf[Object])
++        case ("MatchCaseMethods", "pattern", 1) => Some((MatchCaseMethods.pattern(args(0).asInstanceOf[MatchCase])).asInstanceOf[Object])
++        case ("MatchCaseMethods", "rhs", 1) => Some((MatchCaseMethods.rhs(args(0).asInstanceOf[MatchCase])).asInstanceOf[Object])
++        case ("TypeBoundsMethods", "low", 1) => Some((TypeBoundsMethods.low(args(0).asInstanceOf[TypeBounds])).asInstanceOf[Object])
++        case ("TypeBoundsMethods", "hi", 1) => Some((TypeBoundsMethods.hi(args(0).asInstanceOf[TypeBounds])).asInstanceOf[Object])
++        case ("FlexibleTypeMethods", "underlying", 1) => Some((FlexibleTypeMethods.underlying(args(0).asInstanceOf[FlexibleType])).asInstanceOf[Object])
++        case ("FlexibleTypeMethods", "lo", 1) => Some((FlexibleTypeMethods.lo(args(0).asInstanceOf[FlexibleType])).asInstanceOf[Object])
++        case ("FlexibleTypeMethods", "hi", 1) => Some((FlexibleTypeMethods.hi(args(0).asInstanceOf[FlexibleType])).asInstanceOf[Object])
++        case ("ConstantMethods", "value", 1) => Some((ConstantMethods.value(args(0).asInstanceOf[Constant])).asInstanceOf[Object])
++        case ("ImplicitSearchSuccessMethods", "tree", 1) => Some((ImplicitSearchSuccessMethods.tree(args(0).asInstanceOf[ImplicitSearchSuccess])).asInstanceOf[Object])
++        case ("ImplicitSearchFailureMethods", "explanation", 1) => Some((ImplicitSearchFailureMethods.explanation(args(0).asInstanceOf[ImplicitSearchFailure])).asInstanceOf[Object])
++        case ("SymbolMethods", "owner", 1) => Some((SymbolMethods.owner(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "maybeOwner", 1) => Some((SymbolMethods.maybeOwner(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "flags", 1) => Some((SymbolMethods.flags(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "privateWithin", 1) => Some((SymbolMethods.privateWithin(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "protectedWithin", 1) => Some((SymbolMethods.protectedWithin(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "name", 1) => Some((SymbolMethods.name(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "fullName", 1) => Some((SymbolMethods.fullName(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "info", 1) => Some((SymbolMethods.info(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "pos", 1) => Some((SymbolMethods.pos(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "docstring", 1) => Some((SymbolMethods.docstring(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "tree", 1) => Some((SymbolMethods.tree(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "hasAnnotation", 2) => Some((SymbolMethods.hasAnnotation(args(0).asInstanceOf[Symbol])(args(1).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "getAnnotation", 2) => Some((SymbolMethods.getAnnotation(args(0).asInstanceOf[Symbol])(args(1).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "annotations", 1) => Some((SymbolMethods.annotations(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isDefinedInCurrentRun", 1) => Some((SymbolMethods.isDefinedInCurrentRun(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isLocalDummy", 1) => Some((SymbolMethods.isLocalDummy(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isRefinementClass", 1) => Some((SymbolMethods.isRefinementClass(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isAliasType", 1) => Some((SymbolMethods.isAliasType(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isAnonymousClass", 1) => Some((SymbolMethods.isAnonymousClass(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isAnonymousFunction", 1) => Some((SymbolMethods.isAnonymousFunction(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isAbstractType", 1) => Some((SymbolMethods.isAbstractType(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isClassConstructor", 1) => Some((SymbolMethods.isClassConstructor(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isSuperAccessor", 1) => Some((SymbolMethods.isSuperAccessor(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isType", 1) => Some((SymbolMethods.isType(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isTerm", 1) => Some((SymbolMethods.isTerm(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isPackageDef", 1) => Some((SymbolMethods.isPackageDef(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isClassDef", 1) => Some((SymbolMethods.isClassDef(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isTypeDef", 1) => Some((SymbolMethods.isTypeDef(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isValDef", 1) => Some((SymbolMethods.isValDef(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isDefDef", 1) => Some((SymbolMethods.isDefDef(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isBind", 1) => Some((SymbolMethods.isBind(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isNoSymbol", 1) => Some((SymbolMethods.isNoSymbol(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "exists", 1) => Some((SymbolMethods.exists(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "declaredField", 2) => Some((SymbolMethods.declaredField(args(0).asInstanceOf[Symbol])(args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolMethods", "declaredFields", 1) => Some((SymbolMethods.declaredFields(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "memberField", 2) => Some((SymbolMethods.memberField(args(0).asInstanceOf[Symbol])(args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolMethods", "fieldMember", 2) => Some((SymbolMethods.fieldMember(args(0).asInstanceOf[Symbol])(args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolMethods", "memberFields", 1) => Some((SymbolMethods.memberFields(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "fieldMembers", 1) => Some((SymbolMethods.fieldMembers(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "declaredMethod", 2) => Some((SymbolMethods.declaredMethod(args(0).asInstanceOf[Symbol])(args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolMethods", "declaredMethods", 1) => Some((SymbolMethods.declaredMethods(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "memberMethod", 2) => Some((SymbolMethods.memberMethod(args(0).asInstanceOf[Symbol])(args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolMethods", "methodMember", 2) => Some((SymbolMethods.methodMember(args(0).asInstanceOf[Symbol])(args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolMethods", "memberMethods", 1) => Some((SymbolMethods.memberMethods(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "methodMembers", 1) => Some((SymbolMethods.methodMembers(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "declaredType", 2) => Some((SymbolMethods.declaredType(args(0).asInstanceOf[Symbol])(args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolMethods", "declaredTypes", 1) => Some((SymbolMethods.declaredTypes(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "memberType", 2) => Some((SymbolMethods.memberType(args(0).asInstanceOf[Symbol])(args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolMethods", "typeMember", 2) => Some((SymbolMethods.typeMember(args(0).asInstanceOf[Symbol])(args(1).asInstanceOf[String])).asInstanceOf[Object])
++        case ("SymbolMethods", "memberTypes", 1) => Some((SymbolMethods.memberTypes(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "typeMembers", 1) => Some((SymbolMethods.typeMembers(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "declarations", 1) => Some((SymbolMethods.declarations(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "paramSymss", 1) => Some((SymbolMethods.paramSymss(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "allOverriddenSymbols", 1) => Some((SymbolMethods.allOverriddenSymbols(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "overridingSymbol", 2) => Some((SymbolMethods.overridingSymbol(args(0).asInstanceOf[Symbol])(args(1).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "primaryConstructor", 1) => Some((SymbolMethods.primaryConstructor(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "caseFields", 1) => Some((SymbolMethods.caseFields(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "isTypeParam", 1) => Some((SymbolMethods.isTypeParam(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "paramVariance", 1) => Some((SymbolMethods.paramVariance(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "signature", 1) => Some((SymbolMethods.signature(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "moduleClass", 1) => Some((SymbolMethods.moduleClass(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "companionClass", 1) => Some((SymbolMethods.companionClass(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "companionModule", 1) => Some((SymbolMethods.companionModule(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "children", 1) => Some((SymbolMethods.children(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "asQuotes", 1) => Some((SymbolMethods.asQuotes(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "typeRef", 1) => Some((SymbolMethods.typeRef(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SymbolMethods", "termRef", 1) => Some((SymbolMethods.termRef(args(0).asInstanceOf[Symbol])).asInstanceOf[Object])
++        case ("SignatureMethods", "paramSigs", 1) => Some((SignatureMethods.paramSigs(args(0).asInstanceOf[Signature])).asInstanceOf[Object])
++        case ("SignatureMethods", "resultSig", 1) => Some((SignatureMethods.resultSig(args(0).asInstanceOf[Signature])).asInstanceOf[Object])
++        case ("FlagsMethods", "is", 2) => Some((FlagsMethods.is(args(0).asInstanceOf[Flags])(args(1).asInstanceOf[Flags])).asInstanceOf[Object])
++        case ("FlagsMethods", "show", 1) => Some((FlagsMethods.show(args(0).asInstanceOf[Flags])).asInstanceOf[Object])
++        case ("PositionMethods", "start", 1) => Some((PositionMethods.start(args(0).asInstanceOf[Position])).asInstanceOf[Object])
++        case ("PositionMethods", "end", 1) => Some((PositionMethods.end(args(0).asInstanceOf[Position])).asInstanceOf[Object])
++        case ("PositionMethods", "sourceFile", 1) => Some((PositionMethods.sourceFile(args(0).asInstanceOf[Position])).asInstanceOf[Object])
++        case ("PositionMethods", "startLine", 1) => Some((PositionMethods.startLine(args(0).asInstanceOf[Position])).asInstanceOf[Object])
++        case ("PositionMethods", "endLine", 1) => Some((PositionMethods.endLine(args(0).asInstanceOf[Position])).asInstanceOf[Object])
++        case ("PositionMethods", "startColumn", 1) => Some((PositionMethods.startColumn(args(0).asInstanceOf[Position])).asInstanceOf[Object])
++        case ("PositionMethods", "endColumn", 1) => Some((PositionMethods.endColumn(args(0).asInstanceOf[Position])).asInstanceOf[Object])
++        case ("PositionMethods", "sourceCode", 1) => Some((PositionMethods.sourceCode(args(0).asInstanceOf[Position])).asInstanceOf[Object])
++        case ("SourceFileMethods", "jpath", 1) => Some((SourceFileMethods.jpath(args(0).asInstanceOf[SourceFile])).asInstanceOf[Object])
++        case ("SourceFileMethods", "getJPath", 1) => Some((SourceFileMethods.getJPath(args(0).asInstanceOf[SourceFile])).asInstanceOf[Object])
++        case ("SourceFileMethods", "name", 1) => Some((SourceFileMethods.name(args(0).asInstanceOf[SourceFile])).asInstanceOf[Object])
++        case ("SourceFileMethods", "path", 1) => Some((SourceFileMethods.path(args(0).asInstanceOf[SourceFile])).asInstanceOf[Object])
++        case ("SourceFileMethods", "content", 1) => Some((SourceFileMethods.content(args(0).asInstanceOf[SourceFile])).asInstanceOf[Object])
++        case _ => None
++    catch case _: ClassCastException => None // a receiver or argument of another shape
++
+   /** The owners `interpretQuotesApi`'s cases that bind the method name (`case n if ...`) accept. */
+   private def quotesApiOwnerMayBind(ownerName: String): Boolean =
+     ownerName.endsWith("Methods") || ownerName.stripSuffix("$") == "Math" || ownerName == "PrinterModule" ||
+@@ -5863,6 +6513,7 @@
+       case ("ImportModule", "copy", (orig: Tree) :: (expr: Tree) :: sels :: Nil) => Some(tpd.cpy.Import(orig)(expr, asObjectList(sels).asInstanceOf[List[untpd.ImportSelector]]))
+       case ("TypeDefModule", "apply", (sym: Symbol) :: Nil) => Some(pos0(tpd.TypeDef(sym.asType)))
+       case ("TypeDefModule", "copy", (orig: Tree) :: (n: String) :: (rhs: Tree) :: Nil) => Some(tpd.cpy.TypeDef(orig)(n.toTypeName, rhs))
++      case ("TypeBindModule", "copy", (orig: Tree) :: (n: String) :: (tpt: Tree) :: Nil) => Some(tpd.cpy.Bind(orig)(n.toTypeName, tpt))
+       case ("ThisModule", "apply", (cls: Symbol) :: Nil) => Some(pos0(tpd.This(cls.asClass)))
+       case ("ThisModule", "copy", (orig: Tree) :: q :: Nil) =>
+         Some(tpd.cpy.This(orig)(opt(q) match { case Some(n: String) => untpd.Ident(n.toTypeName); case _ => untpd.EmptyTypeIdent }))
+@@ -5953,7 +6604,7 @@
+         Some(T.HKTypeLambda(asObjectList(names).map(_.toString.toTypeName))(tl => asObjectList(bounds(tl)).asInstanceOf[List[T.TypeBounds]], tl => res(tl).asInstanceOf[Type]))
+       case ("MatchCaseModule", "apply", (pat: Type) :: (rhs: Type) :: Nil) => Some(T.AppliedType(defn.MatchCaseClass.typeRef, List(pat, rhs)))
+       case ("FlexibleTypeModule", "apply", (tp: Type) :: Nil) => Some(T.FlexibleType(tp))
+-      case _ => None
++      case _ => reflectModules(owner, name, args)
+ 
+   // Maps every member of the public `scala.quoted.Quotes#FlagsModule` API
+   // (`quotes.reflect.Flags.X`) to its real dotc `FlagSet` constant -- was
+@@ -6164,8 +6815,13 @@
+         // value comes back is equivalent to constant-folding it: success
+         // here already means every sub-part was itself constant-derivable
+         // (interpretation has no other way to produce a value).
++        // Not foldable (e.g. a local `val` of the caller, whose definition isn't reachable): no
++        // value, so `.value` is `None` -- `StopInterpretation` is a `ControlThrowable`, which
++        // `NonFatal` lets through.
+         try Some(interpretTree(t)(using emptyEnv))
+-        catch case scala.util.control.NonFatal(_) => None
++        catch
++          case _: StopInterpretation => None
++          case scala.util.control.NonFatal(_) => None
+ 
+   private def literalConstant(v: Object): Option[Constant] = v match
+     case v: java.lang.Boolean => Some(Constant(v.booleanValue))
+@@ -7650,7 +8306,7 @@
+     "classSymbol", "companionClass", "companionModule", "constructor", "copy", "current",
+     "dealias", "dealiasKeepOpaques", "declarations", "declaredMethod", "derivesFrom", "doubleWrapper",
+     "empty", "end", "endColumn", "endLine", "erasedArgs", "error",
+-    "errorAndAbort", "exists", "explanation", "fieldMembers", "flags", "floatWrapper",
++    "errorAndAbort", "throwError", "exists", "explanation", "fieldMembers", "flags", "floatWrapper",
+     "forName", "fullName", "getAnnotation", "getBoolean", "getFileName", "getJPath",
+     "hasAnnotation", "hasErasedArgs", "hi", "info", "intWrapper", "is",
+     "isAliasType", "isClassConstructor", "isClassDef", "isContextFunctionType", "isDefDef", "isDependentFunctionType",

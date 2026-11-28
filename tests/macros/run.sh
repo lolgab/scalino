@@ -47,4 +47,83 @@ SCALA
 out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "intersection type variable: run"; }
 [[ "$out" == "List(int, int, str, int, str, bool)" ]] || fail "intersection type variable: unexpected output: $out"
 
+echo "== reflect TreeMap, TreeAccumulator and TreeTraverser over every tree shape (utest's Tests{})"
+# The walkers are library code (scala/quoted/Quotes.scala) interpreted from TASTy: every copy,
+# accessor and extractor they reach must be answered (Import.expr, TermParamClause(...), Bind.copy...).
+mkdir -p "$WORK/treemap" && cd "$WORK/treemap"
+cat > Mac.scala <<'SCALA'
+package tm
+import scala.quoted.*
+
+object Mac:
+  // identity TreeMap + a node-counting TreeAccumulator + a TreeTraverser over the whole argument
+  inline def walk[T](inline x: T): T = ${ walkImpl('x) }
+  def walkImpl[T: Type](x: Expr[T])(using Quotes): Expr[T] =
+    import quotes.reflect.*
+    val owner = Symbol.spliceOwner
+    val mapped = new TreeMap {}.transformTerm(x.asTerm)(owner)
+    val count = new TreeAccumulator[Int] {
+      def foldTree(n: Int, tree: Tree)(owner: Symbol): Int = foldOverTree(n + 1, tree)(owner)
+    }.foldTree(0, x.asTerm)(owner)
+    var seen = 0
+    new TreeTraverser {
+      override def traverseTree(tree: Tree)(owner: Symbol): Unit =
+        seen += 1
+        super.traverseTree(tree)(owner)
+    }.traverseTree(x.asTerm)(owner)
+    if count != seen then report.errorAndAbort(s"accumulator saw $count trees, traverser $seen")
+    mapped.asExprOf[T]
+SCALA
+cat > Main.scala <<'SCALA'
+import tm.Mac.walk
+
+trait Base { def hello: String = "base" }
+class Shapes extends Base:
+  def run(): List[Any] = walk {
+    import scala.math.max
+    def poly[A, B <: A](a: A, b: B)(using n: Int): (A, Int) = (a, n)
+    given Int = 3
+    val v: Int = max(1, 2)
+    var w = 0
+    w = v + 1
+    lazy val lz = w * 2
+    class Local(val x: Int) { def get = x }
+    object Obj { val y = 5 }
+    type Alias = List[Int]
+    val m = v match
+      case 1 | 2 => "small"
+      case n: Int if n > 10 => "big"
+      case all @ _ => s"other $all"
+    val opt = Some(3) match
+      case Some(x) => x
+      case None => 0
+    val t =
+      try { if v > 0 then v else throw new Exception("no") }
+      catch { case e: Exception => -1 }
+      finally { w += 1 }
+    while w < 10 do w += 1
+    val f = (a: Int, b: Int) => a + b
+    val g: Int => Int = _ * 2
+    def named(first: Int, second: Int) = first - second
+    val varargs = List(1, 2, 3)
+    val spread = List(varargs*)
+    val refined: Base { def hello: String } = new Base {}
+    val single: v.type = v
+    def byName(x: => Int) = x
+    val tl = [X] => (x: X) => x
+    def ret(): Int = return 7
+    val arr = Array.ofDim[Int](2)
+    arr(0) = 1
+    val sup = super.hello
+    val self = this
+    List(v, w, lz, Local(1).get, Obj.y, m, opt, t, f(1, 2), g(2), named(second = 1, first = 3),
+      spread, refined.hello, single, byName(4), tl(1), ret(), arr(0), sup, self eq this, poly(1, 2), Nil: Alias)
+  }
+
+@main def main() = println(Shapes().run())
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "tree walkers: run"; }
+[[ "$out" == "List(2, 10, 20, 1, 5, small, 3, 2, 3, 4, 2, List(1, 2, 3), base, 2, 4, 1, 7, 1, base, true, (1,3), List())" ]] ||
+  fail "tree walkers: unexpected output: $out"
+
 echo "OK"
