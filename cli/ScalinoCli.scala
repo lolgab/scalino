@@ -1707,7 +1707,17 @@ object ScalinoCli:
       val n = nativeOpts
       val probeOpts = NativeOpts(clang = n.clang, clangpp = n.clangpp)
       val (clang, clangpp) = hostClangs(probeOpts)
-      val (probeTriple, hostFlags) = windowsHostLink(probeOpts, linkCp)
+      // `test --native-target-triple`: the probe is linked like the tests, against the triple's sysroot and
+      // static C libraries. It has the project's classes on its class path, so it links what they link, and
+      // the machine may have none of it (a clean Ubuntu has no libcrypto to link, the sysroot does).
+      val (probeTriple, hostFlags) = n.targetTriples match
+        case List(t) =>
+          (Some(t),
+            List("--target-triple", t) ++
+              n.sysroots.flatMap(v => List("--sysroot", v)) ++
+              n.libAddons.flatMap(v => List("--lib-addon", v)) ++
+              n.ldPath.toList.flatMap(v => List("--ld-path", v)))
+        case _ => windowsHostLink(probeOpts, linkCp)
       val probeFlags = hostFlags ++
         n.linking.flatMap(v => List("--linking", v)) ++
         n.compile.flatMap(v => List("--compile", v)) ++
