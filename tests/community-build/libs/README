@@ -21,6 +21,8 @@ One file per library, sourced by ../run.sh. The file name is the library's name 
                                 build generates (sbt-buildinfo and the like)
   TIMEOUT=1800                  optional, seconds before the compile is killed (default 1200)
   PLATFORM=js                   optional, for libraries with no Scala Native artifact
+  SKIP='why'                    optional: left out of a run of every library (named, it is built),
+                                for one that only times out today
   XFAIL='why'                   optional: expected to fail, with the reason (an interpreter gap);
                                 single quotes, the file is bash
 

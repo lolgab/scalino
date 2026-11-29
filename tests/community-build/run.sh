@@ -9,7 +9,7 @@
 # `scalino compile`. Libraries marked XFAIL are expected to fail (the reason says why); one that
 # passes anyway is reported as XPASS so the mark can be dropped.
 #
-# Usage: tests/community-build/run.sh [options] [lib...]   (default: every libs/*.sh)
+# Usage: tests/community-build/run.sh [options] [lib...]   (default: every libs/*.sh without SKIP)
 #   --scalino <path>   the scalino to test (default: dist/scalino)
 #   --baseline         compile with scala-cli on the JVM (same Scala version, same artifacts) instead: tells a Scala/library
 #                      problem from an interpreter one
@@ -152,17 +152,28 @@ result() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"; }
 
 if [[ -n "$ONE" ]]; then build_one "$ONE"; exit 0; fi
 
+# A library with SKIP set is left out of a default run (listed as SKIP), and built when named.
+SKIPPED=()
 if [[ ${#LIBS[@]} == 0 ]]; then
-  for f in "$HERE"/libs/*.sh; do LIBS+=("$(basename "$f" .sh)"); done
+  for f in "$HERE"/libs/*.sh; do
+    lib="$(basename "$f" .sh)"
+    if grep -q '^SKIP=' "$f"; then SKIPPED+=("$lib"); else LIBS+=("$lib"); fi
+  done
 fi
 mode="$( [[ $BASELINE == 1 ]] && echo "scala-cli $SCALA_VERSION (baseline)" || echo "$SCALINO" )"
 echo "community build: ${#LIBS[@]} libraries with $mode, $JOBS at a time; logs in $OUT/logs"
 
 results="$OUT/results.tsv"
+: > "$results"
+for lib in ${SKIPPED[@]+"${SKIPPED[@]}"}; do
+  why="$(bash -c "source '$HERE/libs/$lib.sh'; printf '%s' \"\$SKIP\"")"
+  result "$lib" SKIP 0 "$why" | tee -a "$results" |
+    while IFS=$'\t' read -r l status secs w; do printf '%-16s %-6s %5ss  %s\n' "$l" "$status" "$secs" "$w"; done
+done
 args=(--scalino "$SCALINO")
 [[ $BASELINE == 1 ]] && args+=(--baseline)
 [[ $KEEP == 1 ]] && args+=(--keep)
-printf '%s\n' "${LIBS[@]}" | xargs -P "$JOBS" -I{} "$0" "${args[@]}" --one {} | tee "$results" |
+printf '%s\n' "${LIBS[@]}" | xargs -P "$JOBS" -I{} "$0" "${args[@]}" --one {} | tee -a "$results" |
   while IFS=$'\t' read -r lib status secs why; do printf '%-16s %-6s %5ss  %s\n' "$lib" "$status" "$secs" "$why"; done
 
 summary="$OUT/summary.md"
@@ -176,5 +187,5 @@ summary="$OUT/summary.md"
 [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && { echo "## Community build"; cat "$summary"; } >> "$GITHUB_STEP_SUMMARY"
 
 bad="$(awk -F'\t' '$2 == "FAIL" || $2 == "XPASS"' "$results" | wc -l | tr -d ' ')"
-echo "$(awk -F'\t' '$2 == "PASS"' "$results" | wc -l | tr -d ' ') passed, $(awk -F'\t' '$2 == "XFAIL"' "$results" | wc -l | tr -d ' ') known failures, $bad unexpected"
+echo "$(awk -F'\t' '$2 == "PASS"' "$results" | wc -l | tr -d ' ') passed, $(awk -F'\t' '$2 == "XFAIL"' "$results" | wc -l | tr -d ' ') known failures, $(awk -F'\t' '$2 == "SKIP"' "$results" | wc -l | tr -d ' ') skipped, $bad unexpected"
 [[ "$bad" == 0 ]]

@@ -7,3 +7,4 @@ DEPS=(io.scalaland::chimney::2.1.1 com.kubuszok::hearth-munit::0.4.4 org.scalame
 EXCLUDE=(chimney/src/test/scala/io/scalaland/chimney/HearthStdExtensionsIntegrationsSpec.scala)
 XFAIL="over 40 minutes on the interpreter (hearth derivation); the JVM loop also derives Seq -> IArray wrong"
 TIMEOUT=1800 # does not finish today (see XFAIL); before the reflect fallbacks it failed in ~12 min
+SKIP='does not finish in 30 minutes on the interpreter (hearth derivation); run it by name'
