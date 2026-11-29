@@ -11,4 +11,3 @@ DEPS=(
 )
 # kind-projector syntax (Channel[IO, *, String]); sbt-typelevel adds this flag
 OPTIONS=(-Xkind-projector)
-XFAIL="interpreter: quote-pattern type variable widens a singleton type (Encoder[ps.type] -> List[Pet])"

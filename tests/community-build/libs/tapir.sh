@@ -7,4 +7,4 @@ DEPS=(
   org.scalatest::scalatest::3.2.18 org.scalacheck::scalacheck::1.20.0 org.scalatestplus::scalacheck-1-20::3.2.20.0
   io.github.cquiroz::scala-java-time-tzdb::2.11.0
 )
-XFAIL='interpreter: MatchError on a Type in 9 expansions (a quoted type pattern), schema annotations (12 errors, from 26)'
+XFAIL='interpreter: a named argument of an annotation (@default(..., encoded = ...)) reaches the macro as a NamedArg; 2 errors, from 26'

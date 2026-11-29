@@ -354,4 +354,61 @@ SCALA
 out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "extractors: run"; }
 [[ "$out" == "code/3 one:1 none:empty many:1+2,3" ]] || fail "extractors: unexpected output: $out"
 
+echo "== an outer type pattern's variables inside an inner type pattern (tapir's derived inputs)"
+mkdir -p "$WORK/typepatterns" && cd "$WORK/typepatterns"
+cat > Mac.scala <<'SCALA'
+package tq
+import scala.quoted.*
+
+object Mac:
+  // type variables bound by an outer type pattern, used inside an inner one next to a fresh one
+  // (tapir's `case '[ParamConcat.Aux[l, r, lr]]` under `case ('[EndpointInput[l]], '[EndpointInput[r]])`)
+  inline def valueOf[K, V]: String = ${ valueOfImpl[K, V] }
+  def valueOfImpl[K: Type, V: Type](using Quotes): Expr[String] =
+    (Type.of[List[K]], Type.of[Option[V]]) match
+      case ('[List[k]], '[Option[v]]) =>
+        Type.of[Map[K, (K, V)]] match
+          case '[type out; Map[k, out]] => Expr(Type.show[out])
+          case _ => Expr("no match")
+SCALA
+cat > Main.scala <<'SCALA'
+import tq.Mac
+
+@main def main() = println(Mac.valueOf[Int, String])
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "type patterns: run"; }
+[[ "$out" == "scala.Tuple2[scala.Int, scala.Predef.String]" ]] || fail "type patterns: unexpected output: $out"
+
+echo "== an anonymous subclass of a case class made inside a match case (skunk's id literal)"
+mkdir -p "$WORK/anoncase" && cd "$WORK/anoncase"
+cat > Mac.scala <<'SCALA'
+package an
+import scala.quoted.*
+
+// a sealed abstract case class built as an anonymous subclass inside a match case (skunk's
+// `Identifier.fromString`), read back with its extractor at expansion time
+sealed abstract case class Name(value: String)
+object Name:
+  private val pat = "([a-z]+)".r
+  def parse(s: String): Either[String, Name] = s match
+    case pat(v) => Right(new Name(v) {})
+    case _ => Left(s"bad name: $s")
+
+object Mac:
+  inline def name(inline s: String): String = ${ nameImpl('s) }
+  def nameImpl(s: Expr[String])(using Quotes): Expr[String] =
+    Name.parse(s.valueOrAbort) match
+      case Right(Name(v)) => Expr(s"name $v")
+      case Left(err) => Expr(err)
+SCALA
+cat > Main.scala <<'SCALA'
+import an.Mac
+
+@main def main() =
+  println(Mac.name("abc"))
+  println(Mac.name("A1"))
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "anonymous case class: run"; }
+[[ "$out" == $'name abc\nbad name: A1' ]] || fail "anonymous case class: unexpected output: $out"
+
 echo "OK"

@@ -1,0 +1,67 @@
+diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+--- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+@@ -1096,7 +1096,10 @@
+           // type.
+           Some(env.updated(b.symbol, rawScrutType))
+         case _ =>
+-          matchStructuralTypePattern(bindings.collect { case b: Bind => b.symbol }, body.tpe, rawScrutType)
++          // With the type variables already bound replaced (`'[type lr; ParamConcat.Aux[l, r, lr]]`
++          // under tapir's earlier `case '[l]`/`case '[r]`), as for term patterns.
++          val holes = bindings.collect { case b: Bind => b.symbol }
++          matchStructuralTypePattern(holes, boundPatternType(body.tpe, holes.toSet), rawScrutType)
+             .map(solved => solved.foldLeft(env)((e, kv) => e.updated(kv._1, kv._2)))
+     case QuotePattern(bindings, body, _) =>
+       // `case '{ ... } =>` (matching an `Expr[?]` scrutinee structurally --
+@@ -2203,9 +2206,11 @@
+    *  solution found for each, not cross-checked for consistency; not
+    *  currently needed by any pattern actually hit).
+    */
+-  private def unifyPatternType(patType0: Type, scrutType0: Type, bindingSyms: Set[Symbol]): Option[Map[Symbol, Type]] =
++  private def unifyPatternType(patType0: Type, scrutType0: Type, bindingSyms: Set[Symbol], topLevel: Boolean = true): Option[Map[Symbol, Type]] =
+     val patType = patType0.dealias
+-    val scrutType = scrutType0.widenTermRefExpr.dealias
++    // Only the expression's own type is widened: a type argument keeps its singleton type
++    // (skunk's `'{ $e: Encoder[t] }` on an `Encoder[ps.type]` binds `t` to `ps.type`).
++    val scrutType = (if topLevel then scrutType0.widenTermRefExpr else scrutType0).dealias
+     val result = patType match
+       case tr: TypeRef if bindingSyms.contains(tr.symbol) =>
+         Some(Map(tr.symbol -> scrutType))
+@@ -2222,7 +2227,7 @@
+         scrutType.baseType(pat.tycon.typeSymbol) match
+           case st: AppliedType if st.args.size == pat.args.size =>
+             pat.args.lazyZip(st.args).foldLeft(Option(Map.empty[Symbol, Type])) { (accOpt, pr) =>
+-              accOpt.flatMap(acc => unifyPatternType(pr._1, pr._2, bindingSyms).map(acc ++ _))
++              accOpt.flatMap(acc => unifyPatternType(pr._1, pr._2, bindingSyms, topLevel = false).map(acc ++ _))
+             }
+           case _ => None
+       case _ =>
+@@ -4360,7 +4365,14 @@
+       t.body.iterator.map(findTemplate(_, target)).collectFirst { case Some(x) => x }
+     case vd: ValOrDefDef => findTemplate(vd.rhs, target)
+     case Block(stats, expr) => (stats.iterator ++ Iterator.single(expr)).map(findTemplate(_, target)).collectFirst { case Some(t) => t }
+-    case _ => None
++    // Anywhere else in an expression: a match case, an `if`, an argument (skunk's
++    // `case pat(s) => Right(new Identifier(s) {})`).
++    case _ =>
++      tree.filterSubTrees { case td: TypeDef => td.symbol == target; case _ => false } match
++        case (td: TypeDef) :: _ => td.rhs match
++          case t: Template => Some(t)
++          case _ => None
++        case _ => None
+ 
+   /** `object Foo extends Foo(a, b, ...)` (a common "default instance"
+    *  pattern for config-like case classes, e.g. jsoniter-scala's
+@@ -4512,7 +4524,11 @@
+     case inst: InterpretedInstance if inst.cls.isClass =>
+       val caseCls = inst.cls.asClass.baseClasses.find(_.is(Case)).getOrElse(inst.cls)
+       val caseFields = caseCls.asClass.classDenot.paramAccessors.filter(_.is(CaseAccessor))
+-      if caseFields.size == arity then Some(caseFields.map(f => inst.fields(f.name.toString))) else None
++      // A field the instance doesn't hold under the case class's name: not that shape.
++      if caseFields.size != arity then None
++      else
++        val values = caseFields.map(f => inst.fields.get(f.name.toString))
++        if values.forall(_.isDefined) then Some(values.map(_.get)) else None
+     case _ => None
+ 
+   /** A `(k, v)` pair, tolerating a `k -> v` built as our own
