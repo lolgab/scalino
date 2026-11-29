@@ -1,0 +1,43 @@
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Object.scala b/nativelib/src/main/scala/scala/scalanative/runtime/Object.scala
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/Object.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/Object.scala
+@@ -25,12 +25,11 @@
+ 
+   @inline def __getClass(): _Class[_] = {
+     val ptr = castObjectToRawPtr(this)
+-    val bits = castRawPtrToLong(ptr)
+-    if ((bits & 1L) != 0L) {
+-      // SMI-tagged immediate (see nir.Type.Smi): no header to load an RTTI
+-      // pointer from - the discriminant alone determines the boxed class.
+-      val discriminant = ((bits >>> 1L) & 0x1FL).toInt
+-      (discriminant match {
++    if (SmiBox.isTagged(ptr)) {
++      // SMI-tagged immediate (see nir.Type.Smi; tag in bit 63, discriminant
++      // in bits 58-62): no header to load an RTTI pointer from - the
++      // discriminant alone determines the boxed class.
++      (SmiBox.discriminant(ptr) match {
+         case 0 => classOf[java.lang.Boolean]
+         case 1 => classOf[java.lang.Byte]
+         case 2 => classOf[java.lang.Short]
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/package.scala b/nativelib/src/main/scala/scala/scalanative/runtime/package.scala
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/package.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/package.scala
+@@ -41,15 +41,13 @@
+       getMonitor(obj).exit(obj)
+     }
+ 
+-  /** Is `obj`'s bit pattern a tagged immediate (bit 0 set) rather than a
+-   *  real, aligned heap pointer? Safe to call unconditionally on every
+-   *  platform/object: real pointers are always aligned (bit 0 clear, see
+-   *  `nir.Type.Smi`'s alignment audit), so this is trivially `false` for
++  /** Is `obj`'s bit pattern a tagged immediate (bit 63 set, see
++   *  `nir.Type.Smi`) rather than a real heap pointer? Trivially `false` for
+    *  every ordinary object and on 32-bit (where tagging never happens).
+    */
+   @alwaysinline
+   private def isSmiTagged(obj: _Object): Boolean =
+-    (castRawPtrToLong(castObjectToRawPtr(obj)) & 1L) != 0L
++    SmiBox.isTagged(castObjectToRawPtr(obj))
+ 
+   /** Get monitor for given object. */
+   @alwaysinline

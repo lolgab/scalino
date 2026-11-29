@@ -368,6 +368,12 @@ jobs:
         shell: bash
         run: ./tests/object-locks/run.sh dist/scalino
 
+      - name: Smoke test -- getClass and monitors on tagged boxes
+        # Boxed primitives are tagged immediates; the runtime has to read their tag where it looks
+        # for a header. See tests/smi-boxes/run.sh.
+        shell: bash
+        run: ./tests/smi-boxes/run.sh dist/scalino
+
       - name: Smoke test -- jsoniter-scala byte arrays
         # jsoniter-scala-core reads byte arrays through raw pointers: the compact header layout
         # must keep their elements where it expects them. See tests/jsoniter/run.sh.
