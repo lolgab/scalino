@@ -2547,9 +2547,11 @@ object ScalinoCli:
     extraOptions: List[String] = Nil,
     extraCompileOnlyClasspath: String = "",
     incremental: Boolean = true,
-    js: Boolean = false
+    js: Boolean = false,
+    // `scalino test` compiles into its own directory: the main scope's classes stay what `run` built
+    into: Option[Path] = None
   ): Path =
-    val classesDir = Paths.get(".scalino-build", "_scratch", Coverage.classesDirName(if js then "classes-js" else "classes"))
+    val classesDir = into.getOrElse(Paths.get(".scalino-build", "_scratch", Coverage.classesDirName(if js then "classes-js" else "classes")))
     val cc = if js then computeJsCompileClasspath(extraClasspath, extraCompileOnlyClasspath) else computeCompileClasspath(extraClasspath, extraCompileOnlyClasspath)
     compileToClasses(sources, classesDir, cc, extraOptions, incremental, js)
     classesDir
@@ -2675,12 +2677,13 @@ object ScalinoCli:
     nativeOpts: NativeOpts = NativeOpts(),
     longRunning: Boolean = false,
     excludeFromLink: Set[String] = Set.empty,
-    outForTriple: (String, String) => Path = (_, t) => fail(s"internal error: no output path for target $t")
+    outForTriple: (String, String) => Path = (_, t) => fail(s"internal error: no output path for target $t"),
+    classesDir: Option[Path] = None
   ): String =
     if splitMainClasses(explicitMainClass).size > 1 then
       fail(s"several main classes given (${explicitMainClass.get}): only `scalino package` builds more than one binary")
     buildBinaries(sources, explicitMainClass, extraClasspath, outFor, extraOptions, extraCompileOnlyClasspath, logLevel,
-      incremental, nativeOpts, longRunning, excludeFromLink, outForTriple).head
+      incremental, nativeOpts, longRunning, excludeFromLink, outForTriple, classesDir).head
 
   /** `buildBinary` for one or more main classes (`explicitMainClass` may be a comma-separated list):
    *  one compile, then one scalino-linkdriver process links them all, each in its own
@@ -2700,9 +2703,11 @@ object ScalinoCli:
     excludeFromLink: Set[String] = Set.empty,
     // Where each cross target's binary goes; required when
     // `nativeOpts.targetTriples` is non-empty (`outFor` serves the host build).
-    outForTriple: (String, String) => Path = (_, t) => fail(s"internal error: no output path for target $t")
+    outForTriple: (String, String) => Path = (_, t) => fail(s"internal error: no output path for target $t"),
+    // where to compile `sources` (see compileOnly's `into`)
+    classesDir: Option[Path] = None
   ): List[String] =
-    val compiledDir = compileOnly(sources, extraClasspath, extraOptions, extraCompileOnlyClasspath, incremental)
+    val compiledDir = compileOnly(sources, extraClasspath, extraOptions, extraCompileOnlyClasspath, incremental, into = classesDir)
     val cc = computeCompileClasspath(extraClasspath, extraCompileOnlyClasspath)
 
     val mainClasses = splitMainClasses(explicitMainClass) match
@@ -2716,13 +2721,13 @@ object ScalinoCli:
     def linkDirFor(mainClass: String): Path = Paths.get(".scalino-build").resolve(mainClass).resolve("link")
     // `{main}`: scalino-linkdriver's placeholder for each main class's own work dir
     val linkDirArg = if mainClasses.size == 1 then linkDirFor(mainClasses.head).toString else linkDirFor("{main}").toString
-    val classesDir =
+    val linkClasses =
       if excludeFromLink.isEmpty then compiledDir
       else filteredLinkClasses(compiledDir, Paths.get(".scalino-build").resolve(mainClasses.head).resolve("link-classes"), excludeFromLink)
 
     val linkCp =
-      if extraClasspath.isEmpty then s"$classesDir$CP_SEP${cc.nativelibsCp}"
-      else s"$classesDir$CP_SEP${cc.nativelibsCp}$CP_SEP$extraClasspath"
+      if extraClasspath.isEmpty then s"$linkClasses$CP_SEP${cc.nativelibsCp}"
+      else s"$linkClasses$CP_SEP${cc.nativelibsCp}$CP_SEP$extraClasspath"
     val (clang, clangpp) = hostClangs(nativeOpts)
     val (hostTriple, hostFlags) = windowsHostLink(nativeOpts, linkCp)
 
@@ -2857,9 +2862,10 @@ object ScalinoCli:
     incremental: Boolean,
     js: JsOpts,
     watch: Boolean = false,
-    outDirOverride: Option[Path] = None
+    outDirOverride: Option[Path] = None,
+    classesDir: Option[Path] = None
   ): (String, Path) =
-    val compiledDir = compileOnly(sources, extraClasspath, extraOptions, extraCompileOnlyClasspath, incremental, js = true)
+    val compiledDir = compileOnly(sources, extraClasspath, extraOptions, extraCompileOnlyClasspath, incremental, js = true, into = classesDir)
     val jslink = tool("scalino-jslink")
     val mainClass = explicitMainClass.getOrElse {
       val (code, out) = runCaptureStdout(List(jslink, "--find-mains", compiledDir.toString))
@@ -3247,7 +3253,10 @@ object ScalinoCli:
           val suites = expanded.filter(p => isCoverageTestSource(p) || extractDeclaredNames(readFile(p)).exists(suiteNames))
           (expanded :+ driverSrc :+ invoker, options ++ Coverage.optionsFor(expanded, suites :+ driverSrc :+ invoker))
       // The framework's arguments (`--tests=...`) are the driver's `args`, linked in like any Scala.js program's.
-      val (_, jsFile) = buildJs(sources, o.progArgs, Some("ScalinoCliTestMain"), testClasspath, buildOptions, extraCompileOnlyClasspath, o.logLevel, !o.noIncremental, jsOpts)
+      // Into the test scope's own directory, not `classes-js`: that one is the main scope's, and
+      // rewriting it with test sources and dependencies would make the next `run` rebuild everything.
+      val (_, jsFile) = buildJs(sources, o.progArgs, Some("ScalinoCliTestMain"), testClasspath, buildOptions, extraCompileOnlyClasspath, o.logLevel, !o.noIncremental, jsOpts,
+        classesDir = Some(Paths.get(".scalino-build", "_scratch", Coverage.classesDirName("test-classes-js"))))
       val exit = runInherited(jsRuntimeCommand() :+ jsFile.toString, extraEnv = runEnvOf(directives, o))
       finishCoverage(coverage, exit, o)
 
@@ -4534,9 +4543,13 @@ object ScalinoCli:
             val suiteNames = discovered.map(m => m.className.substring(m.className.lastIndexOf('.') + 1)).toSet
             val suites = expanded.filter(p => isCoverageTestSource(p) || extractDeclaredNames(readFile(p)).exists(suiteNames))
             options ++ Coverage.optionsFor(expanded, suites :+ driverSrc)
+        // Pass 1's directory again (only the driver is new to it), not `_scratch/classes`: that one
+        // is the main scope's, and rewriting it with the test sources and dependencies made the next
+        // `run` recompile and relink everything. --coverage builds into a directory of its own.
+        val testBuildClasses = Paths.get(".scalino-build", "_scratch", Coverage.classesDirName("test-classes"))
         def build(exclude: Set[String]) =
           buildBinary(expanded :+ driverSrc, Some("ScalinoCliTestMain"), testClasspath, _ => binPath, buildOptions, extraCompileOnlyClasspath, o.logLevel, !o.noIncremental, testNativeOpts, o.watch, exclude,
-            outForTriple = (_, _) => binPath)
+            outForTriple = (_, _) => binPath, classesDir = Some(testBuildClasses))
         // A selected test could reference an excluded class other than by inheritance: if the
         // trimmed link fails, fall back to the full link.
         try build(excluded)

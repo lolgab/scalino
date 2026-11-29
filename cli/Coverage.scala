@@ -8,7 +8,8 @@
 // command-line shape here follows cargo-llvm-cov, coverage.py and the JavaScript test runners instead.
 //
 // Build state: instrumented classes go to their own directories (`classes-coverage` next to
-// `classes`, for the root and for every `dependsOn` module), so a coverage run never invalidates the
+// `classes`, `test-classes-coverage` next to `test-classes`, for the root and for every `dependsOn`
+// module), so a coverage run never invalidates the
 // plain incremental build. All of them record into one data directory, `.scalino-build/coverage-data`:
 // the compiler keeps `scoverage.coverage` (the statement map) up to date across incremental compiles
 // itself, replacing the statements of every file it recompiles. The statement ids baked into the
@@ -164,7 +165,8 @@ object Coverage:
     instrumented.clear()
     excludedSources.clear()
     if !Files.exists(coverageFile) then
-      val stale = List(buildDir.resolve("_scratch").resolve("classes-coverage")) ++
+      // `_scratch` has one per scope and platform: classes, classes-js, test-classes, test-classes-js
+      val stale = List("classes", "classes-js", "test-classes", "test-classes-js").map(d => buildDir.resolve("_scratch").resolve(s"$d-coverage")) ++
         Option(buildDir.resolve("modules")).filter(Files.isDirectory(_)).toList.flatMap { modules =>
           val s = Files.list(modules)
           try s.iterator.asScala.map(_.resolve("classes-coverage")).toList finally s.close()
