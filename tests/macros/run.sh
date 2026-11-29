@@ -126,4 +126,53 @@ out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "tree walkers: r
 [[ "$out" == "List(2, 10, 20, 1, 5, small, 3, 2, 3, 4, 2, List(1, 2, 3), base, 2, 4, 1, 7, 1, base, true, (1,3), List())" ]] ||
   fail "tree walkers: unexpected output: $out"
 
+echo "== type parameters: of the macro in a quote pattern, of an anonymous subclass, of a polymorphic function"
+mkdir -p "$WORK/typeparams" && cd "$WORK/typeparams"
+cat > Mac.scala <<'SCALA'
+package tp
+import scala.quoted.*
+import scala.deriving.Mirror
+
+object Mac:
+  // the macro's own type parameter inside a quote pattern (scala-yaml's and circe's `derives`)
+  inline def kind[T](using m: Mirror.Of[T]): String = ${ kindImpl('m) }
+  def kindImpl[T: Type](m: Expr[Mirror.Of[T]])(using Quotes): Expr[String] =
+    m match
+      case '{ $p: Mirror.ProductOf[T] } => Expr("product " + Type.show[T])
+      case '{ $s: Mirror.SumOf[T] } => Expr("sum " + Type.show[T])
+
+  // an anonymous subclass whose parent's type argument is the enclosing method's (borer's
+  // `new Deriver[Encoder, T, quotes.type] { ... }`), and a polymorphic function literal
+  inline def describe[T]: String = ${ describeImpl[T] }
+  def describeImpl[T: Type](using quotes: Quotes): Expr[String] =
+    new Describer[List, T, quotes.type] { def label = "anon" }.run
+
+abstract class Describer[F[_]: Type, T: Type, Q <: Quotes](using val q: Q):
+  import q.reflect.*
+  def label: String
+  val theT = TypeRepr.of[T]
+  def each(xs: List[Int])(f: [X] => Int => Type[X] ?=> Expr[String]): List[Expr[String]] =
+    xs.map(i => f[Int](i))
+  def run: Expr[String] =
+    val parts = each(List(1, 2))([X] => (i: Int) => Expr(s"$i:${Type.show[X]}"))
+    val isCase = theT.dealias.widen.typeSymbol.flags.is(Flags.Case)
+    Expr(s"$label ${theT.show} ${Type.show[F[T]]} case=$isCase ") match
+      case '{ $s: String } => parts.foldLeft(s)((acc, p) => '{ $acc + $p + " " })
+SCALA
+cat > Main.scala <<'SCALA'
+import tp.Mac
+
+case class Point(x: Int, y: Int)
+enum Color:
+  case Red, Green
+
+@main def main() =
+  println(Mac.kind[Point])
+  println(Mac.kind[Color])
+  println(Mac.describe[Point])
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "type parameters: run"; }
+expected=$'product Point\nsum Color\nanon Point scala.collection.immutable.List[Point] case=true 1:scala.Int 2:scala.Int '
+[[ "$out" == "$expected" ]] || fail "type parameters: unexpected output: $out"
+
 echo "OK"

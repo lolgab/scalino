@@ -1,0 +1,294 @@
+diff --git a/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala b/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
+--- a/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
+@@ -25,6 +25,20 @@
+   private def box(b: Boolean): Object = java.lang.Boolean.valueOf(b)
+   private def box(i: Int): Object = Integer.valueOf(i)
+ 
++  /** A host `java.util.Random`/`SecureRandom` (see `Interpreter#newStdlibCollection`). */
++  def random(r: java.util.Random, name: String, args: List[Object]): Option[Object] =
++    (name, args) match
++      case ("nextBytes", (bytes: Array[Byte]) :: Nil) => r.nextBytes(bytes); Some(scala.runtime.BoxedUnit.UNIT)
++      case ("nextInt", Nil) => Some(box(r.nextInt()))
++      case ("nextInt", bound :: Nil) if isInt(bound) => Some(box(r.nextInt(int(bound))))
++      case ("nextLong", Nil) => Some(java.lang.Long.valueOf(r.nextLong()))
++      case ("nextDouble", Nil) => Some(java.lang.Double.valueOf(r.nextDouble()))
++      case ("nextFloat", Nil) => Some(java.lang.Float.valueOf(r.nextFloat()))
++      case ("nextBoolean", Nil) => Some(box(r.nextBoolean()))
++      case ("nextGaussian", Nil) => Some(java.lang.Double.valueOf(r.nextGaussian()))
++      case ("setSeed", (seed: java.lang.Long) :: Nil) => r.setSeed(seed.longValue); Some(scala.runtime.BoxedUnit.UNIT)
++      case _ => None
++
+   def string(s: String, name: String, args: List[Object]): Option[Object] =
+     (name, args) match
+       case ("length", Nil) => Some(box(s.length))
+diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+--- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+@@ -681,7 +681,16 @@
+           // `SCALINO_INTERP_DEBUG=1`: the value was a real `Function2`, not
+           // `Function1`). Applying each ORIGINAL group as one call, with
+           // the group's own arity, avoids that.
+-          args.foldLeft(v)((acc, argGroup) => applyFnGroup(acc, argGroup.map(interpretTree)))
++          // Each group's own type arguments (`f(using q)[t](a)`, `f` returning a polymorphic
++          // function value) are what a polymorphic closure binds its type parameters to (see
++          // `closureDef` below).
++          val groupTargs = fnGroupTypeArgs(tree)
++          val perGroup = if groupTargs.size == args.size then groupTargs else args.map(_ => Nil)
++          args.lazyZip(perGroup).foldLeft(v) { case (acc, (argGroup, targs)) =>
++            val groupValues = argGroup.map(interpretTree)
++            currentTypeArgs = if targs.isEmpty then Nil else resolveCallTypeArgs(targs)
++            applyFnGroup(acc, groupValues)
++          }
+       else if quotedTypeGivenValue(tree.symbol).isDefined then
+         quotedTypeGivenValue(tree.symbol).get
+       else if (tree.symbol.is(InlineProxy))
+@@ -706,11 +715,42 @@
+               val cands = inst.cls.info.member(sel.name).alternatives.map(_.symbol).filter(_.is(Method))
+               cands.find(c => c.denot.paramSymss.flatten.count(_.isTerm) == argCount).orElse(cands.headOption).getOrElse(NoSymbol)
+             case _ => NoSymbol
+-        interpretInstanceCall(receiver, target, rawArgs, fn.srcPos, typeArgs, staticDispatch = fn.qualifier.isInstanceOf[Super])
++        receiver match
++          // ... or on a polymorphic function value the interpreter built (a host closure, see
++          // `closureDef` below): applied one group at a time, like a local function value.
++          case _: (Function0[?] | Function1[?, ?] | Function2[?, ?, ?] | Function3[?, ?, ?, ?] | Function4[?, ?, ?, ?, ?])
++              if !target.exists && (fn match { case Select(_, name) => name == nme.apply; case _ => false }) && !receiver.isInstanceOf[Iterable[?]] =>
++            val groupTargs = fnGroupTypeArgs(tree)
++            val perGroup = if groupTargs.size == args.size then groupTargs else args.map(_ => Nil)
++            args.lazyZip(perGroup).foldLeft(receiver) { case (acc, (argGroup, targs)) =>
++              val groupValues = argGroup.map(interpretTree)
++              currentTypeArgs = if targs.isEmpty then Nil else resolveCallTypeArgs(targs)
++              applyFnGroup(acc, groupValues)
++            }
++          case _ =>
++            interpretInstanceCall(receiver, target, rawArgs, fn.srcPos, typeArgs, staticDispatch = fn.qualifier.isInstanceOf[Super])
+ 
+     case closureDef((ddef @ DefDef(_, ValDefs(arg :: Nil) :: Nil, _, _))) =>
+       new InterpretedFn1(ddef, arg.symbol, env)
+ 
++    // A polymorphic function literal (`[X] => (v: Val) => ...`, borer's `renderEach` callback): a
++    // closure whose method has a type-parameter clause. Its type parameters are bound when it is
++    // applied, to the type arguments of that `apply[t](...)` call (`currentTypeArgs`, recorded
++    // after the call's arguments were evaluated).
++    case closureDef(ddef @ DefDef(_, (tparams @ (_: TypeDef) :: _) :: (params: List[ValDef @unchecked]) :: Nil, _, _)) =>
++      val tsyms = tparams.map(_.symbol)
++      val syms = params.map(_.symbol)
++      val capturedEnv = env
++      def withTypeArgs(): Env =
++        val targs = currentTypeArgs
++        if targs.size != tsyms.size then capturedEnv
++        else tsyms.lazyZip(targs).foldLeft(capturedEnv)((e, st) => e.updated(st._1, st._2))
++      syms.size match
++        case 0 => () => interpretTree(ddef.rhs)(using withTypeArgs())
++        case 1 => (a: AnyRef) => interpretTree(ddef.rhs)(using withTypeArgs().updated(syms(0), a))
++        case 2 => (a: AnyRef, b: AnyRef) => interpretTree(ddef.rhs)(using withTypeArgs().updated(syms(0), a).updated(syms(1), b))
++        case n => throw new StopInterpretation(em"Interpreter (own implementation): polymorphic closures of arity $n are not supported", ddef.srcPos)
++
+     // General N-ary closures (e.g. the 3-arg `termHole` callback PickleQuotes
+     // generates for a quote's nested splices: `(idx, holeArgs, quotes) => ...`).
+     // Not executed now -- returned as a real Scala closure for the real
+@@ -750,6 +790,22 @@
+    *  them entirely, only keeping `fn`/the term `args`. See `callUserDefDef`
+    *  for why these need recovering at all.
+    */
++  /** The type arguments of each argument group of a call on a function value, outermost last:
++   *  `f.apply(q).apply[t](a)` gives `List(Nil, List(t))`.
++   */
++  private def fnGroupTypeArgs(tree: Tree): List[List[Type]] = tree match
++    case Apply(TypeApply(inner, targs), _) => fnGroupTypeArgs(inner) :+ targs.map(_.tpe)
++    case Apply(fun, _) => fnGroupTypeArgs(fun) :+ Nil
++    case Select(qual, nme.apply) => fnGroupTypeArgs(qual)
++    case TypeApply(inner, _) => fnGroupTypeArgs(inner)
++    case _ => Nil
++
++  /** Call-site type arguments resolved through the current `env`'s type bindings (see `Call`). */
++  private def resolveCallTypeArgs(rawTypeArgs: List[Type])(using env: Env): List[Type] =
++    val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList
++    val (from, to) = typeBindings.unzip
++    rawTypeArgs.map(t => if typeBindings.isEmpty then t else t.subst(from, to)).map(resolveDependentType)
++
+   private def callTypeArgs(tree: Tree): List[Type] = tree match
+     case Apply(fun, _) => callTypeArgs(fun)
+     case TypeApply(_, targs) => targs.map(_.tpe)
+@@ -1966,7 +2022,7 @@
+       // pattern type variables (`h`) to whatever concrete type made the
+       // test succeed -- `unifyPatternType` does that structurally, and `h`'s
+       // binding is later read back via `quotedTypeGivenValue`.
+-      unifyPatternType(sp.tpe, scrutTree.tpe, bindingSyms).flatMap { solved =>
++      unifyPatternType(boundPatternType(sp.tpe, bindingSyms), scrutTree.tpe, bindingSyms).flatMap { solved =>
+         matchPattern(subPat, new scala.quoted.runtime.impl.ExprImpl(scrutTree, scope), bindingSyms)(using solved.foldLeft(env)((e, kv) => e.updated(kv._1, kv._2)))
+       }
+     case Typed(patExpr, _) =>
+@@ -2013,6 +2069,19 @@
+       // params -- see `termAliases` above): match by symbol identity (or by
+       // alias, for a pattern-bound lambda param), not structurally.
+       if pat.symbol.exists && matchesSymbol(pat.symbol, scrutTree.symbol, termAliases) then Some(env) else None
++
++  /** A quote pattern's type with the enclosing interpreted method's (and class's) type parameters
++   *  replaced by what they are bound to: the `T` of `case '{ $m: Mirror.ProductOf[T] }` in a
++   *  `def derivedImpl[T: Type]` is the type being derived, not an abstract type no scrutinee
++   *  conforms to (every `derives` of scala-yaml, circe). The pattern's own variables stay.
++   */
++  private def boundPatternType(tp: Type, bindingSyms: Set[Symbol])(using env: Env): Type =
++    // Most patterns mention no bound type parameter: don't scan `env` for them.
++    if !tp.existsPart { case tr: TypeRef => tr.symbol.isAbstractOrParamType && !bindingSyms.contains(tr.symbol) && env.contains(tr.symbol); case _ => false } then
++      return resolveDependentType(tp)
++    val bindings = env.iterator.collect { case (sym, t: Type) if sym.isType && !bindingSyms.contains(sym) => (sym, t) }.toList
++    val substituted = if bindings.isEmpty then tp else tp.subst(bindings.map(_._1), bindings.map(_._2))
++    resolveDependentType(substituted)
+ 
+   private def matchesSymbol(patSym: Symbol, scrutSym: Symbol, termAliases: Map[Symbol, Symbol]): Boolean =
+     patSym == scrutSym || termAliases.get(patSym).contains(scrutSym)
+@@ -3504,7 +3573,31 @@
+         case e => new ThisEnv(e, (cls, value) :: Nil)
+       // Also the type parameters of its parents: `object D extends TableDispatch[Op]` runs
+       // `TableDispatch`'s own methods, whose quotes mention `T` -- which must read as `Op`.
+-      inheritedTypeParamBindings(cls).foldLeft(withThis)((e, tb) => if e.contains(tb._1) then e else e.updated(tb._1, tb._2))
++      // An argument that mentions a type parameter (`new Deriver[Encoder, T, q.type] { ... }` inside
++      // borer's `def encoder[T: Type]`) is read in the environment the instance was created in.
++      val inherited = inheritedTypeParamBindings(cls)
++      if inherited.isEmpty then withThis
++      else
++        def resolve(env0: Env): List[(Symbol, Type)] =
++          lazy val typeBinds = env0.iterator.collect { case (sym, t: Type) if sym.isType => (sym, t) }.toList
++          inherited.flatMap { (param, arg, concrete) =>
++            if concrete then (param, arg) :: Nil
++            else
++              val arg1 = if typeBinds.isEmpty then arg else arg.subst(typeBinds.map(_._1), typeBinds.map(_._2))
++              if arg1.existsPart(_.typeSymbol.isTypeParam) then Nil else (param, arg1) :: Nil
++          }
++        // Resolved once per instance, in the environment it was created in (every call on it
++        // passes here; hearth makes many such anonymous instances).
++        val bindings = value match
++          case inst: InterpretedInstance =>
++            val cached = inst.inheritedTypeBindings
++            if cached != null then cached
++            else
++              val r = resolve(inst.outerEnv)
++              inst.inheritedTypeBindings = r
++              r
++          case _ => resolve(withOwner)
++        bindings.foldLeft(withThis)((e, b) => if e.contains(b._1) then e else e.updated(b._1, b._2))
+     else withOwner
+ 
+   /** Thrown for every `Class.forName` probe (e.g. `ClassValueCompat`'s feature test); only its
+@@ -3544,7 +3637,7 @@
+       new ThisEnv(m.updated(key, value.asInstanceOf[Object]), thisBinds)
+     def removed(key: Symbol): Map[Symbol, Object] = new ThisEnv(m.removed(key), thisBinds)
+ 
+-  private val inheritedTypeParamCache = mutable.Map.empty[Symbol, List[(Symbol, Type)]]
++  private val inheritedTypeParamCache = mutable.Map.empty[Symbol, List[(Symbol, Type, Boolean)]]
+ 
+   /** The symbols of `allMembers` of `s`'s this-type (or named type), memoized for this
+    *  macro expansion: `Symbol.methodMember(name)`, `fieldMembers` etc. each scan them, and a
+@@ -3598,10 +3691,11 @@
+     val prefix = if s.isClass then s.asClass.thisType else s.denot.namedType
+     prefix.allMembers.iterator.map(_.symbol).toList
+ 
+-  /** `parent type parameter -> the concrete argument` pairs for `cls`'s parents, e.g.
+-   *  `T -> Op` for `class C extends TableDispatch[Op]`. Only fully concrete arguments.
++  /** `(parent type parameter, its argument, whether the argument is concrete)` for `cls`'s
++   *  parents, e.g. `T -> Op` for `class C extends TableDispatch[Op]`. An argument that mentions a
++   *  type parameter (of an enclosing method, for an anonymous class) is resolved per instance.
+    */
+-  private def inheritedTypeParamBindings(cls: Symbol)(using Context): List[(Symbol, Type)] =
++  private def inheritedTypeParamBindings(cls: Symbol)(using Context): List[(Symbol, Type, Boolean)] =
+     inheritedTypeParamCache.getOrElseUpdate(cls,
+       cls.asClass.baseClasses.tail.flatMap { base =>
+         if !base.isClass || base.asClass.typeParams.isEmpty then Nil
+@@ -3609,7 +3703,7 @@
+           cls.typeRef.baseType(base) match
+             case AppliedType(_, args) if args.size == base.asClass.typeParams.size =>
+               base.asClass.typeParams.zip(args).collect {
+-                case (param, arg) if !arg.isInstanceOf[TypeBounds] && !arg.existsPart(_.typeSymbol.isTypeParam) => (param: Symbol, arg)
++                case (param, arg) if !arg.isInstanceOf[TypeBounds] => (param: Symbol, arg, !arg.existsPart(_.typeSymbol.isTypeParam))
+               }
+             case _ => Nil
+       })
+@@ -3631,7 +3725,17 @@
+     // instead (`fn.owner.showFullName` is still fine for non-root types
+     // like the `scala.collection.mutable.*` ones below, which aren't
+     // subject to the same simplification).
+-    if fn.owner == defn.SomeClass then
++    // `java.util.Random`/`java.security.SecureRandom`: real host objects, as their javalib bodies
++    // read the OS's entropy natively (circe's `json"..."` literal draws its placeholders from one).
++    val ownerName = if fn.owner.is(JavaDefined) then fn.owner.fullName.toString else ""
++    if ownerName == "java.security.SecureRandom" || ownerName == "java.util.Random" then
++      val args = rawArgs.map(interpretTree)
++      (ownerName, args) match
++        case ("java.security.SecureRandom", Nil) => Some(new java.security.SecureRandom())
++        case ("java.util.Random", Nil) => Some(new java.util.Random())
++        case ("java.util.Random", (seed: java.lang.Long) :: Nil) => Some(new java.util.Random(seed.longValue))
++        case _ => None
++    else if fn.owner == defn.SomeClass then
+       rawArgs.filterNot(_.isEmpty) match
+         case v :: Nil => Some(Some(interpretTree(v)))
+         case _ => None
+@@ -4457,6 +4561,7 @@
+   private def hostValueCall(receiver: Object, fn: Symbol, args: List[Object]): Option[Object] =
+     receiver match
+       case s: String => HostValueCalls.string(s, fn.name.toString, args)
++      case r: java.util.Random => HostValueCalls.random(r, fn.name.toString, args)
+       // A static Java method reached with its module as the receiver (see `interpretJavaReflectionIntrinsic`'s call site).
+       case _: ModuleValue => hostResourceStatic(fn, args)
+       case _ =>
+@@ -4877,7 +4982,9 @@
+         // not this call's receiver. dotc's own `Tree#show` (this compiler's
+         // normal pretty-printer) is what QuotesImpl's real TreeMethods#show
+         // renders through anyway.
+-        (receiver.toList ::: args).collectFirst { case t: Tree => t.show.asInstanceOf[Object] }
++        // With the default printer, `Printer.TreeCode` (QuotesImpl's `given TreePrinter`), not
++        // dotc's own `Tree#show`: macros put these strings in generated code and messages.
++        (receiver.toList ::: args).collectFirst { case t: Tree => showWithPrinter(t, reflectPrinter("TreeCode").get).asInstanceOf[Object] }
+ 
+       case "show" if (receiver.toList ::: args).exists(_.isInstanceOf[scala.quoted.runtime.impl.ExprImpl]) =>
+         // `Expr#show(self)` -- unlike every other `XMethods` extension bag,
+@@ -4890,7 +4997,7 @@
+         // `reflect.Printer.TreeCode.show(reflect.asTerm(self))`, i.e. just
+         // the wrapped tree's own real `.show` -- same as `TreeMethods#show`
+         // just above.
+-        (receiver.toList ::: args).collectFirst { case e: scala.quoted.runtime.impl.ExprImpl => e.tree.show.asInstanceOf[Object] }
++        (receiver.toList ::: args).collectFirst { case e: scala.quoted.runtime.impl.ExprImpl => showWithPrinter(e.tree, reflectPrinter("TreeCode").get).asInstanceOf[Object] }
+ 
+       case name if ownerName == "reflectModule" && args.isEmpty =>
+         // Any zero-arg accessor directly under `quotes.reflect` (the
+@@ -4987,8 +5094,10 @@
+       // object Symbol ~L2665, object Flags ~L3160) one case at a time.
+       // -----------------------------------------------------------------
+ 
++      // The default printer, `Printer.TypeReprCode` (fully qualified, as QuotesImpl's `given
++      // TypeReprPrinter`; the given itself reaches here as an opaque marker).
+       case "show" if ownerName == "TypeReprMethods" =>
+-        args.headOption.collect { case t: Type => t.show }
++        args.headOption.collect { case t: Type => showWithPrinter(t, reflectPrinter("TypeReprCode").get) }
+       case "dealias" if ownerName == "TypeReprMethods" =>
+         args.headOption.collect { case t: Type => t.dealias }
+       case "widen" if ownerName == "TypeReprMethods" =>
+@@ -6898,7 +7007,17 @@
+         // real body -- declared on `SeqOps`, not the concrete `ofRef`/etc
+         // class -- references `SeqOps.this`). Binding only the concrete
+         // class leaves every ancestor `This` unresolved.
+-        val withParams = bindThis(params.zip(args).foldLeft(emptyEnv)((e, pv) => e.updated(pv._1, pv._2)), inst.cls, inst)
++        //
++        // On the instance's own `outerEnv`, as `callUserDefDef` does: an anonymous class created
++        // inside a method (a polymorphic function literal compiled as `new PolyFunction { def
++        // apply[X](...) }`, borer's `renderEach` callback) reads its enclosing `this` and locals
++        // from there. Its own type parameters are the type arguments of the group being applied.
++        val tparams = ddef.leadingTypeParams.map(_.symbol)
++        val targs = currentTypeArgs
++        val withTypes =
++          if tparams.nonEmpty && targs.size == tparams.size then tparams.lazyZip(targs).foldLeft(inst.outerEnv)((e, st) => e.updated(st._1, st._2))
++          else inst.outerEnv
++        val withParams = bindThis(params.zip(args).foldLeft(withTypes)((e, pv) => e.updated(pv._1, pv._2)), inst.cls, inst)
+         returnedValue(interpretTree(methodBody(ddef))(using withParams))
+       case _ => throw new StopInterpretation(em"Interpreter (own implementation): cannot call $methodName directly on ${inst.toString}", pos)
+ 
+@@ -8168,6 +8287,8 @@
+  */
+ final class InterpretedInstance(val cls: Symbol, val outerEnv: Map[Symbol, Object])(using Context):
+   val fields: mutable.Map[String, Object] = mutable.Map.empty
++  /** `Interpreter#bindThis`'s parent type-parameter bindings for this instance, once resolved. */
++  private[quoted] var inheritedTypeBindings: List[(Symbol, Type)] | Null = null
+   private val clsName: String = cls.name.toString
+   override def toString: String =
+     val render = InterpretedInstance.render
