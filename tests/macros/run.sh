@@ -267,4 +267,56 @@ SCALA
 out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "fromexpr and let: run"; }
 [[ "$out" == $'10\n31' ]] || fail "fromexpr and let: unexpected output: $out"
 
+echo "== a splice inside a type application's qualifier (zio-test's assertTrue)"
+mkdir -p "$WORK/typeapply" && cd "$WORK/typeapply"
+cat > Mac.scala <<'SCALA'
+package ta
+import scala.quoted.*
+
+object Mac:
+  // a splice inside the qualifier of a type application binds (zio-test's `assertTrue(x.is(...))`)
+  inline def describe[A](inline e: A): String = ${ describeImpl('e) }
+  def describeImpl[A: Type](e: Expr[A])(using Quotes): Expr[String] = e match
+    case '{ type t; Option[t](${ x }: t).getOrElse[t](${ d }) } => Expr(s"getOrElse ${x.show} or ${d.show}: ${Type.show[t]}")
+    case _ => Expr("other")
+SCALA
+cat > Main.scala <<'SCALA'
+import ta.Mac
+
+@main def main() =
+  println(Mac.describe(Option(1).getOrElse(2)))
+  println(Mac.describe(List(1).head))
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "type application: run"; }
+[[ "$out" == $'getOrElse 1 or 2: scala.Int\nother' ]] || fail "type application: unexpected output: $out"
+
+echo "== an object extending a case class, VectorMaps at expansion time (ducktape)"
+mkdir -p "$WORK/ducktape" && cd "$WORK/ducktape"
+cat > Mac.scala <<'SCALA'
+package dk
+import scala.quoted.*
+import scala.collection.immutable.VectorMap
+
+case class Ctx(site: String, depth: Int)
+
+object Mac:
+  // an object extending a case class, matched with the case class's extractor (ducktape's
+  // `given Context.Total(...)`), and VectorMaps built and mapped at expansion time
+  inline def describe(): String = ${ describeImpl }
+  def describeImpl(using Quotes): Expr[String] =
+    object given_Ctx extends Ctx("definition", 2)
+    val site = (given_Ctx: Ctx) match
+      case Ctx(s, d) => s"$s/$d"
+    val fields = List("a" -> 1, "b" -> 2).to(VectorMap)
+    val doubled = fields.map((k, v) => k -> v * 2)
+    Expr(s"$site vectorMap=${doubled.isInstanceOf[VectorMap[?, ?]]} ${doubled.toList}")
+SCALA
+cat > Main.scala <<'SCALA'
+import dk.Mac
+
+@main def main() = println(Mac.describe())
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "case class base, VectorMap: run"; }
+[[ "$out" == "definition/2 vectorMap=true List((a,2), (b,4))" ]] || fail "case class base, VectorMap: unexpected output: $out"
+
 echo "OK"

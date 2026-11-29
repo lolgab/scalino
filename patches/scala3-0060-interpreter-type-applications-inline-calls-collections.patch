@@ -1,0 +1,171 @@
+diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+--- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+@@ -490,6 +490,15 @@
+     case Call(fn, args) =>
+       // Read once: `Tree.symbol` recomputes the denotation of a `Select`.
+       val fnSym = fn.symbol
++      // Library TASTy is pickled before inlining: a call to an inline method whose body only
++      // means something once inlined (a macro, an inline match, `summonInline`, `error`) is
++      // expanded by the compiler's own inliner, as compiling that library did, and the
++      // expansion interpreted. ducktape's `Debug.derived`, fansi's implicit `sourcecode.Name`.
++      // Owned by the interpreted code that makes the call (library code), not by the macro's
++      // call site: what is accessible there is (ducktape's `private[ducktape] given level`).
++      if fnSym.is(Inline) && fnSym.is(Method) && expandsWhenInlined(fnSym) then
++        val callOwner = defStack.headOption.getOrElse(fnSym)
++        return interpretTree(dotty.tools.dotc.inlines.Inlines.inlineCall(tree)(using ctx.withOwner(callOwner)))
+       val rawArgs = if args.isEmpty then Nil else if args.tail.isEmpty then args.head else args.flatten
+       // `Call`'s own extractor discards any `TypeApply` type arguments
+       // (`Call0`'s `case TypeApply(Call0(fn, argss), _) => Some((fn, argss))`)
+@@ -2052,6 +2061,21 @@
+             }
+           }
+         case _ => None
++    // `f[t](...)` (zio-test's `SmartAssertionOps[t](${ something }: t).is[v](...)`): the function
++    // and its qualifier, so the splices in it bind, and each type argument, which may bind one of
++    // the pattern's type variables. A scrutinee of another shape is compared as a leaf, as before.
++    case TypeApply(patFn, patTargs) =>
++      scrutTree match
++        case TypeApply(scrutFn, scrutTargs) if patTargs.size == scrutTargs.size =>
++          matchQuoteBodyTree(patFn, scrutFn, scope, bindingSyms, termAliases).flatMap { e1 =>
++            patTargs.lazyZip(scrutTargs).foldLeft(Option(e1)) { (eOpt, pv) =>
++              eOpt.flatMap { e =>
++                unifyPatternType(boundPatternType(pv._1.tpe, bindingSyms)(using e), pv._2.tpe, bindingSyms)
++                  .map(_.foldLeft(e)((acc, kv) => acc.updated(kv._1, kv._2)))
++              }
++            }
++          }
++        case _ => if pat.symbol.exists && matchesSymbol(pat.symbol, scrutTree.symbol, termAliases) then Some(env) else None
+     case Select(patQual, patName) =>
+       scrutTree match
+         case Select(scrutQual, scrutName) if patName == scrutName => matchQuoteBodyTree(patQual, scrutQual, scope, bindingSyms, termAliases)
+@@ -2076,13 +2100,15 @@
+   /** A quote pattern's type with the enclosing interpreted method's (and class's) type parameters
+    *  replaced by what they are bound to: the `T` of `case '{ $m: Mirror.ProductOf[T] }` in a
+    *  `def derivedImpl[T: Type]` is the type being derived, not an abstract type no scrutinee
+-   *  conforms to (every `derives` of scala-yaml, circe). The pattern's own variables stay.
++   *  conforms to (every `derives` of scala-yaml, circe). The pattern's own variables are replaced
++   *  once solved, so a later occurrence is checked against the solution instead of re-solving it
++   *  (`Option[t](${ x }: t)`: `t` is `Int`, not the literal type of `x`).
+    */
+   private def boundPatternType(tp: Type, bindingSyms: Set[Symbol])(using env: Env): Type =
+     // Most patterns mention no bound type parameter: don't scan `env` for them.
+-    if !tp.existsPart { case tr: TypeRef => !tr.symbol.isClass && !bindingSyms.contains(tr.symbol) && env.contains(tr.symbol); case _ => false } then
++    if !tp.existsPart { case tr: TypeRef => !tr.symbol.isClass && env.contains(tr.symbol); case _ => false } then
+       return resolveDependentType(tp)
+-    val bindings = env.iterator.collect { case (sym, t: Type) if sym.isType && !bindingSyms.contains(sym) => (sym, t) }.toList
++    val bindings = env.iterator.collect { case (sym, t: Type) if sym.isType => (sym, t) }.toList
+     val substituted = if bindings.isEmpty then tp else tp.subst(bindings.map(_._1), bindings.map(_._2))
+     resolveDependentType(substituted)
+ 
+@@ -2808,6 +2834,7 @@
+         case "Map" if fullNameOf(moduleClass).startsWith("scala.collection.mutable.") => Some(mutable.Map.from(source.map(_.asInstanceOf[(Object, Object)])))
+         case "Map" => Some(source.map(_.asInstanceOf[(Object, Object)]).toMap)
+         case "ListMap" => Some(scala.collection.immutable.ListMap.from(source.map(asObjectPair)))
++        case "VectorMap" => Some(scala.collection.immutable.VectorMap.from(source.map(asObjectPair)))
+         case "Array" => Some(source.toArray)
+         case "ArraySeq" =>
+           if fullNameOf(moduleClass).startsWith("scala.collection.mutable.") then Some(scala.collection.mutable.ArraySeq.make(source.toArray))
+@@ -2839,6 +2866,10 @@
+       case ("Map", "empty") => Some(Map.empty[Object, Object])
+       case ("ListMap", "apply") => Some(scala.collection.immutable.ListMap.from(elems.map(asObjectPair)))
+       case ("ListMap", "empty") => Some(scala.collection.immutable.ListMap.empty[Object, Object])
++      // A host `VectorMap` too (ducktape's `Debug` keeps fields in one): interpreting its own
++      // source reached `MapOps#get` on its underlying map, which has no route.
++      case ("VectorMap", "apply") => Some(scala.collection.immutable.VectorMap.from(elems.map(asObjectPair)))
++      case ("VectorMap", "empty") => Some(scala.collection.immutable.VectorMap.empty[Object, Object])
+       // `Array.copyOf`/`Array.copy`, reached via `ArrayOps#toIndexedSeq`: the
+       // real bodies go through `ClassTag#newArray`/`getComponentType` and
+       // produced an array of `()`.
+@@ -4419,6 +4450,10 @@
+     case _: mutable.ArrayBuffer[Object @unchecked] => requiredClass("scala.collection.mutable.ArrayBuffer")
+     case _: mutable.HashSet[Object @unchecked] => requiredClass("scala.collection.mutable.HashSet")
+     case _: scala.collection.immutable.Set[Object @unchecked] => requiredClass("scala.collection.immutable.Set")
++    case _: scala.collection.immutable.VectorMap[Object @unchecked, Object @unchecked] => requiredClass("scala.collection.immutable.VectorMap")
++    case _: scala.collection.immutable.ListMap[Object @unchecked, Object @unchecked] => requiredClass("scala.collection.immutable.ListMap")
++    case _: scala.collection.immutable.Map[Object @unchecked, Object @unchecked] => requiredClass("scala.collection.immutable.Map")
++    case _: mutable.Map[Object @unchecked, Object @unchecked] => requiredClass("scala.collection.mutable.Map")
+     case _: scala.collection.immutable.Seq[Object @unchecked] => defn.SeqClass
+     case _ => NoSymbol
+ 
+@@ -4437,8 +4472,11 @@
+   private def productElements(v: Object, arity: Int)(using Context): Option[List[Object]] = v match
+     case p: Product if p.productArity == arity =>
+       Some((0 until arity).map(i => p.productElement(i).asInstanceOf[Object]).toList)
++    // The case class may be a base class: `given Context.Total(...)` (ducktape) is an object
++    // extending the case class `Total`, matched with `case Context.Total(_, _)`.
+     case inst: InterpretedInstance if inst.cls.isClass =>
+-      val caseFields = inst.cls.asClass.classDenot.paramAccessors.filter(_.is(CaseAccessor))
++      val caseCls = inst.cls.asClass.baseClasses.find(_.is(Case)).getOrElse(inst.cls)
++      val caseFields = caseCls.asClass.classDenot.paramAccessors.filter(_.is(CaseAccessor))
+       if caseFields.size == arity then Some(caseFields.map(f => inst.fields(f.name.toString))) else None
+     case _ => None
+ 
+@@ -4497,6 +4535,24 @@
+       inst.fields("head") :: asObjectList(inst.fields("next"))
+     case _ => Nil
+ 
++  /** Whether calls to inline method `sym` have to be inlined to mean anything: a macro, or a body
++   *  with an inline match or `if`, or a `scala.compiletime` operation. Other inline methods
++   *  (`Option.getOrElse`) run as ordinary methods.
++   */
++  private def expandsWhenInlined(sym: Symbol): Boolean =
++    expandsWhenInlinedCache.getOrElseUpdate(sym,
++      sym.is(Macro) || (resolveExternalDefTree(sym) match
++        case ddef: DefDef if !ddef.rhs.isEmpty =>
++          ddef.rhs.existsSubTree {
++            case _: dotty.tools.dotc.ast.Trees.InlineMatch[?] | _: dotty.tools.dotc.ast.Trees.InlineIf[?] => true
++            case t: (Apply | TypeApply | Ident | Select) =>
++              val s = t.symbol
++              s.exists && s.maybeOwner.exists && s.maybeOwner.fullName.toString == "scala.compiletime.package$package"
++            case _ => false
++          }
++        case _ => false))
++  private val expandsWhenInlinedCache = mutable.HashMap.empty[Symbol, Boolean]
++
+   /** A `List[Tree]` argument of a reflect API call, as a real list of trees (see `asObjectList`). */
+   private def treeList(v: Object): List[Tree] = asObjectList(v).asInstanceOf[List[Tree]]
+ 
+@@ -7303,10 +7359,22 @@
+         Some(scala.util.Right(loaded))
+       case _ => None
+ 
++  /** The stdlib collection companion `v` is, or `NoSymbol`. */
++  private def companionClass(v: Object)(using Context): Symbol = v match
++    case ModuleValue(cls) if isStdlibCollectionCompanion(cls) => cls
++    case inst: InterpretedInstance if inst.cls.is(ModuleClass) && isStdlibCollectionCompanion(inst.cls) => inst.cls
++    case _ => NoSymbol
++
+   private def interpretStdlibIntrinsic(receiver: Object, fn: Symbol, args: List[Object])(using Env): Option[Object] =
+     if debugEnabled then
+       Console.err.println(s"[interpretStdlibIntrinsic] receiver.getClass=${if receiver == null then "null" else receiver.getClass} fn.name=${fn.name} args=${args.map(a => if a == null then "null" else a.getClass)}")
+     (receiver, fn.name.toString, args) match
++      // `xs.to(VectorMap)` (ducktape) and the like, on a host collection: the companion's `from`.
++      // The companion is a `ModuleValue`, or an `InterpretedInstance` once its body ran.
++      case (it: IterableOnce[Object @unchecked], "to", factory :: Nil) if companionClass(factory).exists =>
++        val cls = companionClass(factory)
++        val fromSym = cls.info.member("from".toTermName).suchThat(_.is(Method)).symbol
++        if fromSym.exists then interpretCollectionFactory0(cls, fromSym, List(it.iterator.toSeq)) else None
+       // `x.getClass.getMethod(name, ...).invoke(target, args*)`: hearth's way
+       // of calling `@experimental` `quotes.reflect` members (`freshName`,
+       // `SymbolMethods#tree`, `CompilationInfo#XmacroSettings`, ...) without
+@@ -7743,8 +7811,18 @@
+       case (m: collection.immutable.Map[Object, Object] @unchecked, "updated" | "+", (k: Object) :: (v: Object) :: Nil) => Some(m.updated(k, v))
+       case (m: collection.immutable.Map[Object, Object] @unchecked, "filter", (f: Function1[Object, Object] @unchecked) :: Nil) =>
+         Some(m.filter(f(_).asInstanceOf[Boolean]))
++      // The overload mapping to pairs gives a map of the same kind (a `VectorMap` stays one), as
++      // the real `MapOps#map`; the other one an iterable.
+       case (m: collection.immutable.Map[Object, Object] @unchecked, "map", (f: Function1[Object, Object] @unchecked) :: Nil) =>
+-        Some(m.iterator.map(f).toList)
++        val mapped = m.iterator.map(f).toList
++        val toPairs = fn.info match
++          case pt: PolyType => pt.paramNames.size == 2 // `MapOps#map[K2, V2]`, not `IterableOps#map[B]`
++          case _ => false
++        if toPairs then
++          Some(m.mapFactory.from(mapped.map(asObjectPair)))
++        else Some(mapped)
++      case (m: collection.immutable.Map[Object, Object] @unchecked, "andThen", (g: Object) :: Nil) =>
++        Some(m.andThen((v: Object) => applyFn1(g, v)))
+       case (m: collection.immutable.Map[Object, Object] @unchecked, "mapValues", (f: Function1[Object, Object] @unchecked) :: Nil) =>
+         Some(m.view.mapValues(f).toMap)
+       case (m: collection.immutable.Map[Object, Object] @unchecked, "foreach", (f: Function1[Object, Object] @unchecked) :: Nil) =>

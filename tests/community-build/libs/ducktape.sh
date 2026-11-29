@@ -18,4 +18,4 @@ EXCLUDE=(
   ducktape/src/test/scala/io/github/arainko/ducktape/fallible/accumulating/AccumulatingTupleTransformationSuite.scala
   ducktape/src/test/scala/io/github/arainko/ducktape/fallible/accumulating/AccumulatingNestedConfigurationSuite.scala
 )
-XFAIL="interpreter: NotImplementedError (a ??? reached) during expansion; Mode.FailFast/Accumulating not found"
+XFAIL='interpreter: MatchError on None in 4 expansions, Mode.FailFast/Accumulating not found in 2 (6 errors, from 53)'
