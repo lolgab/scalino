@@ -230,4 +230,41 @@ out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "borer shapes: r
 expected=$'42\nscala.*:[Dog, scala.*:[Cat, scala.Tuple$package.EmptyTuple]]\ntrue'
 [[ "$out" == "$expected" ]] || fail "borer shapes: unexpected output: $out"
 
+echo "== a custom FromExpr through Varargs(Exprs(...)), ValDef.let (scalatest, scalactic)"
+mkdir -p "$WORK/fromexpr" && cd "$WORK/fromexpr"
+cat > Mac.scala <<'SCALA'
+package fe
+import scala.quoted.*
+
+case class Point(x: Int, y: Int)
+
+object Mac:
+  // elements read with the macro's own FromExpr, through Varargs(Exprs(...)) (scalatest's assertTypeError)
+  given FromExpr[Point] with
+    def unapply(e: Expr[Point])(using Quotes): Option[Point] = e match
+      case '{ Point(${Expr(x)}, ${Expr(y)}) } => Some(Point(x, y))
+      case _ => None
+  inline def sumAll(inline ps: Point*): Int = ${ sumAllImpl('ps) }
+  def sumAllImpl(ps: Expr[Seq[Point]])(using Quotes): Expr[Int] = ps match
+    case Varargs(Exprs(points)) => Expr(points.map(p => p.x + p.y).sum)
+    case _ => quotes.reflect.report.errorAndAbort("not constant points")
+
+  // ValDef.let, both forms (scalactic's assert)
+  inline def twice(inline n: Int): Int = ${ twiceImpl('n) }
+  def twiceImpl(n: Expr[Int])(using Quotes): Expr[Int] =
+    import quotes.reflect.*
+    val one = ValDef.let(Symbol.spliceOwner, n.asTerm)(r => '{ ${ r.asExprOf[Int] } * 2 }.asTerm)
+    val two = ValDef.let(Symbol.spliceOwner, List(n.asTerm, '{ 1 }.asTerm))(rs => '{ ${ rs(0).asExprOf[Int] } + ${ rs(1).asExprOf[Int] } }.asTerm)
+    '{ ${ one.asExprOf[Int] } + ${ two.asExprOf[Int] } }
+SCALA
+cat > Main.scala <<'SCALA'
+import fe.*
+
+@main def main() =
+  println(Mac.sumAll(Point(1, 2), Point(3, 4)))
+  println(Mac.twice(10))
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "fromexpr and let: run"; }
+[[ "$out" == $'10\n31' ]] || fail "fromexpr and let: unexpected output: $out"
+
 echo "OK"

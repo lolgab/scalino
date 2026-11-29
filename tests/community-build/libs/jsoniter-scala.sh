@@ -12,4 +12,4 @@ DEPS=(
   org.scala-lang.modules::scala-collection-compat::2.14.0 io.github.cquiroz::scala-java-time-tzdb::2.7.0
 )
 OPTIONS=(-Xcheck-macros)
-XFAIL="interpreter: scalatest's assertCompiles can't read a stripMargin code string (Expected a known value)"
+XFAIL='interpreter: JsonCodecMaker cannot evaluate some configs at compile time (an inline given config, field name mappers with alternatives or guards); 4 errors'
