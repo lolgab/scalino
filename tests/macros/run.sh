@@ -175,4 +175,59 @@ out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "type parameters
 expected=$'product Point\nsum Color\nanon Point scala.collection.immutable.List[Point] case=true 1:scala.Int 2:scala.Int '
 [[ "$out" == "$expected" ]] || fail "type parameters: unexpected output: $out"
 
+echo "== a val used across quotes, a mirror at an outer pattern's type variable, case class equality"
+mkdir -p "$WORK/borer" && cd "$WORK/borer"
+cat > Mac.scala <<'SCALA'
+package qo
+import scala.quoted.*
+import scala.deriving.Mirror
+
+object Mac:
+  // a `val` defined by one quote and used from code built after it (borer's `renderEach`)
+  inline def sum(): Int = ${ sumImpl }
+  def sumImpl(using Quotes): Expr[Int] =
+    import quotes.reflect.*
+    var captured: Expr[Int] = null
+    val defined = '{ val x: Int = 40; ${ captured = 'x; '{ () } } }
+    val stat = defined.asTerm match { case Inlined(_, _, Block(List(s), _)) => s }
+    Block(List(stat), '{ $captured + 2 }.asTerm).asExprOf[Int]
+
+  // a sum mirror summoned at an outer quote pattern's type variable (borer's `adtChildren`)
+  inline def children[T]: String = ${ childrenImpl[T] }
+  def childrenImpl[T: Type](using Quotes): Expr[String] =
+    import quotes.reflect.*
+    TypeRepr.of[T].asType match
+      case '[t] =>
+        Expr.summon[Mirror.Of[t]].get match
+          case '{ $m: Mirror.SumOf[t] { type MirroredElemTypes = subs } } => Expr(Type.show[subs])
+          case _ => Expr("no match")
+
+  // case class equality compares the constructor's parameters only (a parent backlink is cyclic)
+  case class Node(name: String, subs: List[Node]):
+    var parent: Option[Node] = None
+  inline def sameTrees(): Boolean = ${ sameTreesImpl }
+  def sameTreesImpl(using Quotes): Expr[Boolean] =
+    def tree() =
+      val c = Node("c", Nil)
+      val r = Node("r", List(c))
+      c.parent = Some(r)
+      r
+    Expr(tree() == tree() && tree().## == tree().##)
+SCALA
+cat > Main.scala <<'SCALA'
+import qo.Mac
+
+sealed trait Animal
+case class Dog(name: String) extends Animal
+case object Cat extends Animal
+
+@main def main() =
+  println(Mac.sum())
+  println(Mac.children[Animal])
+  println(Mac.sameTrees())
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "borer shapes: run"; }
+expected=$'42\nscala.*:[Dog, scala.*:[Cat, scala.Tuple$package.EmptyTuple]]\ntrue'
+[[ "$out" == "$expected" ]] || fail "borer shapes: unexpected output: $out"
+
 echo "OK"

@@ -1,0 +1,83 @@
+diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+--- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+@@ -2077,7 +2077,7 @@
+    */
+   private def boundPatternType(tp: Type, bindingSyms: Set[Symbol])(using env: Env): Type =
+     // Most patterns mention no bound type parameter: don't scan `env` for them.
+-    if !tp.existsPart { case tr: TypeRef => tr.symbol.isAbstractOrParamType && !bindingSyms.contains(tr.symbol) && env.contains(tr.symbol); case _ => false } then
++    if !tp.existsPart { case tr: TypeRef => !tr.symbol.isClass && !bindingSyms.contains(tr.symbol) && env.contains(tr.symbol); case _ => false } then
+       return resolveDependentType(tp)
+     val bindings = env.iterator.collect { case (sym, t: Type) if sym.isType && !bindingSyms.contains(sym) => (sym, t) }.toList
+     val substituted = if bindings.isEmpty then tp else tp.subst(bindings.map(_._1), bindings.map(_._2))
+@@ -3583,8 +3583,10 @@
+           inherited.flatMap { (param, arg, concrete) =>
+             if concrete then (param, arg) :: Nil
+             else
++              // What it is bound to may itself mention a type parameter of the code being
++              // compiled (`deriveCodec[Good[T]]` in a `given [T]`): kept as it is.
+               val arg1 = if typeBinds.isEmpty then arg else arg.subst(typeBinds.map(_._1), typeBinds.map(_._2))
+-              if arg1.existsPart(_.typeSymbol.isTypeParam) then Nil else (param, arg1) :: Nil
++              if arg1 eq arg then Nil else (param, arg1) :: Nil
+           }
+         // Resolved once per instance, in the environment it was created in (every call on it
+         // passes here; hearth makes many such anonymous instances).
+@@ -8304,14 +8306,17 @@
+   // under reference identity (the default `AnyRef#equals` this class would
+   // otherwise inherit unchanged), every freshly-rebuilt but content-
+   // identical instance compares unequal forever, an infinite loop.
++  //
++  // Only the constructor's own parameters, like the generated `equals`: a case class's other
++  // fields (a `var parent` backlink, a `lazy val`'s cache) are not part of its value, and can make
++  // the structure cyclic (borer's `AdtTypeNode` links every node to its parent).
++  private lazy val caseFieldNames: List[String] = cls.caseAccessors.map(_.name.toString)
+   override def equals(other: Any): Boolean = other match
+-    case that: InterpretedInstance if cls.is(Case) && that.cls == cls => this.fields == that.fields
++    case that: InterpretedInstance if cls.is(Case) && that.cls == cls =>
++      (this eq that) || caseFieldNames.forall(n => this.fields.get(n) == that.fields.get(n))
+     case _ => super.equals(other)
+   override def hashCode(): Int =
+-    // Order-independent (`fields`' own iteration order isn't guaranteed
+-    // stable) to actually satisfy the equals/hashCode contract against the
+-    // order-independent `Map#equals` `equals` above delegates to.
+-    if cls.is(Case) then cls.hashCode + fields.iterator.map((k, v) => k.hashCode ^ (if v == null then 0 else v.hashCode)).sum
++    if cls.is(Case) then caseFieldNames.foldLeft(cls.hashCode)((h, n) => 31 * h + fields.get(n).##)
+     else super.hashCode()
+ 
+ /** `InterpretedInstance.fields` keys of an interpreted exception's message and cause. */
+diff --git a/compiler/src/dotty/tools/dotc/transform/Splicer.scala b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
+--- a/compiler/src/dotty/tools/dotc/transform/Splicer.scala
++++ b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
+@@ -426,7 +426,7 @@
+             new TreeTypeMap(typeMap = tp => resolveDependentType(tp.subst(from, to))).transform(body2)
+         if Interpreter.debugEnabled then
+           Console.err.println(s"[quoteBody3] body2.show=${body2.show} body3.show=${body3.show} body3.tpe=${body3.tpe.show}")
+-        new ExprImpl(Inlined(EmptyTree, Nil, body3.changeNonLocalOwners(ctx.owner)).withSpan(body3.span), SpliceScope.getCurrent)
++        new ExprImpl(Inlined(EmptyTree, Nil, withOwner(body3)).withSpan(body3.span), SpliceScope.getCurrent)
+ 
+       // Interpret level -1 `Type.of[T]`
+       case Apply(TypeApply(fn, quoted :: Nil), _) if fn.symbol == defn.QuotedTypeModule_of =>
+@@ -458,6 +458,23 @@
+      *  all interprets directly to an `ExprImpl` too. Recurses into the
+      *  result in case it contains further nested splices.
+      */
++    /** The quote's tree as the `Expr` it evaluates to: `tree.changeNonLocalOwners(ctx.owner)`,
++     *  unless its definitions already belong to `ctx.owner` (they do once the quote's body was
++     *  moved there above): the change copies them even then, and an `Expr` a nested splice built
++     *  from one of them (borer's `renderEach` keeps `Val.of('x)` of the `val x` the quote defines)
++     *  would then refer to a definition no longer in the tree. Not for a spliced `Expr`, which is
++     *  copied on purpose (see `resolveNestedSplices`).
++     */
++    private def withOwner(tree: Tree): Tree =
++      val owners = new tpd.TreeAccumulator[Set[Symbol]] {
++        def apply(ss: Set[Symbol], t: Tree)(using Context) = t match
++          case t: DefTree =>
++            val sym = t.symbol
++            if sym.exists && !sym.owner.is(Package) then ss + sym.owner else ss
++          case _ => foldOver(ss, t)
++      }.apply(Set.empty, tree)
++      if owners.forall(_ == ctx.owner) then tree else tree.changeNonLocalOwners(ctx.owner)
++
+     private def resolveNestedSplices(tree: Tree)(implicit env: Env): Tree =
+       val resolver = new tpd.TreeMap {
+         override def transform(t: Tree)(using Context): Tree = t match
