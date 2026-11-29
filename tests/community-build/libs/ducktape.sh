@@ -18,4 +18,3 @@ EXCLUDE=(
   ducktape/src/test/scala/io/github/arainko/ducktape/fallible/accumulating/AccumulatingTupleTransformationSuite.scala
   ducktape/src/test/scala/io/github/arainko/ducktape/fallible/accumulating/AccumulatingNestedConfigurationSuite.scala
 )
-XFAIL='interpreter: MatchErrors in config parsing (Field/Case config Failed/Bulk, an Expr), coproduct children by name, Matcher.replaceAll; 28 errors, from 53'

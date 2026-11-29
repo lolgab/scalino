@@ -601,4 +601,64 @@ SCALA
 out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "pprint/tapir shapes: run"; }
 [[ "$out" == $'aa,bb,zz 7 9\nSome((1,Some(e)))' ]] || fail "pprint/tapir shapes: unexpected output: $out"
 
+echo "== ducktape config shapes: union type test, class type parameter by evidence, singleton type argument, named tuple, ascription, replaceAll"
+mkdir -p "$WORK/ducktape3" && cd "$WORK/ducktape3"
+cat > Mac.scala <<'SCALA'
+package dt3
+import scala.quoted.*
+
+enum Instr { case A(n: Int); case B(s: String); case C(k: Int) }
+enum Color { case Red, Green }
+class W(n: Int) { def tag[T]: Int = n }
+
+object Mark:
+  def of[T]: Int = 0
+  def nt[S](s: S): Int = 0
+  def one(n: Int): W = W(n)
+  def two(n: Int): W = W(n)
+
+// a type parameter known only through a `Type[G]` evidence, bound to the class's own `F`
+object Dep:
+  def check[G[_]: Type](e: Expr[Any])(using Quotes): Boolean = e match
+    case '{ Option.empty[G[Int]] } => true
+    case _ => false
+
+final class Parser[F[_]: Type]:
+  def parse(e: Expr[Any])(using Quotes): String = e match
+    case '{ List.empty[F[Int]] } => "list"
+    case _ => if Dep.check[F](e) then "dep" else "no"
+
+object Mac:
+  def kind(i: Instr): String = i match
+    case x: (Instr.A | Instr.B) => "ab"
+    case _ => "c"
+
+  inline def shapes(inline a: Any, inline b: Any, inline c: Any, inline d: Any, inline e: Any): String =
+    ${ shapesImpl('a, 'b, 'c, 'd, 'e) }
+  def shapesImpl(a: Expr[Any], b: Expr[Any], c: Expr[Any], d: Expr[Any], e: Expr[Any])(using Quotes): Expr[String] =
+    val kinds = List(Instr.A(1), Instr.B("x"), Instr.C(2)).map(kind).mkString(" ")
+    val parser = Parser[Option]
+    val singleton = c match
+      case '{ Mark.of[t] } => Type.show[t]
+      case _ => "-"
+    val named = d match
+      case '{ Mark.nt[s]($x) } => "nt"
+      case _ => "-"
+    val ascribed = e match
+      case '{ Mark.one($x).tag[t] } => "one"
+      case '{ Mark.two($x).tag[t] } => "two"
+      case _ => "-"
+    val replaced = java.util.regex.Pattern.compile("[0-9]").matcher("a1b2").replaceAll(m => s"<${m.group()}>")
+    Expr(s"$kinds ${parser.parse(a)} ${parser.parse(b)} $singleton $named $ascribed $replaced")
+SCALA
+cat > Main.scala <<'SCALA'
+import dt3.{Mac, Mark, Color}
+import scala.annotation.nowarn
+
+@main def main() =
+  println(Mac.shapes(List.empty[Option[Int]], Option.empty[Option[Int]], Mark.of[Color.Red.type], Mark.nt((a = 1, b = "x")), Mark.two(1).tag[Int]: @nowarn("msg=x")))
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "ducktape config shapes: run"; }
+[[ "$out" == 'ab ab c list dep dt3.Color.Red.type nt two a<1>b<2>' ]] || fail "ducktape config shapes: unexpected output: $out"
+
 echo "OK"

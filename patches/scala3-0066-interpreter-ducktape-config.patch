@@ -1,0 +1,180 @@
+diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+--- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+@@ -2055,6 +2055,11 @@
+     // the `Inlined` expansion of the transparent inline method).
+     case (_: Inlined, _) => matchQuoteBodyTree0(pat, scrutTree, scope, bindingSyms, termAliases)
+     case (_, Inlined(_, Nil, expansion)) => matchQuoteBodyTree(pat, expansion, scope, bindingSyms, termAliases)
++    // A type ascription on the scrutinee only (ducktape's `Case.modifySourceNames(..).typeSpecific[T]:
++    // @nowarn(..)`) is looked through, as the real quote matcher does. Left in place, the `TypeApply`
++    // case's symbol fallback took the `Typed` (whose symbol is the call's) for any same-method call.
++    case (_: Typed | _: SplicePattern, _) => matchQuoteBodyTree0(pat, scrutTree, scope, bindingSyms, termAliases)
++    case (_, Typed(expr, _)) => matchQuoteBodyTree(pat, expr, scope, bindingSyms, termAliases)
+     case _ => matchQuoteBodyTree0(pat, scrutTree, scope, bindingSyms, termAliases)
+ 
+   private def matchQuoteBodyTree0(pat: Tree, scrutTree: Tree, scope: scala.quoted.runtime.impl.Scope, bindingSyms: Set[Symbol], termAliases: Map[Symbol, Symbol])(using env: Env): Option[Env] =
+@@ -2165,7 +2170,9 @@
+           matchQuoteBodyTree(patFn, scrutFn, scope, bindingSyms, termAliases).flatMap { e1 =>
+             patTargs.lazyZip(scrutTargs).foldLeft(Option(e1)) { (eOpt, pv) =>
+               eOpt.flatMap { e =>
+-                unifyPatternType(boundPatternType(pv._1.tpe, bindingSyms)(using e), pv._2.tpe, bindingSyms)
++                // A type argument keeps its singleton type (ducktape's `Case.const[MoreCases.Case4.type]`
++                // binds `sourceSubtype` to `Case4.type`, not the enum).
++                unifyPatternType(boundPatternType(pv._1.tpe, bindingSyms)(using e), pv._2.tpe, bindingSyms, topLevel = false)
+                   .map(_.foldLeft(e)((acc, kv) => acc.updated(kv._1, kv._2)))
+               }
+             }
+@@ -2205,10 +2212,24 @@
+    *  (`Option[t](${ x }: t)`: `t` is `Int`, not the literal type of `x`).
+    */
+   private def boundPatternType(tp: Type, bindingSyms: Set[Symbol])(using env: Env): Type =
+-    // Most patterns mention no bound type parameter: don't scan `env` for them.
+-    if !tp.existsPart { case tr: TypeRef => !tr.symbol.isClass && env.contains(tr.symbol); case _ => false } then
++    // A type parameter `env` leaves abstract (unbound, or bound to another type parameter it
++    // doesn't bind: ducktape's `DeprecatedFallibleConfig.unapply[F[+x]: Type]`, called with the
++    // class's own `F`) but a `Type[F]` evidence in scope knows.
++    def unresolved(sym: Symbol): Boolean = env.get(sym) match
++      case None => true
++      case Some(t: TypeRef) => t.symbol.is(TypeParam) && !env.contains(t.symbol)
++      case _ => false
++    val open = mutable.Set.empty[Symbol]
++    tp.foreachPart {
++      case tr: TypeRef if tr.symbol.is(TypeParam) && !bindingSyms.contains(tr.symbol) && unresolved(tr.symbol) => open += tr.symbol
++      case _ => ()
++    }
++    val evidence = if open.isEmpty then Nil else evidenceTypeBindings(open)
++    // Most patterns mention no bound type parameter: don't scan `env` for them.
++    if evidence.isEmpty && !tp.existsPart { case tr: TypeRef => !tr.symbol.isClass && env.contains(tr.symbol); case _ => false } then
+       return resolveDependentType(tp)
+-    val bindings = env.iterator.collect { case (sym, t: Type) if sym.isType => (sym, t) }.toList
++    val fromEvidence = evidence.map(_._1).toSet
++    val bindings = evidence ++ env.iterator.collect { case (sym, t: Type) if sym.isType && !fromEvidence.contains(sym) => (sym, t) }
+     val substituted = if bindings.isEmpty then tp else tp.subst(bindings.map(_._1), bindings.map(_._2))
+     resolveDependentType(substituted)
+ 
+@@ -2284,7 +2305,18 @@
+         if scrutType <:< patType then Some(Map.empty) else None
+       case (tr: TypeRef, _) if bindingSyms.contains(tr.symbol) =>
+         Some(Map(tr.symbol -> scrutType))
+-      case (pat: AppliedType, _) =>
++      // A bound type variable intersected with a ground type (ducktape's
++      // `type dest <: Iterable[destElem]; $f: Factory[destElem, dest]` on a
++      // `Factory[destElem, destCollTpe]`, typed `Factory[.., dest & Vector[..]]`):
++      // the scrutinee conforms to the ground side, and the variable is the scrutinee.
++      case (AndType(tr: TypeRef, ground), _) if bindingSyms.contains(tr.symbol) && !ground.existsPart { case t: TypeRef => bindingSyms.contains(t.symbol); case _ => false } =>
++        if scrutType <:< ground then Some(Map(tr.symbol -> scrutType)) else None
++      case (AndType(ground, tr: TypeRef), _) if bindingSyms.contains(tr.symbol) && !ground.existsPart { case t: TypeRef => bindingSyms.contains(t.symbol); case _ => false } =>
++        if scrutType <:< ground then Some(Map(tr.symbol -> scrutType)) else None
++      // Only a class constructor has base types: an opaque or abstract one (`NamedTuple`,
++      // ducktape's `Field.allMatching[a, b, source]` on a named-tuple source) takes the subtype
++      // check below.
++      case (pat: AppliedType, _) if pat.tycon.typeSymbol.isClass =>
+         // The scrutinee's own type constructor need not be IDENTICAL to the
+         // pattern's (e.g. porcupine's `Codec[String] <: Encoder[String]`,
+         // matched against a pattern's `Encoder[t]`) -- `Type#baseType` finds
+@@ -2570,23 +2602,46 @@
+    *  w.wrapper; Type.of[f[u]]` (`env` binds the given, not `f`). The real staging heals `f`
+    *  with that given. */
+   protected[dotc] def givenTypeBindings(tree: Tree)(using env: Env): List[(Symbol, Type)] =
+-    val candidates = env.iterator.collect {
+-      case (sym, v) if sym.isTerm && sym.is(Given) => (sym, v)
+-    }.toList
+-    if candidates.isEmpty then Nil
++    val mentioned = mutable.Set.empty[Symbol]
++    tree.foreachSubTree(t => if t.tpe != null then t.tpe.foreachPart {
++      case tr: TypeRef if tr.symbol.isType && !tr.symbol.isClass && !env.contains(tr.symbol) => mentioned += tr.symbol
++      case _ => ()
++    })
++    evidenceTypeBindings(mentioned)
++
++  /** The type variables among `mentioned` that `env` does not bind but a `Type[f]` evidence in
++   *  scope does: a local `given Type[f]` (above), or the context bound of the enclosing class's
++   *  own type parameter, a field of `this` (ducktape's `PossiblyFallible[F[+x]: Type]`, whose
++   *  quote patterns mention `F`). */
++  private def evidenceTypeBindings(mentioned: collection.Set[Symbol])(using env: Env): List[(Symbol, Type)] =
++    val open = mentioned
++    if open.isEmpty then Nil
+     else
+-      val mentioned = mutable.Set.empty[Symbol]
+-      tree.foreachSubTree(t => if t.tpe != null then t.tpe.foreachPart { case tr: TypeRef => mentioned += tr.symbol; case _ => () })
+-      candidates.flatMap { (sym, v) =>
+-        sym.info.widenExpr.dealias match
+-          case AppliedType(tycon, (tr: TypeRef) :: Nil)
+-              if tycon.typeSymbol == defn.QuotedTypeClass && tr.symbol.isType && !tr.symbol.isClass
+-                && mentioned.contains(tr.symbol) && !env.contains(tr.symbol) =>
+-            (v match { case l: LocalLazyVal => l.force(); case o => o }) match
+-              case ti: scala.quoted.runtime.impl.TypeImpl => List(tr.symbol -> ti.typeTree.tpe)
+-              case _ => Nil
++      def typeOf(v: Object): Option[Type] = (v match { case l: LocalLazyVal => l.force(); case o => o }) match
++        case ti: scala.quoted.runtime.impl.TypeImpl => Some(ti.typeTree.tpe)
++        // a `Type[F]` argument the call binding passed on as the bare type
++        case t: Type => Some(t)
++        case _ => None
++      def evidenceFor(info: Type): Option[Symbol] = info.widenExpr.dealias match
++        case AppliedType(tycon, (tr: TypeRef) :: Nil) if tycon.typeSymbol == defn.QuotedTypeClass && open.contains(tr.symbol) => Some(tr.symbol)
++        case _ => None
++      val fromGivens = env.iterator.flatMap {
++        // a context bound's `evidence$N` is `implicit`, a `given Type[f]` local `given`
++        case (sym, v) if sym.isTerm && sym.isOneOf(GivenOrImplicit) => evidenceFor(sym.info).flatMap(f => typeOf(v).map(f -> _))
++        case _ => None
++      }.toList
++      val fromFields = open.toList.flatMap { f =>
++        val cls = f.owner
++        if !cls.isClass || fromGivens.exists(_._1 == f) then Nil
++        else env.get(cls) match
++          case Some(inst: InterpretedInstance) =>
++            cls.asClass.paramAccessors.iterator
++              .filter(a => a.isTerm && evidenceFor(a.info).contains(f))
++              .flatMap(a => inst.fields.get(a.name.toString).flatMap(typeOf))
++              .take(1).map(f -> _).toList
+           case _ => Nil
+       }
++      fromGivens ++ fromFields
+ 
+   /** A real object of the standard library or the JDK (`None`, a host collection, a box,
+    *  a `String`), never one of the interpreter's own wrappers. */
+@@ -2695,7 +2750,14 @@
+           else Some('L')
+         elemKind.forall(_ == k)
+ 
+-  private def matchesRuntimeType(v: Object, tpe: Type): Boolean =
++  private def matchesRuntimeType(v: Object, tpe: Type): Boolean = tpe.dealias match
++    // `case cfg: (Static[F] | Dynamic) =>` (ducktape's `PlanConfigurer`): each side on its own.
++    // `classSymbol` of the union is the sides' common parent class, which every case matches.
++    case OrType(l, r) => matchesRuntimeType(v, l) || matchesRuntimeType(v, r)
++    case AndType(l, r) => matchesRuntimeType(v, l) && matchesRuntimeType(v, r)
++    case _ => matchesRuntimeType0(v, tpe)
++
++  private def matchesRuntimeType0(v: Object, tpe: Type): Boolean =
+     val cls = tpe.classSymbol
+     // `null` is an instance of nothing (`x.isInstanceOf[T]`, `case _: T`).
+     if v == null then false else
+@@ -5963,7 +6025,12 @@
+ 
+       case "search" if ownerName == "ImplicitsModule" =>
+         args match
+-          case (t: Type) :: Nil => Some(ctx.typer.inferImplicitArg(t, pos.span))
++          case (t: Type) :: Nil =>
++            // As the real `Implicits.search`: no uninstantiated type variable left in the tree
++            // (ducktape's summoned `Factory` was `Vector.iterableFactory[A]`, rejected by -Xcheck-macros).
++            val tree = ctx.typer.inferImplicitArg(t, pos.span)
++            dotty.tools.dotc.typer.Inferencing.fullyDefinedType(tree.tpe, "", tree)
++            Some(tree)
+           case _ => None
+       case "searchIgnoring" if ownerName == "ImplicitsModule" =>
+         args match
+@@ -7848,6 +7915,14 @@
+       case (m: java.util.regex.Matcher, "reset", List(s: CharSequence @unchecked)) => Some(m.reset(s))
+       case (m: java.util.regex.Matcher, "replaceAll", List(r: String)) => Some(m.replaceAll(r))
+       case (m: java.util.regex.Matcher, "replaceFirst", List(r: String)) => Some(m.replaceFirst(r))
++      // `replaceAll(MatchResult => String)` (ducktape's `Renamer` for nested field names): the
++      // interpreted replacer gets the matcher itself, as `MatchResult`.
++      case (m: java.util.regex.Matcher, "replaceAll", List(f: Function1[Object, Object] @unchecked)) =>
++        m.reset()
++        val sb = new java.lang.StringBuilder
++        while m.find() do m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(String.valueOf(f(m))))
++        m.appendTail(sb)
++        Some(sb.toString)
+       case (p: java.util.regex.Pattern, "pattern" | "toString", Nil) => Some(p.pattern())
+       case (p: java.util.regex.Pattern, "flags", Nil) => Some(Int.box(p.flags()))
+       case (p: java.util.regex.Pattern, "split", List(s: CharSequence @unchecked)) => Some(p.split(s))
