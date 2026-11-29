@@ -24,4 +24,4 @@ EXCLUDE=(
   modules/tests/shared/src/test/scala-3/io/circe/FromProductSuite.scala
 )
 OPTIONS=(-language:implicitConversions)
-XFAIL="interpreter: MatchError on ExprImpl in interpretTree0 (derives Decoder/Encoder); no intrinsic for SecureRandom.nextBytes (json literal)"
+XFAIL='interpreter: the placeholders of the json literal (UUID.randomUUID and SecureRandom.nextBytes of javalib); every derives suite compiles'

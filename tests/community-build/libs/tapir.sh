@@ -7,4 +7,4 @@ DEPS=(
   org.scalatest::scalatest::3.2.18 org.scalacheck::scalacheck::1.20.0 org.scalatestplus::scalacheck-1-20::3.2.20.0
   io.github.cquiroz::scala-java-time-tzdb::2.11.0
 )
-XFAIL="interpreter: MatchError on an InterpretedInstance (TermPathElement); `_*` pattern shape"
+XFAIL='interpreter: MatchError on an InterpretedInstance (TermPathElement); _* pattern shape'
