@@ -411,4 +411,26 @@ SCALA
 out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "anonymous case class: run"; }
 [[ "$out" == $'name abc\nbad name: A1' ]] || fail "anonymous case class: unexpected output: $out"
 
+echo "== closures of 5 parameters, Class#getSimpleName, Character constants (neotype)"
+mkdir -p "$WORK/comptime" && cd "$WORK/comptime"
+cat > Mac.scala <<'SCALA'
+package cs
+import scala.quoted.*
+
+object Mac:
+  // closures of 5 parameters, Class#getSimpleName, Character constants (neotype's comptime)
+  case class Inner(x: Int)
+  inline def info(): String = ${ infoImpl }
+  def infoImpl(using Quotes): Expr[String] =
+    val sum5 = (a: Int, b: Int, c: Int, d: Int, e: Int) => a + b + c + d + e
+    Expr(s"${classOf[Inner].getSimpleName} ${Character.MAX_RADIX} ${Integer.toString(255, Character.MAX_RADIX)} ${sum5(1, 2, 3, 4, 5)}")
+SCALA
+cat > Main.scala <<'SCALA'
+import cs.Mac
+
+@main def main() = println(Mac.info())
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "comptime shapes: run"; }
+[[ "$out" == "Inner 36 73 15" ]] || fail "comptime shapes: unexpected output: $out"
+
 echo "OK"

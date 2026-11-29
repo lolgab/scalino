@@ -7,4 +7,4 @@ EXCLUDE=(
   # comptime(readFile(...)) reads fixture .txt files next to the source, and the runner drops non-.scala files
   modules/comptime/shared/src/test/scala/comptime/ReadFileSpec.scala
 )
-XFAIL="scalino-dotc SIGSEGV in Object.getClass on a Char (treated as a tagged pointer)"
+XFAIL='comptime cannot evaluate some calls on the interpreter (Intrinsic call was not handled by the toolchain, ofInt.toList); 6 errors'

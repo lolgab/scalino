@@ -1,0 +1,62 @@
+diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+--- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+@@ -772,6 +772,10 @@
+         case 2 => (a: AnyRef, b: AnyRef) => interpretTree(ddef.rhs)(using capturedEnv.updated(syms(0), a).updated(syms(1), b))
+         case 3 => (a: AnyRef, b: AnyRef, c: AnyRef) => interpretTree(ddef.rhs)(using capturedEnv.updated(syms(0), a).updated(syms(1), b).updated(syms(2), c))
+         case 4 => (a: AnyRef, b: AnyRef, c: AnyRef, d: AnyRef) => interpretTree(ddef.rhs)(using capturedEnv.updated(syms(0), a).updated(syms(1), b).updated(syms(2), c).updated(syms(3), d))
++        case 5 => (a: AnyRef, b: AnyRef, c: AnyRef, d: AnyRef, e: AnyRef) => interpretTree(ddef.rhs)(using capturedEnv.updated(syms(0), a).updated(syms(1), b).updated(syms(2), c).updated(syms(3), d).updated(syms(4), e))
++        case 6 => (a: AnyRef, b: AnyRef, c: AnyRef, d: AnyRef, e: AnyRef, f: AnyRef) => interpretTree(ddef.rhs)(using capturedEnv.updated(syms(0), a).updated(syms(1), b).updated(syms(2), c).updated(syms(3), d).updated(syms(4), e).updated(syms(5), f))
++        case 7 => (a: AnyRef, b: AnyRef, c: AnyRef, d: AnyRef, e: AnyRef, f: AnyRef, g: AnyRef) => interpretTree(ddef.rhs)(using capturedEnv.updated(syms(0), a).updated(syms(1), b).updated(syms(2), c).updated(syms(3), d).updated(syms(4), e).updated(syms(5), f).updated(syms(6), g))
++        case 8 => (a: AnyRef, b: AnyRef, c: AnyRef, d: AnyRef, e: AnyRef, f: AnyRef, g: AnyRef, h: AnyRef) => interpretTree(ddef.rhs)(using capturedEnv.updated(syms(0), a).updated(syms(1), b).updated(syms(2), c).updated(syms(3), d).updated(syms(4), e).updated(syms(5), f).updated(syms(6), g).updated(syms(7), h))
+         case n => throw new StopInterpretation(em"Interpreter (own implementation): closures of arity $n are not supported", ddef.srcPos)
+ 
+     // Interpret `foo(j = x, i = y)` which it is expanded to
+@@ -4837,6 +4841,10 @@
+       case ("Byte", "MAX_VALUE") => Some(java.lang.Byte.valueOf(java.lang.Byte.MAX_VALUE))
+       case ("Short", "MIN_VALUE") => Some(java.lang.Short.valueOf(java.lang.Short.MIN_VALUE))
+       case ("Short", "MAX_VALUE") => Some(java.lang.Short.valueOf(java.lang.Short.MAX_VALUE))
++      case ("Character", "MIN_RADIX") => Some(Int.box(Character.MIN_RADIX))
++      case ("Character", "MAX_RADIX") => Some(Int.box(Character.MAX_RADIX))
++      case ("Character", "MIN_VALUE") => Some(Char.box(Character.MIN_VALUE))
++      case ("Character", "MAX_VALUE") => Some(Char.box(Character.MAX_VALUE))
+       case _ => None
+ 
+   private def interpretStaticFieldAccess(sym: Symbol)(using Context): Object =
+@@ -7130,6 +7138,22 @@
+       case f: Function4[Object, Object, Object, Object, Object] @unchecked => f(a, b, c, d)
+       case inst: InterpretedInstance => callInstanceMethodDirect(inst, "apply", groupArgs)
+       case _ => throw new StopInterpretation(em"Interpreter (own implementation): not a callable four-argument function: ${f.toString}", pos)
++    case a :: b :: c :: d :: e :: Nil => f match
++      case f: Function5[Object, Object, Object, Object, Object, Object] @unchecked => f(a, b, c, d, e)
++      case inst: InterpretedInstance => callInstanceMethodDirect(inst, "apply", groupArgs)
++      case _ => throw new StopInterpretation(em"Interpreter (own implementation): not a callable 5-argument function: ${f.toString}", pos)
++    case a :: b :: c :: d :: e :: f :: Nil => f match
++      case f: Function6[Object, Object, Object, Object, Object, Object, Object] @unchecked => f(a, b, c, d, e, f)
++      case inst: InterpretedInstance => callInstanceMethodDirect(inst, "apply", groupArgs)
++      case _ => throw new StopInterpretation(em"Interpreter (own implementation): not a callable 6-argument function: ${f.toString}", pos)
++    case a :: b :: c :: d :: e :: f :: g :: Nil => f match
++      case f: Function7[Object, Object, Object, Object, Object, Object, Object, Object] @unchecked => f(a, b, c, d, e, f, g)
++      case inst: InterpretedInstance => callInstanceMethodDirect(inst, "apply", groupArgs)
++      case _ => throw new StopInterpretation(em"Interpreter (own implementation): not a callable 7-argument function: ${f.toString}", pos)
++    case a :: b :: c :: d :: e :: f :: g :: h :: Nil => f match
++      case f: Function8[Object, Object, Object, Object, Object, Object, Object, Object, Object] @unchecked => f(a, b, c, d, e, f, g, h)
++      case inst: InterpretedInstance => callInstanceMethodDirect(inst, "apply", groupArgs)
++      case _ => throw new StopInterpretation(em"Interpreter (own implementation): not a callable 8-argument function: ${f.toString}", pos)
+     case _ => throw new StopInterpretation(em"Interpreter (own implementation): unsupported arity ${groupArgs.size} for direct function value application", pos)
+ 
+   private def callInstanceMethodDirect(inst: InterpretedInstance, methodName: String, args: List[Object])(using Env): Object =
+@@ -7528,6 +7552,13 @@
+       // `Class` is the dotc `Type` itself, see `classOf` above).
+       case (t: Type, "getName", Nil) if fn.owner.name.toString == "Class" && fn.owner.is(JavaDefined) =>
+         Some(flatClassName(t.typeSymbol))
++      // The class's own name, without its enclosing classes; empty for an anonymous one (neotype).
++      case (t: Type, "getSimpleName", Nil) if fn.owner.name.toString == "Class" && fn.owner.is(JavaDefined) =>
++        val sym = t.typeSymbol
++        Some(if sym.isAnonymousClass then "" else sym.name.toString)
++      // ... and on a host class, `e.getClass` of a host exception (comptime's error reporting).
++      case (c: Class[?], "getSimpleName", Nil) if fn.owner.name.toString == "Class" && fn.owner.is(JavaDefined) =>
++        Some(c.getSimpleName)
+       // `classOf[A].isAssignableFrom(classOf[B])` on our `Type` stand-ins: `B <:< A`.
+       case (t: Type, "isAssignableFrom", (o: Type) :: Nil) if fn.owner.name.toString == "Class" && fn.owner.is(JavaDefined) =>
+         Some(Boolean.box(o <:< t))
