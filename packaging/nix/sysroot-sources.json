@@ -1,10 +1,10 @@
 {
-  "x86_64-unknown-linux-musl": "sha256-Am9mmTujElzlU7DZljoDUpE6PVy+IagNeg9e6sWkcNo=",
-  "aarch64-unknown-linux-musl": "sha256-YH3IbT0EGJaI7IRrlsmIIy+yeIKwR5/psKYcFPLrp+Q=",
-  "x86_64-unknown-linux-gnu": "sha256-QqkwbR/cRhf977OfCfXLYwB+fEUspSqq+5wwsM6ppS4=",
-  "aarch64-unknown-linux-gnu": "sha256-SRjGa1zVGGHywKfTUDg3U8mUa4LpUL4UnISWKCrCbvM=",
-  "x86_64-apple-darwin": "sha256-qodbhngTPYk0u7R4fUiHtQAcqBgy5Xud9xq8p8IOHyQ=",
-  "aarch64-apple-darwin": "sha256-G5kNJ0hD4P0dMBMtxj4fpeTEP/B183hyYkKAChqgzew=",
-  "x86_64-pc-windows-gnu": "sha256-ehJMJw8hNvDv96Jo2jQTpRjQBzv2wVLMXCygDVzwlaU=",
-  "aarch64-pc-windows-gnu": "sha256-vFdc+oJLAFvZSf4nirpjHRORwh3AIlxVaEcBT74ivU8="
+  "x86_64-unknown-linux-musl": "sha256-llPQl6OJIGtJo3aLXtoVtWDqz5cT3I5hffzXqHqaUos=",
+  "aarch64-unknown-linux-musl": "sha256-U6LAjK7pK/F55ILNs34tGEcxWS54NII2Qxtn/d/9ZYw=",
+  "x86_64-unknown-linux-gnu": "sha256-PqlL+GAaH7RcWUFl4wJ3RnfL98o8OE/zEP5HrGvKLV0=",
+  "aarch64-unknown-linux-gnu": "sha256-TvGDjC5CdjtYZE124TWbBDexlveqHwdDs0P+6LuuO00=",
+  "x86_64-apple-darwin": "sha256-K6OBNExoCKjjpW7BhjluaRPTwL4aUxq+qLbenWHOQes=",
+  "aarch64-apple-darwin": "sha256-LapG5H455styVYS4kWfPaXRa6aTS5F+1BnRx0aNXU8M=",
+  "x86_64-pc-windows-gnu": "sha256-KHDYZWqa2CFD4fygGWTDh8UwZILL8Q4ISUapER58oQI=",
+  "aarch64-pc-windows-gnu": "sha256-Dh4A5eSfuZdYhPdTLjlwIoVnrTIBZt+54/vcM7krXjY="
 }
