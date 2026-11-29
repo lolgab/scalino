@@ -21,4 +21,3 @@ EXCLUDE=(
   # does not compile against the 3.10 standard library
   test/shared/src/test/scala/monocle/function
 )
-XFAIL="interpreter: Focus can't parse the lambda body it is given (Unexpected code structure); assertEquals cascades"

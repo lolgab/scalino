@@ -319,4 +319,39 @@ SCALA
 out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "case class base, VectorMap: run"; }
 [[ "$out" == "definition/2 vectorMap=true List((a,2), (b,4))" ]] || fail "case class base, VectorMap: unexpected output: $out"
 
+echo "== untupled extractor values, case classes with repeated parameters, star patterns (monocle's Focus)"
+mkdir -p "$WORK/extractors" && cd "$WORK/extractors"
+cat > Mac.scala <<'SCALA'
+package ux
+import scala.quoted.*
+
+object Mac:
+  // a curated extractor's single value untupled over several patterns, and a case class with a
+  // repeated parameter matched element by element (monocle's Focus parser), at expansion time
+  case class Args(name: String, values: Int*)
+  inline def check(): String = ${ checkImpl }
+  def checkImpl(using Quotes): Expr[String] =
+    val r: Either[String, (String, Int)] = Right(("code", 3))
+    val a = r match
+      case Right(code, n) => s"$code/$n"
+      case Left(e) => e
+    val b = Args("one", 1) match
+      case Args(n, v) => s"$n:$v"
+      case _ => "no"
+    val c = Args("none") match
+      case Args(n) => s"$n:empty"
+      case _ => "no"
+    val d = Args("many", 1, 2, 3) match
+      case Args(n, first, rest*) => s"$n:$first+${rest.mkString(",")}"
+      case _ => "no"
+    Expr(List(a, b, c, d).mkString(" "))
+SCALA
+cat > Main.scala <<'SCALA'
+import ux.Mac
+
+@main def main() = println(Mac.check())
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "extractors: run"; }
+[[ "$out" == "code/3 one:1 none:empty many:1+2,3" ]] || fail "extractors: unexpected output: $out"
+
 echo "OK"

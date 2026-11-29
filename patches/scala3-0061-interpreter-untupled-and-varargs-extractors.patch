@@ -1,0 +1,61 @@
+diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+--- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+@@ -1048,6 +1048,10 @@
+     case Ident(nme.WILDCARD) => Some(env)
+     case Bind(_, body) => matchPattern(body, scrutinee, bindingSyms).map(_.updated(pat.symbol, scrutinee))
+     case Literal(Constant(c)) => if c.asInstanceOf[AnyRef] == scrutinee then Some(env) else None
++    // `xs*`/`_*`, the rest of a sequence pattern (the extractor hands the remaining elements over
++    // as one `Seq`): matches whatever it is.
++    case Ident(name) if name.toString == "_*" => Some(env)
++    case Typed(Ident(nme.WILDCARD), tpt) if tpt.tpe.isRepeatedParam => Some(env)
+     case Typed(Ident(nme.WILDCARD), tpt) =>
+       if matchesRuntimeType(scrutinee, tpt.tpe) then Some(env) else None
+     case Typed(inner, _) => matchPattern(inner, scrutinee, bindingSyms)
+@@ -1796,7 +1800,32 @@
+       // doesBacktrack(p)`) recurses on the SAME value forever (reached
+       // through http4s's `uri"..."` literal macro).
+       def bindIdentityExtracted(extracted: Object): Option[List[Object]] =
+-        productElements(extracted, patterns.size)
++        if fun.symbol.name == nme.unapplySeq then caseClassSeqElements(extracted)
++        else productElements(extracted, patterns.size)
++      // A case class with a repeated last parameter (`case class TypeArgs(args: TypeRepr*)`,
++      // monocle's Focus parser): its fields before the last, then the last one's elements, one per
++      // pattern -- the rest as one `Seq` when the last pattern is `xs @ _*`.
++      def isStarPattern(p: Tree): Boolean = p match
++        case Typed(_, tpt) => tpt.tpe.isRepeatedParam
++        case Bind(_, body) => isStarPattern(body)
++        case _ => false
++      def caseClassSeqElements(extracted: Object): Option[List[Object]] =
++        extracted match
++          case inst: InterpretedInstance if inst.cls.isClass =>
++            val caseCls = inst.cls.asClass.baseClasses.find(_.is(Case)).getOrElse(inst.cls)
++            val fields = caseCls.asClass.classDenot.paramAccessors.filter(_.is(CaseAccessor)).map(f => inst.fields(f.name.toString))
++            if fields.isEmpty then None
++            else
++              val lead = fields.init
++              val elems = asObjectList(fields.last) match
++                case Nil => asArrayLike(fields.last)
++                case l => l
++              if patterns.nonEmpty && isStarPattern(patterns.last) then
++                val fixed = patterns.size - 1 - lead.size
++                if fixed >= 0 && elems.size >= fixed then Some(lead ++ elems.take(fixed) :+ elems.drop(fixed)) else None
++              else if lead.size + elems.size == patterns.size then Some(lead ++ elems)
++              else None
++          case _ => productElements(extracted, patterns.size)
+       def genericUserUnapply(t: Tree): Option[Object => Option[List[Object]]] =
+         val unapplySym = fun.symbol
+         if !unapplySym.exists then None
+@@ -1914,6 +1943,12 @@
+           unapply(scrutinee) match
+             case Some(extracted) if extracted.size == patterns.size =>
+               patterns.zip(extracted).foldLeft(Option(env)) { (envOpt, pv) =>
++                envOpt.flatMap(e => matchPattern(pv._1, pv._2, bindingSyms)(using e))
++              }
++            // One extracted value for several patterns: a tuple, untupled (`case Right(code, action)`
++            // on a `Right[(Code, Action)]`, monocle's Focus parser), as `genericUserUnapply` does.
++            case Some(single :: Nil) if patterns.size > 1 && productElements(single, patterns.size).isDefined =>
++              patterns.zip(productElements(single, patterns.size).get).foldLeft(Option(env)) { (envOpt, pv) =>
+                 envOpt.flatMap(e => matchPattern(pv._1, pv._2, bindingSyms)(using e))
+               }
+             // `unapplySeq`'s own varargs/`_*` pattern shape (e.g.
