@@ -556,4 +556,49 @@ SCALA
 out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "ducktape shapes 2: run"; }
 [[ "$out" == $'plan none n scala.Option[scala.Int] 21\n2' ]] || fail "ducktape shapes 2: unexpected output: $out"
 
+echo "== pprint/tapir shapes: object implementing a parent's abstract val, host iterator type test, named annotation argument"
+mkdir -p "$WORK/pprint1" && cd "$WORK/pprint1"
+cat > Mac.scala <<'SCALA'
+package pp
+import scala.quoted.*
+
+// fansi's `Category`/`ColorCategory`/`object Color`: the parent's lazy val reads `all`,
+// which only the object defines
+sealed abstract class Cat(val width: Int):
+  val all: Vector[String]
+  lazy val table = all.map(_ * width).mkString(",")
+abstract class SubCat(width: Int, val code: Int) extends Cat(width):
+  val extra = Vector("z")
+object Colors extends SubCat(2, 7):
+  val all = Vector("a", "b") ++ extra
+
+// tapir's `@default(value, encoded = ...)`
+class dflt[T](d: T, encoded: Option[Any] = None) extends scala.annotation.StaticAnnotation
+
+object Mac:
+  inline def shapes(): String = ${ shapesImpl }
+  def shapesImpl(using Quotes): Expr[String] =
+    // `IterableOnceOps#foldLeft` tests its receiver against `IndexedSeq`
+    val sum = List(1, 2, 3).iterator.map(_ + 1).sum
+    Expr(s"${Colors.table} ${Colors.code} $sum")
+
+  inline def pair[T]: Option[(Any, Option[Any])] = ${ pairImpl[T] }
+  def pairImpl[T: Type](using q: Quotes): Expr[Option[(Any, Option[Any])]] =
+    import q.reflect.*
+    TypeRepr.of[T].typeSymbol.annotations.collectFirst {
+      case Apply(_, List(a, b)) => '{ Some((${ a.asExprOf[Any] }, ${ b.asExprOf[Option[Any]] })) }
+    }.getOrElse('{ None })
+SCALA
+cat > Main.scala <<'SCALA'
+import pp.{Mac, dflt}
+
+@dflt(1, encoded = Some("e")) case class X(v: Int)
+
+@main def main() =
+  println(Mac.shapes())
+  println(Mac.pair[X])
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "pprint/tapir shapes: run"; }
+[[ "$out" == $'aa,bb,zz 7 9\nSome((1,Some(e)))' ]] || fail "pprint/tapir shapes: unexpected output: $out"
+
 echo "OK"

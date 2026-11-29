@@ -11,4 +11,3 @@ EXCLUDE=(
 # derivation in ProductsTests fails on 3.10 with "Recursion limit exceeded" (the enriched-message path
 # turns a StackOverflowError the typer otherwise recovers from into an error), even with -Xss64m
 OPTIONS=(-pagewidth:80 -Xno-enrich-error-messages)
-XFAIL="native stack overflow in Inliner.countRefs on the 254-field VeryLong (passes with the JVM compiler)"
