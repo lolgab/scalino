@@ -11,4 +11,3 @@ SOURCE_LEVEL=3.3
 # "Recursion limit exceeded" (check fully defined Kinds.Tail[...]) even with -Xss64m; 3.3.7-3.9.0
 # compile the file fine. The runner can only drop whole files.
 EXCLUDE=(modules/deriving/src/test/scala/shapeless3/deriving/deriving.scala)
-XFAIL="interpreter: no intrinsic for AnnotatedTypeMethods.underlying; TypeAnnotations silently finds none"

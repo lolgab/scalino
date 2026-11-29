@@ -1,0 +1,290 @@
+diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+--- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+@@ -1874,10 +1874,24 @@
+                   val actual = receiverConcreteClass(v)
+                   actual.exists && (actual == pc || (actual.isClass && actual.asClass.baseClasses.contains(pc)))
+                 case None => true
++              // A name-based product extractor (ducktape's `def unapply(s: Structure): Structure`,
++              // `Structure` a sealed trait with its own `def _1`): the declared result type's
++              // `_1.._N`, not the fields of the runtime case class.
++              val resCls = ddef.tpt.tpe.classSymbol
++              val nameBasedSelectors: List[Symbol] =
++                if !resCls.exists || !resCls.isClass || resCls.is(Case) || patterns.isEmpty then Nil
++                else
++                  val sels = (1 to patterns.size).toList.map(i => resCls.info.member(termName("_" + i)).symbol)
++                  if sels.forall(sel => sel.exists && sel.owner == resCls) then sels else Nil
++              def selectNameBased(res: Object): Option[List[Object]] =
++                val values = nameBasedSelectors.map(sel => implementationOf(res, sel).map(d => callUserDefDef(Some(res), d, Nil)))
++                if values.forall(_.isDefined) then Some(values.flatten) else None
+               Some { (v: Object) =>
+                 if isIdentityUnapply then
+-                  if concreteClassMatches(v) then bindIdentityExtracted(callUserDefDef(Some(receiver), ddef, leadingArgs ::: (v :: trailingArgs)))
+-                  else None
++                  if !concreteClassMatches(v) then None
++                  else
++                    val res = callUserDefDef(Some(receiver), ddef, leadingArgs ::: (v :: trailingArgs))
++                    if nameBasedSelectors.nonEmpty then selectNameBased(res) else bindIdentityExtracted(res)
+                 else
+                   callUserDefDef(Some(receiver), ddef, leadingArgs ::: (v :: trailingArgs)) match
+                     case opt: Option[Object @unchecked] @unchecked =>
+@@ -1945,7 +1959,18 @@
+             case (Some(curated), None) => Some(curated)
+             case (None, generic) => generic
+         else curatedUnapply.orElse(genericUserUnapply(fun))
+-      concreteUnapply match
++      // A `TypeTest` the compiler synthesized (`using tt: TypeTest[Effect, B]`, ducktape's
++      // `case Flag(tt(effect), ..)`) is a SAM closure here: run it.
++      val samTypeTest: Option[Object => Option[List[Object]]] = fun match
++        case Select(qual, nme.unapply) if fun.symbol.owner == defn.TypeTestClass && !qual.symbol.is(Module) =>
++          interpretTree(qual) match
++            case f: Function1[Object, Object] @unchecked if isBareFunctionValue(f) =>
++              Some(v => f(v) match
++                case Some(x) => Some(List(x.asInstanceOf[Object]))
++                case _ => None)
++            case _ => None
++        case _ => None
++      samTypeTest.orElse(concreteUnapply) match
+         case Some(unapply) =>
+           unapply(scrutinee) match
+             case Some(extracted) if extracted.size == patterns.size =>
+@@ -2024,6 +2049,15 @@
+   private def matchQuoteBodyTree(pat: Tree, scrutTree: Tree, scope: scala.quoted.runtime.impl.Scope, bindingSyms: Set[Symbol], termAliases: Map[Symbol, Symbol] = Map.empty)(using env: Env): Option[Env] =
+     if debugMatchEnabled then
+       Console.err.println(s"[matchQuoteBodyTree] pat=${pat.getClass.getSimpleName}(${pat.show}) scrutTree=${scrutTree.getClass.getSimpleName}(${scrutTree.show})")
++    (pat, scrutTree) match
++    // An inline call's expansion without bindings is matched as the expansion, as the real quote
++    // matcher does (ducktape's `Renamer.camelCase.toSnakeCase` eta-expanded: the lambda's body is
++    // the `Inlined` expansion of the transparent inline method).
++    case (_: Inlined, _) => matchQuoteBodyTree0(pat, scrutTree, scope, bindingSyms, termAliases)
++    case (_, Inlined(_, Nil, expansion)) => matchQuoteBodyTree(pat, expansion, scope, bindingSyms, termAliases)
++    case _ => matchQuoteBodyTree0(pat, scrutTree, scope, bindingSyms, termAliases)
++
++  private def matchQuoteBodyTree0(pat: Tree, scrutTree: Tree, scope: scala.quoted.runtime.impl.Scope, bindingSyms: Set[Symbol], termAliases: Map[Symbol, Symbol])(using env: Env): Option[Env] =
+     pat match
+     case Block(Nil, patExpr) =>
+       // A single-expression body written with braces (e.g. a lambda's
+@@ -2058,6 +2092,25 @@
+           val newAliases = termAliases ++ patDef.termParamss.flatten.map(_.symbol).zip(scrutDef.termParamss.flatten.map(_.symbol))
+           matchQuoteBodyTree(patDef.rhs, scrutDef.rhs, scope, bindingSyms, newAliases)
+         case _ => None
++    // A higher-order pattern `$body(arg)` (ducktape's renamers: `case '{ (arg: Renamer) =>
++    // ($body(arg): Renamer).toUpperCase }`) binds `body` to a lambda over the matched subtree,
++    // `(arg) => <subtree>`, as the real quote matcher. The subtree may only refer to the
++    // enclosing lambda parameters that are passed as arguments.
++    case sp @ SplicePattern(subPat, Nil, args) if args.nonEmpty =>
++      val scrutSyms = args.map(a => termAliases.getOrElse(a.symbol, a.symbol))
++      val otherLocals = termAliases.values.toSet -- scrutSyms
++      if scrutTree.existsSubTree(t => t.symbol.exists && otherLocals.contains(t.symbol)) then None
++      else
++        val patTpe = boundPatternType(sp.tpe, bindingSyms)
++        val holes = bindingSyms.exists(sym => patTpe.existsPart { case tr: TypeRef => tr.symbol == sym; case _ => false })
++        val resTpe = if holes then scrutTree.tpe.widenTermRefExpr else patTpe
++        if !holes && !(scrutTree.tpe <:< resTpe) then None
++        else
++          val mtpe = MethodType(args.map(_.symbol.name.asTermName))(_ => scrutSyms.map(_.info.widenExpr), _ => resTpe)
++          val q = scala.quoted.runtime.impl.QuotesImpl().asInstanceOf[scala.quoted.runtime.impl.QuotesImpl]
++          val lambda = q.reflect.Lambda.apply(ctx.owner, mtpe, (meth, params) =>
++            scrutTree.subst(scrutSyms, params.map(_.symbol)).changeNonLocalOwners(meth))
++          matchPattern(subPat, new scala.quoted.runtime.impl.ExprImpl(lambda, scope), bindingSyms)
+     case sp @ SplicePattern(subPat, _, _) =>
+       // A splice pattern's own type ascription (e.g. the `Encoder[h]` in
+       // `'{ $head: Encoder[h] }`) is NOT a separate `Typed` node anywhere in
+@@ -2132,6 +2185,11 @@
+         // below) rather than failing outright on a structural mismatch
+         // that doesn't reflect a real difference.
+         case _ => if pat.symbol.exists && matchesSymbol(pat.symbol, scrutTree.symbol, termAliases) then Some(env) else None
++    // A literal in the pattern (`($body(a): Int) + 1`): the same constant.
++    case Literal(patConst) =>
++      scrutTree match
++        case Literal(scrutConst) if patConst == scrutConst => Some(env)
++        case _ => None
+     case _ =>
+       // A leaf reference (e.g. `StringContext`'s own `Ident`/module select,
+       // or a reference to one of an enclosing `closureDef` pattern's own
+@@ -2215,10 +2273,18 @@
+     // Only the expression's own type is widened: a type argument keeps its singleton type
+     // (skunk's `'{ $e: Encoder[t] }` on an `Encoder[ps.type]` binds `t` to `ps.type`).
+     val scrutType = (if topLevel then scrutType0.widenTermRefExpr else scrutType0).dealias
+-    val result = patType match
+-      case tr: TypeRef if bindingSyms.contains(tr.symbol) =>
++    def isGround = !patType.existsPart { case tr: TypeRef => bindingSyms.contains(tr.symbol); case _ => false }
++    val result = (patType, scrutType) match
++      // An expression typed during typer can still have an uninstantiated type variable as its
++      // type (ducktape's `Mode.FailFast.option.locally { .. }`: the context parameter is an `M`
++      // whose lower bound is `Mode.FailFast[Option]`). It has no base types of its own: a plain
++      // subtype check, as the real quote matcher's, which also records the pattern type as an
++      // upper bound, so the spliced expression's members (`$ff.flatMap`) resolve.
++      case (_, _: TypeVar | _: TypeParamRef) if isGround =>
++        if scrutType <:< patType then Some(Map.empty) else None
++      case (tr: TypeRef, _) if bindingSyms.contains(tr.symbol) =>
+         Some(Map(tr.symbol -> scrutType))
+-      case pat: AppliedType =>
++      case (pat: AppliedType, _) =>
+         // The scrutinee's own type constructor need not be IDENTICAL to the
+         // pattern's (e.g. porcupine's `Codec[String] <: Encoder[String]`,
+         // matched against a pattern's `Encoder[t]`) -- `Type#baseType` finds
+@@ -2499,6 +2565,37 @@
+     case _: Function0[?] | _: Function1[?, ?] | _: Function2[?, ?, ?] => true
+     case _ => false
+ 
++  /** Type variables known only through a local `given Type[f]`, as `(f, type)`, for the ones
++   *  `tree` mentions: ducktape's `case WrapperType(w: WrapperType[f], '[u]) => given Type[f] =
++   *  w.wrapper; Type.of[f[u]]` (`env` binds the given, not `f`). The real staging heals `f`
++   *  with that given. */
++  protected[dotc] def givenTypeBindings(tree: Tree)(using env: Env): List[(Symbol, Type)] =
++    val candidates = env.iterator.collect {
++      case (sym, v) if sym.isTerm && sym.is(Given) => (sym, v)
++    }.toList
++    if candidates.isEmpty then Nil
++    else
++      val mentioned = mutable.Set.empty[Symbol]
++      tree.foreachSubTree(t => if t.tpe != null then t.tpe.foreachPart { case tr: TypeRef => mentioned += tr.symbol; case _ => () })
++      candidates.flatMap { (sym, v) =>
++        sym.info.widenExpr.dealias match
++          case AppliedType(tycon, (tr: TypeRef) :: Nil)
++              if tycon.typeSymbol == defn.QuotedTypeClass && tr.symbol.isType && !tr.symbol.isClass
++                && mentioned.contains(tr.symbol) && !env.contains(tr.symbol) =>
++            (v match { case l: LocalLazyVal => l.force(); case o => o }) match
++              case ti: scala.quoted.runtime.impl.TypeImpl => List(tr.symbol -> ti.typeTree.tpe)
++              case _ => Nil
++          case _ => Nil
++      }
++
++  /** A real object of the standard library or the JDK (`None`, a host collection, a box,
++   *  a `String`), never one of the interpreter's own wrappers. */
++  private def isStdlibHostValue(v: Object): Boolean =
++    !v.isInstanceOf[InterpretedInstance] && {
++      val n = v.getClass.getName
++      n.startsWith("scala.") || n.startsWith("java.")
++    }
++
+   /** For a real host object `v` (not one of our own interpreted wrappers) and
+    *  a concrete class `cls` of the standard library: whether `v`'s class is
+    *  `cls` or a subclass, by walking the superclass chain by name. `None` when
+@@ -2651,6 +2748,11 @@
+         // e: MioTimeoutException` must not swallow, say, a `ClassCastException`
+         // (hearth would then report any failure as "Macro timed out").
+         else if v.isInstanceOf[Throwable] && !v.isInstanceOf[InterpretedInstance] && cls.exists && cls.isClass && !cls.is(Trait) && !flatClassName(cls).startsWith("java.") && !flatClassName(cls).startsWith("scala.") then false
++        // Likewise a real stdlib/JDK host value (`None`, a host collection, a box) is never an
++        // instance of a class or trait the macro's library defines: ducktape's
++        // `FallibilityRefiner.run(plan) match { case p: Plan[..] => ..; case None => .. }`
++        // took the `Plan` branch with `None`.
++        else if isStdlibHostValue(v) && cls.exists && cls.isClass && !flatClassName(cls).startsWith("java.") && !flatClassName(cls).startsWith("scala.") then false
+         else true
+       if debugEnabled then
+         Console.err.println(s"[matchesRuntimeType] v.getClass=${if v == null then "null" else v.getClass} tpe=${tpe.show} cls=$cls cls.exists=${cls.exists} cls.isClass=${cls.isClass} actual=$actual actual.exists=${actual.exists} baseClasses=${if actual.exists && actual.isClass then actual.asClass.baseClasses else Nil} result=$result")
+@@ -3078,6 +3180,19 @@
+       Some(java.lang.Long.valueOf(System.nanoTime()))
+     else if fn.owner.is(JavaDefined) && fn.owner.name.toString.stripSuffix("$") == "System" && fn.name.toString == "currentTimeMillis" then
+       Some(java.lang.Long.valueOf(System.currentTimeMillis()))
++    // ducktape's error messages join lines with it
++    else if fn.owner.is(JavaDefined) && fn.owner.name.toString.stripSuffix("$") == "System" && fn.name.toString == "lineSeparator" then
++      Some(System.lineSeparator())
++    // `String.join(sep, parts*)` / `String.join(sep, iterable)` (ducktape's error messages)
++    else if fn.owner.is(JavaDefined) && fn.owner.name.toString.stripSuffix("$") == "String" && fn.name.toString == "join" then
++      args match
++        case (sep: CharSequence) :: (it: java.lang.Iterable[?]) :: Nil =>
++          val b = new java.util.StringJoiner(sep)
++          it.forEach(x => b.add(String.valueOf(x)))
++          Some(b.toString)
++        case (sep: CharSequence) :: (parts: scala.collection.Iterable[?]) :: Nil => Some(parts.mkString(sep.toString))
++        case (sep: CharSequence) :: (parts: Array[?]) :: Nil => Some(parts.mkString(sep.toString))
++        case _ => None
+     // `sys.addShutdownHook(...)` (hearth's `TerminationObserver` registers one
+     // to notice Ctrl+C): the interpreted macro never outlives the compiler
+     // process, so a hook can never fire for it -- nothing to register.
+@@ -5419,13 +5534,15 @@
+         args.headOption.collect { case s: Symbol => s.denot.moduleClass }
+       case "declarations" if ownerName == "SymbolMethods" =>
+         args.headOption.collect { case s: Symbol => s.denot.typeRef.info.decls.toList }
+-      // `Symbol#tree`: real quotes reflection (`FromSymbol.definitionFromSym`)
+-      // also synthesizes a placeholder tree when `defTree` is empty (a
+-      // symbol with no retained source, e.g. a purely-signature-only cross-
+-      // module one) -- not reimplemented here, only the common case a
+-      // retained tree already covers everything the rest of this file needs.
++      // `Symbol#tree`, as the real quotes reflection: the retained tree, or one
++      // synthesized from the symbol's info when `defTree` is empty. A class of
++      // the current run has no `defTree` yet while a transparent macro expands
++      // during typer (shapeless3's `TypeAnnotations` reading the annotated
++      // parents of a sum's children).
+       case "tree" if ownerName == "SymbolMethods" =>
+-        args.headOption.collect { case s: Symbol => s.defTree }
++        args.headOption.collect { case s: Symbol =>
++          if s.exists && !s.is(Package) then dotty.tools.dotc.quoted.reflect.FromSymbol.definitionFromSym(s) else s.defTree
++        }
+       case "annotations" if ownerName == "SymbolMethods" =>
+         args.headOption.collect { case s: Symbol =>
+           s.denot.annotations.flatMap {
+@@ -6855,6 +6972,15 @@
+         Some(T.PolyType(asObjectList(names).map(_.toString.toTypeName))(pt => asObjectList(bounds(pt)).asInstanceOf[List[T.TypeBounds]], pt => res(pt).asInstanceOf[Type]))
+       case ("TypeLambdaModule", "apply", names :: (bounds: Function1[Object, Object] @unchecked) :: (res: Function1[Object, Object] @unchecked) :: Nil) =>
+         Some(T.HKTypeLambda(asObjectList(names).map(_.toString.toTypeName))(tl => asObjectList(bounds(tl)).asInstanceOf[List[T.TypeBounds]], tl => res(tl).asInstanceOf[Type]))
++      // `Lambda(owner, mtpe, (meth, params) => body)` (ducktape's `fallibleVia`): the real
++      // `QuotesImpl`, with the interpreted closure as the body builder. The body's definitions
++      // must belong to `meth` (checked under -Xcheck-macros). A quote built inside it under
++      // `given Quotes = meth.asQuotes` gets the macro's owner here (quotes are owned by the
++      // splice, whatever `Quotes` they are given), so move them.
++      case ("LambdaModule", "apply", (owner: Symbol) :: (mtpe: T.MethodType) :: (rhsFn: Function2[Object, Object, Object] @unchecked) :: Nil) =>
++        val q = scala.quoted.runtime.impl.QuotesImpl().asInstanceOf[scala.quoted.runtime.impl.QuotesImpl]
++        Some(q.reflect.Lambda.apply(owner, mtpe, (meth, params) =>
++          rhsFn(meth, params).asInstanceOf[Tree].changeNonLocalOwners(meth)))
+       case ("MatchCaseModule", "apply", (pat: Type) :: (rhs: Type) :: Nil) => Some(T.AppliedType(defn.MatchCaseClass.typeRef, List(pat, rhs)))
+       case ("FlexibleTypeModule", "apply", (tp: Type) :: Nil) => Some(T.FlexibleType(tp))
+       case _ => reflectModules(owner, name, args)
+@@ -7457,6 +7583,16 @@
+       // name; `invoke` resolves it against the real Quotes API.
+       case (_, "getMethod" | "getDeclaredMethod", (name: String) :: _) if fn.owner.name.toString == "Class" && fn.owner.is(JavaDefined) =>
+         Some(ReflectedApiMethod(name))
++      // `reflectiveSelectable`'s `selectDynamic` (sourcecode's `RelFile` reading
++      // `CompilationInfo.XmacroSettings` through a structural type) tries a field
++      // first and falls back to `applyDynamic`, i.e. `getMethod` above.
++      // `tt.unapply(x)` on a compiler-synthesized `TypeTest` (a SAM closure here)
++      case (f: Function1[Object, Object] @unchecked, "unapply", x :: Nil) if fn.owner == defn.TypeTestClass && isBareFunctionValue(f) =>
++        Some(f(x))
++      case (_, "getField" | "getDeclaredField", (name: String) :: Nil) if fn.owner.name.toString == "Class" && fn.owner.is(JavaDefined) =>
++        throw new NoSuchFieldException(name)
++      case (_: ReflectedApiMethod, "setAccessible", _ :: Nil) => Some(().asInstanceOf[Object])
++      case (_: ReflectedApiMethod, "isAccessible" | "canAccess" | "trySetAccessible", _) => Some(java.lang.Boolean.TRUE)
+       // `ctx.getClass.getProtectionDomain.getCodeSource.getLocation.toString`:
+       // hearth's way of reading the Scala version off the jar a class was
+       // loaded from. A self-hosted native compiler has no jars, so answer
+@@ -8190,6 +8326,7 @@
+       case (b: mutable.Builder[Object, Object] @unchecked, "addOne" | "+=", (v: Object) :: Nil) => b += v; Some(b)
+       case (b: mutable.Builder[Object, Object] @unchecked, "result", Nil) => Some(b.result())
+       case (b: mutable.Growable[Object] @unchecked, "addOne" | "+=", (v: Object) :: Nil) => b += v; Some(b)
++      case (b: mutable.Shrinkable[Object] @unchecked, "subtractOne" | "-=", (v: Object) :: Nil) => b -= v; Some(b)
+       // Numeric widening/narrowing conversions (`1.toLong`, `'a'.toInt`,
+       // ...): real JVM primitive bytecode instructions (`i2l`, `i2c`, ...)
+       // with no method body of their own to interpret, ever -- same story
+diff --git a/compiler/src/dotty/tools/dotc/transform/Splicer.scala b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
+--- a/compiler/src/dotty/tools/dotc/transform/Splicer.scala
++++ b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
+@@ -384,7 +384,8 @@
+         // later application (on the fully-resolved `body2`, where such
+         // term-level references are already actual values, not `Ident`
+         // trees) is unaffected either way and is left as-is.
+-        val earlyTypeBindings = env.iterator.collect { case (sym, tp: Type) if sym.isType => (sym, tp) }.toList
++        val givenBindings = givenTypeBindings(body1)
++        val earlyTypeBindings = env.iterator.collect { case (sym, tp: Type) if sym.isType => (sym, tp) }.toList ++ givenBindings
+         val body1b =
+           if earlyTypeBindings.isEmpty then body1
+           else
+@@ -416,7 +417,7 @@
+         // every such binding throughout the copied tree before wrapping it,
+         // the same way inlining substitutes a type parameter for its
+         // argument.
+-        val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList
++        val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList ++ givenBindings
+         if Interpreter.debugEnabled then
+           Console.err.println(s"[quoteTypeBindings] body2=${body2.show} typeBindings=${typeBindings.map((s, t) => s"$s(${System.identityHashCode(s)})->${t.show}")} fullEnvKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
+         val body3 =
+@@ -437,7 +438,7 @@
+         // solved to, but the tree itself still names the symbol. Substitute,
+         // as the term-quote case above does, so the resulting `Type[T]`
+         // carries the real type (it's what `case '[List[t]]` then matches).
+-        val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList
++        val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList ++ givenTypeBindings(quoted)
+         // Also path-dependent types (`init.Underlying`, with `init` an
+         // interpreted value): see `Interpreter#resolveDependentType`.
+         val (from, to) = typeBindings.unzip

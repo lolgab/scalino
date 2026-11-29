@@ -433,4 +433,127 @@ SCALA
 out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "comptime shapes: run"; }
 [[ "$out" == "Inner 36 73 15" ]] || fail "comptime shapes: unexpected output: $out"
 
+echo "== a structural call through reflectiveSelectable (sourcecode's RelFile reading XmacroSettings)"
+mkdir -p "$WORK/selectable" && cd "$WORK/selectable"
+cat > Mac.scala <<'SCALA'
+package rs
+import scala.quoted.*
+import scala.util.control.NonFatal
+
+object Mac:
+  // `selectDynamic` tries `getField` first (NoSuchFieldException), then `getMethod`/`invoke`
+  inline def settings(): String = ${ settingsImpl }
+  def settingsImpl(using Quotes): Expr[String] =
+    import quotes.reflect.*
+    val found = try {
+      import scala.reflect.Selectable.reflectiveSelectable
+      val all = CompilationInfo.asInstanceOf[{ def XmacroSettings: List[String] }].XmacroSettings
+      all.collectFirst { case s if s.startsWith("rs.root=") => s.stripPrefix("rs.root=") }.getOrElse("unset")
+    } catch { case NonFatal(e) => s"failed: $e" }
+    Expr(found)
+SCALA
+cat > Main.scala <<'SCALA'
+//> using option -Xmacro-settings:rs.root=/base
+import rs.Mac
+
+@main def main() = println(Mac.settings())
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "reflectiveSelectable: run"; }
+[[ "$out" == "/base" ]] || fail "reflectiveSelectable: unexpected output: $out"
+
+echo "== Symbol#tree of a class still being typed (shapeless3's TypeAnnotations on a sum)"
+mkdir -p "$WORK/symtree" && cd "$WORK/symtree"
+cat > Mac.scala <<'SCALA'
+package st
+import scala.quoted.*
+
+object Mac:
+  // a transparent macro expands during typer, before the children's ClassDefs are retained:
+  // `tree` synthesizes one from the symbol's info, annotated parents included
+  transparent inline def parentAnnots[T]: String = ${ impl[T] }
+  def impl[T: Type](using Quotes): Expr[String] =
+    import quotes.reflect.*
+    def annots(t: TypeRepr): List[String] = t match
+      case a: AnnotatedType => a.annotation.tpe.typeSymbol.name :: annots(a.underlying)
+      case _ => Nil
+    def ofTree(t: Tree): List[String] = t match
+      case cd: ClassDef => cd.parents.flatMap(ofTree)
+      case a: Annotated => a.annotation.tpe.typeSymbol.name :: ofTree(a.arg)
+      case i: TypeTree => annots(i.tpe)
+      case _ => Nil
+    val kids = TypeRepr.of[T].typeSymbol.children
+    Expr(kids.map(k => s"${k.name}:${ofTree(k.tree).mkString("+")}").mkString(" "))
+SCALA
+cat > Main.scala <<'SCALA'
+import scala.annotation.Annotation
+class First extends Annotation
+class Second extends Annotation
+sealed trait Base
+case class A(i: Int) extends Base @First
+case class B(s: String) extends Base @Second
+
+@main def main() = println(st.Mac.parentAnnots[Base])
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "Symbol#tree: run"; }
+[[ "$out" == "A:First B:Second" ]] || fail "Symbol#tree: unexpected output: $out"
+
+echo "== ducktape shapes: type test vs None, name-based extractor, given Type[f], Lambda, higher-order pattern"
+mkdir -p "$WORK/ducktape2" && cd "$WORK/ducktape2"
+cat > Mac.scala <<'SCALA'
+package dt
+import scala.quoted.*
+
+// shapes from ducktape's macros
+sealed trait Plan
+case class Leaf(n: Int) extends Plan
+// a name-based product extractor: `unapply` returns the value, `_1` selects
+sealed trait Struct extends Product { def _1: String }
+case class Named(name: String, extra: Int) extends Struct { def _1 = name }
+object Struct:
+  def unapply(s: Struct): Struct = s
+case class Wrap[F[_]](tpe: Type[F])
+
+object Mac:
+  // a host `None` is not a `Plan`
+  def refine(p: Plan, fail: Boolean): Plan | None.type = if fail then None else p
+  inline def shapes(): String = ${ shapesImpl }
+  def shapesImpl(using Quotes): Expr[String] =
+    import quotes.reflect.*
+    def kind(fail: Boolean) = refine(Leaf(1), fail) match
+      case p: Plan => "plan"
+      case None => "none"
+    val named = (Named("n", 2): Struct) match
+      case Struct(name) => name
+    // a type variable known through a local `given Type[f]`
+    val wrapped = (Wrap(Type.of[Option]): Wrap[?]) match
+      case w: Wrap[f] =>
+        given Type[f] = w.tpe
+        Type.show[f[Int]]
+    // `Lambda` with an interpreted body builder
+    val mtpe = MethodType(List("x"))(_ => List(TypeRepr.of[Int]), _ => TypeRepr.of[Int])
+    val lam = Lambda(Symbol.spliceOwner, mtpe, { case (_, (x: Term) :: Nil) => '{ ${ x.asExprOf[Int] } * 3 }.asTerm }).asExprOf[Int => Int]
+    '{ ${ Expr(s"${kind(false)} ${kind(true)} $named $wrapped") } + " " + $lam(7) }
+
+  // a higher-order pattern `$body(arg)`, through the expansion of a transparent inline method
+  inline def chain(inline f: Int => Int): Int = ${ chainImpl('f) }
+  def chainImpl(f: Expr[Int => Int])(using Quotes): Expr[Int] =
+    def depth(e: Expr[Int => Int]): Int = e match
+      case '{ (a: Int) => a } => 0
+      case '{ (a: Int) => ($body(a): Int) + 1 } => 1 + depth(body)
+      case _ => -100
+    Expr(depth(f))
+
+object Ops:
+  transparent inline def plus2(inline i: Int): Int = i + 1 + 1
+SCALA
+cat > Main.scala <<'SCALA'
+import dt.{Mac, Ops}
+
+@main def main() =
+  println(Mac.shapes())
+  println(Mac.chain(x => Ops.plus2(x)))
+SCALA
+out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "ducktape shapes 2: run"; }
+[[ "$out" == $'plan none n scala.Option[scala.Int] 21\n2' ]] || fail "ducktape shapes 2: unexpected output: $out"
+
 echo "OK"
