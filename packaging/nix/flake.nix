@@ -160,6 +160,14 @@
           # derivation fetches all of them (the hash must not depend on the
           # app); mkScalinoSysroot only installs the ones an app asks for.
           allSysrootAddons = [ "openssl" "idn2" "s2n" "curl" "utf8proc" ];
+          # The targets the addons exist for (Sysroot.AddonTargets): the others' sources are the sysroot's only.
+          addonTriples = [
+            "x86_64-unknown-linux-musl" "aarch64-unknown-linux-musl"
+            "x86_64-unknown-linux-gnu" "aarch64-unknown-linux-gnu"
+            "x86_64-apple-darwin" "aarch64-apple-darwin"
+            "x86_64-pc-windows-gnu" "aarch64-pc-windows-gnu"
+          ];
+          addonsFor = triple: if builtins.elem triple addonTriples then allSysrootAddons else [ ];
 
           # clang + llvm-ar compile the s2n/curl addons for the *target*. The
           # usual wrapped clang injects the builder's glibc headers, and
@@ -189,7 +197,7 @@
                 export HOME="$TMPDIR"
                 export SCALINO_SYSROOT_DIR="$TMPDIR/sysroots"
                 export SCALINO_SYSROOT_SOURCES="$out"
-                scalino sysroot build ${triple} ${pkgs.lib.concatMapStringsSep " " (l: "--with ${l}") allSysrootAddons}
+                scalino sysroot build ${triple} ${pkgs.lib.concatMapStringsSep " " (l: "--with ${l}") (addonsFor triple)}
                 # a sysroot build leaves only the downloads in $out; make sure
                 # no half-finished one is part of the hash
                 find "$out" -name '*.part' -delete
@@ -199,7 +207,9 @@
           # $out/<triple> and $out/addons/<lib>/<triple>: the layout
           # SCALINO_SYSROOT_DIR points at.
           mkScalinoSysroot = { triple, addons ? [ ] }:
-            pkgs.runCommand "scalino-sysroot-${triple}"
+            if addons != [ ] && !(builtins.elem triple addonTriples)
+            then throw "scalino: sysrootAddons exist only for ${pkgs.lib.concatStringsSep ", " addonTriples}, not ${triple}"
+            else pkgs.runCommand "scalino-sysroot-${triple}"
               { nativeBuildInputs = [ self.packages.${system}.default ] ++ sysrootTools; }
               ''
                 export HOME="$TMPDIR"

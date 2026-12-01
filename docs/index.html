@@ -581,6 +581,26 @@ scalino.lib.${system}.mkScalinoApp {
         <label><input type="checkbox" value="aarch64-apple-darwin"> <code>aarch64-apple-darwin</code></label>
         <label><input type="checkbox" value="x86_64-pc-windows-gnu"> <code>x86_64-pc-windows-gnu</code></label>
         <label><input type="checkbox" value="aarch64-pc-windows-gnu"> <code>aarch64-pc-windows-gnu</code></label>
+        <label><input type="checkbox" value="riscv64-unknown-linux-musl"> <code>riscv64-unknown-linux-musl</code></label>
+        <label><input type="checkbox" value="riscv64-unknown-linux-gnu"> <code>riscv64-unknown-linux-gnu</code></label>
+        <label><input type="checkbox" value="i686-unknown-linux-gnu"> <code>i686-unknown-linux-gnu</code></label>
+        <label><input type="checkbox" value="armv7-unknown-linux-gnueabihf"> <code>armv7-unknown-linux-gnueabihf</code></label>
+        <label><input type="checkbox" value="armv6-unknown-linux-gnueabihf"> <code>armv6-unknown-linux-gnueabihf</code></label>
+        <label><input type="checkbox" value="aarch64-linux-android"> <code>aarch64-linux-android</code></label>
+        <label><input type="checkbox" value="x86_64-linux-android"> <code>x86_64-linux-android</code></label>
+        <label><input type="checkbox" value="armv7a-linux-androideabi"> <code>armv7a-linux-androideabi</code></label>
+        <label><input type="checkbox" value="x86_64-unknown-freebsd"> <code>x86_64-unknown-freebsd</code></label>
+        <label><input type="checkbox" value="aarch64-unknown-freebsd"> <code>aarch64-unknown-freebsd</code></label>
+        <label><input type="checkbox" value="x86_64-unknown-netbsd"> <code>x86_64-unknown-netbsd</code></label>
+        <label><input type="checkbox" value="aarch64-unknown-netbsd"> <code>aarch64-unknown-netbsd</code></label>
+        <label><input type="checkbox" value="x86_64-unknown-openbsd"> <code>x86_64-unknown-openbsd</code></label>
+        <label><input type="checkbox" value="aarch64-unknown-openbsd"> <code>aarch64-unknown-openbsd</code></label>
+        <label><input type="checkbox" value="aarch64-apple-ios"> <code>aarch64-apple-ios</code></label>
+        <label><input type="checkbox" value="aarch64-apple-ios-simulator"> <code>aarch64-apple-ios-simulator</code></label>
+        <label><input type="checkbox" value="x86_64-apple-ios-simulator"> <code>x86_64-apple-ios-simulator</code></label>
+        <label><input type="checkbox" value="aarch64-apple-tvos"> <code>aarch64-apple-tvos</code></label>
+        <label><input type="checkbox" value="aarch64-apple-tvos-simulator"> <code>aarch64-apple-tvos-simulator</code></label>
+        <label><input type="checkbox" value="aarch64-apple-watchos-simulator"> <code>aarch64-apple-watchos-simulator</code></label>
       </div>
     </fieldset>
 <pre class="term" id="cross-out" aria-live="polite" data-ui><span class="p">$ </span>scalino package Hello.scala -o hello \
@@ -606,7 +626,7 @@ hello-x86_64-pc-windows-gnu.exe:  PE32+ executable (console) x86-64, for MS Wind
       <li><span>Test frameworks</span><span>munit, utest, scalatest, zio-test</span></li>
       <li><span>Watch mode and incremental builds</span><span><code>-w</code></span></li>
       <li><span>Scala.js: run, test, package, watch</span><span>node, deno, bun</span></li>
-      <li><span>Cross-compilation</span><span>8 targets</span></li>
+      <li><span>Cross-compilation</span><span>28 targets</span></li>
       <li><span>Packaging</span><span>tar, deb, rpm, docker, brew</span></li>
       <li><span>Language server</span><span>Zed, VS Code, Neovim</span></li>
       <li><span>Lockfile, offline builds, Nix flake</span><span><code>scalino lock</code></span></li>
@@ -669,6 +689,13 @@ hello-x86_64-pc-windows-gnu.exe:  PE32+ executable (console) x86-64, for MS Wind
   var from = {
     musl: "<b>musl</b> sysroot: Debian's <code>musl-dev</code> and compiler-rt",
     gnu: "<b>glibc</b> sysroot: Debian 11's glibc 2.31 and kernel headers, so the binary runs wherever glibc is 2.31 or newer",
+    gnu13: "<b>glibc</b> sysroot for RISC-V: Debian 13's glibc 2.41, the oldest Debian with riscv64",
+    raspbian: "<b>ARMv6</b> sysroot: Raspbian 11's glibc 2.31, for the Raspberry Pi 1 and Zero",
+    android: "<b>Android</b> sysroot: Termux's packages of the Android NDK. The binary runs in Termux, Android 7 or newer",
+    freebsd: "<b>FreeBSD</b> sysroot: headers and libraries from FreeBSD 14.4's <code>base.txz</code>",
+    netbsd: "<b>NetBSD</b> sysroot: headers and libraries from NetBSD 10.1's <code>base</code> and <code>comp</code> sets",
+    openbsd: "<b>OpenBSD</b> sysroot: headers and libraries from OpenBSD 8.0's sets. The binary runs on 8.0 only",
+    ios: "<b>iOS, tvOS, watchOS</b> sysroot: the same Darwin headers and stubs as macOS. A simulator runs the binary with <code>xcrun simctl spawn</code>",
     darwin: "<b>macOS</b> sysroot: the Darwin libc headers from Zig's source tarball, with generated <code>libSystem</code> stubs. No Apple frameworks",
     windows: "<b>Windows</b> sysroot: mingw-w64 and libc++ from llvm-mingw. Needs clang 21 or newer"
   };
@@ -685,7 +712,9 @@ hello-x86_64-pc-windows-gnu.exe:  PE32+ executable (console) x86-64, for MS Wind
       picked.map(function(t){ return 'Wrote hello-' + t + (/windows/.test(t) ? '.exe' : ''); }).join('\n');
     var kinds = [];
     picked.forEach(function(t){
-      var k = /musl/.test(t) ? 'musl' : /gnu$/.test(t) && /linux/.test(t) ? 'gnu' : /darwin/.test(t) ? 'darwin' : 'windows';
+      var k = /musl/.test(t) ? 'musl' : /android/.test(t) ? 'android' : /^riscv64.*linux-gnu/.test(t) ? 'gnu13' :
+        /^armv6/.test(t) ? 'raspbian' : /linux-gnu/.test(t) ? 'gnu' : /darwin/.test(t) ? 'darwin' :
+        /apple/.test(t) ? 'ios' : /(free|net|open)bsd/.test(t) ? t.replace(/.*-/, '') : 'windows';
       if (kinds.indexOf(k) < 0) kinds.push(k);
     });
     list.innerHTML = kinds.map(function(k){ return '<li>' + from[k] + '</li>'; }).join('');
