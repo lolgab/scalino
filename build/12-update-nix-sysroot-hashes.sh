@@ -13,7 +13,8 @@
 # The clang must not inject its own libc's headers (a plain distro clang is fine; in
 # Nix use llvmPackages.clangNoLibc, not pkgs.clang).
 #
-# Keep the --with list in step with allSysrootAddons in packaging/nix/flake.nix.
+# Keep the --with list in step with allSysrootAddons in packaging/nix/flake.nix. The BSD release sets are big
+# (up to ~650 MB for OpenBSD): each triple's downloads are deleted once hashed.
 #
 # Usage: build/12-update-nix-sysroot-hashes.sh vX.Y.Z [path/to/scalino]
 set -euo pipefail
@@ -45,7 +46,16 @@ fi
 triples=(${TRIPLES:-x86_64-unknown-linux-musl aarch64-unknown-linux-musl
   x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
   x86_64-apple-darwin aarch64-apple-darwin
-  x86_64-pc-windows-gnu aarch64-pc-windows-gnu})
+  x86_64-pc-windows-gnu aarch64-pc-windows-gnu
+  riscv64-unknown-linux-musl riscv64-unknown-linux-gnu i686-unknown-linux-gnu
+  armv7-unknown-linux-gnueabihf armv6-unknown-linux-gnueabihf
+  aarch64-linux-android x86_64-linux-android armv7a-linux-androideabi
+  x86_64-unknown-freebsd aarch64-unknown-freebsd x86_64-unknown-netbsd aarch64-unknown-netbsd
+  x86_64-unknown-openbsd aarch64-unknown-openbsd
+  aarch64-apple-ios aarch64-apple-ios-simulator x86_64-apple-ios-simulator
+  aarch64-apple-tvos aarch64-apple-tvos-simulator aarch64-apple-watchos-simulator})
+# the targets the addons are built for: keep in step with Sysroot.AddonTargets and addonTriples in flake.nix
+addon_triples=" x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-gnu aarch64-pc-windows-gnu "
 
 out=packaging/nix/sysroot-sources.json
 {
@@ -57,9 +67,11 @@ out=packaging/nix/sysroot-sources.json
     mkdir -p "$src"
     # upstream hosts (savannah's cgit in older releases) fail now and then;
     # finished downloads are cached in $src, so a retry only repeats the rest
+    with=()
+    [[ "$addon_triples" == *" $t "* ]] && with=(--with openssl --with idn2 --with s2n --with curl --with utf8proc)
     for attempt in 1 2 3 4; do
       SCALINO_SYSROOT_DIR="$work/root-$t" SCALINO_SYSROOT_SOURCES="$src" \
-        "$scalino" sysroot build "$t" --with openssl --with idn2 --with s2n --with curl --with utf8proc >&2 && break
+        "$scalino" sysroot build "$t" ${with[@]+"${with[@]}"} >&2 && break
       [ "$attempt" = 4 ] && { echo "sysroot build for $t failed" >&2; exit 1; }
       echo "retrying ($attempt)" >&2; sleep 20
     done
