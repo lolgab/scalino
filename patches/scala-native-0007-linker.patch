@@ -649,7 +649,7 @@ index 8bfe217dd..6201d1f6d 100644
          conf.gc == GC.Immix ||
          conf.gc == GC.Commix ||
 diff --git a/tools/src/main/scala/scala/scalanative/linker/Reach.scala b/tools/src/main/scala/scala/scalanative/linker/Reach.scala
-index 0fa9e1100..9d5983aa4 100644
+index 0fa9e1100..55231780d 100644
 --- a/tools/src/main/scala/scala/scalanative/linker/Reach.scala
 +++ b/tools/src/main/scala/scala/scalanative/linker/Reach.scala
 @@ -8,14 +8,23 @@ import scala.collection.mutable
@@ -873,7 +873,7 @@ index 0fa9e1100..9d5983aa4 100644
  
        case _ => defn
      }
-@@ -297,6 +421,84 @@ private[linker] class Reach(
+@@ -297,6 +421,90 @@ private[linker] class Reach(
      else defn
    }
  
@@ -910,7 +910,13 @@ index 0fa9e1100..9d5983aa4 100644
 +      ctor -> boxTy
 +    }.toMap
 +
-+  private def rewriteSmiAllocs(defn: nir.Defn.Define): nir.Defn.Define = {
++  private def rewriteSmiAllocs(defn: nir.Defn.Define): nir.Defn.Define =
++    // 32-bit targets have no SMI tagging: there `Op.Box` is a call to the
++    // box type's `valueOf`, whose own `new X(...)` must stay an allocation.
++    if (config.compilerConfig.is32BitPlatform) defn
++    else rewriteSmiAllocs64(defn)
++
++  private def rewriteSmiAllocs64(defn: nir.Defn.Define): nir.Defn.Define = {
 +    val pending = mutable.Map.empty[nir.Local, nir.Type]
 +    val out = Vector.newBuilder[nir.Inst]
 +    out.sizeHint(defn.insts.size)
@@ -958,7 +964,7 @@ index 0fa9e1100..9d5983aa4 100644
    def reachEntry(
        name: nir.Global
    )(implicit srcPosition: nir.SourcePosition): Unit = {
-@@ -384,7 +586,17 @@ private[linker] class Reach(
+@@ -384,7 +592,17 @@ private[linker] class Reach(
        case info: MemberInfo =>
          info.owner match {
            case owner: ScopeInfo =>
@@ -977,7 +983,7 @@ index 0fa9e1100..9d5983aa4 100644
            case _ =>
              ()
          }
-@@ -1233,15 +1445,172 @@ private[linker] class Reach(
+@@ -1233,15 +1451,172 @@ private[linker] class Reach(
      )
  
    lazy val injects: Seq[nir.Defn] = UnsupportedFeatureExtractor.injects

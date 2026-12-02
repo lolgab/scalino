@@ -5,11 +5,13 @@
 // `package` finds it there automatically when given `--native-target-triple`.
 //
 // Linux targets are musl (linked statically, runs on every distro) or gnu
-// (glibc 2.31 from Debian 11, dynamic, runs on any distro with glibc >= 2.31).
-// macOS targets use a small stand-in for Apple's SDK (libSystem stubs + the
-// open source Darwin libc headers), on a Mac too, so a build behaves the same on
-// every machine. Windows targets use
-// llvm-mingw's mingw-w64 data.
+// (glibc 2.31 from Debian 11, dynamic, runs on any distro with glibc >= 2.31;
+// 2.41 from Debian 13 for riscv64, which Debian 11 doesn't have).
+// macOS, iOS, tvOS and watchOS targets use a small stand-in for Apple's SDK
+// (libSystem stubs + the open source Darwin libc headers), on a Mac too, so a
+// build behaves the same on every machine. Windows targets use llvm-mingw's
+// mingw-w64 data. FreeBSD, NetBSD and OpenBSD targets use the system's own
+// release sets, Android targets Termux's NDK sysroot packages.
 
 import java.nio.file.{Files, Path, Paths}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -23,7 +25,24 @@ object Sysroot:
       "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl",
       "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
       "x86_64-apple-darwin", "aarch64-apple-darwin",
-      "x86_64-pc-windows-gnu", "aarch64-pc-windows-gnu")
+      "x86_64-pc-windows-gnu", "aarch64-pc-windows-gnu",
+      // 32-bit and RISC-V Linux. armv6: Raspberry Pi 1/Zero (Raspbian's hard float ABI). No 32-bit musl:
+      // musl's time_t is 64-bit there, Scala Native's posixlib assumes a C long.
+      "riscv64-unknown-linux-musl", "riscv64-unknown-linux-gnu",
+      "i686-unknown-linux-gnu", "armv7-unknown-linux-gnueabihf", "armv6-unknown-linux-gnueabihf",
+      // Android (API level 24, what Termux builds for)
+      "aarch64-linux-android", "x86_64-linux-android", "armv7a-linux-androideabi",
+      // the BSDs
+      "x86_64-unknown-freebsd", "aarch64-unknown-freebsd",
+      "x86_64-unknown-netbsd", "aarch64-unknown-netbsd",
+      "x86_64-unknown-openbsd", "aarch64-unknown-openbsd",
+      // Apple's other platforms (device and simulator)
+      "aarch64-apple-ios", "aarch64-apple-ios-simulator", "x86_64-apple-ios-simulator",
+      "aarch64-apple-tvos", "aarch64-apple-tvos-simulator",
+      "aarch64-apple-watchos-simulator")
+
+  /** Targets the addons (static C libraries, see `Addons`) are built for. */
+  val AddonTargets: List[String] = Supported.take(8)
 
   private def env(name: String): Option[String] = Option(System.getenv(name)).filter(_.nonEmpty)
 
@@ -85,7 +104,9 @@ object Sysroot:
     val host = Packaging.detectHost()
     val needed = triples.exists { t =>
       val target = Packaging.hostFromTriple(t)
-      target != host && !(target.os == "macos" && host.os == "macos") || target.os == "linux" || target.os == "windows"
+      // Apple's ld (on a Mac) links for every Apple platform
+      val apple = Set("macos", "ios", "tvos", "watchos")
+      target != host && !(apple(target.os) && host.os == "macos") || !apple(target.os)
     }
     val onPath = Option(System.getenv("PATH")).getOrElse("").split(java.io.File.pathSeparator).exists(d =>
       d.nonEmpty && List("ld.lld", "ld.lld.exe").exists(n => Files.isExecutable(Paths.get(d, n))))
@@ -149,7 +170,7 @@ object Sysroot:
     val libs = neededAddons(classpath)
     for
       t <- triples.distinct
-      if libs.nonEmpty && Supported.contains(t)
+      if libs.nonEmpty && AddonTargets.contains(t)
       lib <- withDeps(libs, t)
       if addonSupports(lib, t)
     yield

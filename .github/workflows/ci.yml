@@ -40,10 +40,10 @@ jobs:
             m+=',{"target":"macos-x86_64","os":"macos-15-intel"}'
           fi
           echo "matrix={\"include\":[$m]}" >> "$GITHUB_OUTPUT"
-          # One smoke job per (target, test); the cross-build runs on linux-x86_64 only.
+          # One smoke job per (target, test); the cross-builds run on linux-x86_64 only.
           smoke="$(echo "{\"include\":[$m]}" | jq -c '{include: [.include[] as $e
             | ($e + {test: "js"}), ($e + {test: "escape"}), ($e + {test: "trampoline"}),
-              (if $e.target == "linux-x86_64" then $e + {test: "cross"} else empty end)]}')"
+              (if $e.target == "linux-x86_64" then ($e + {test: "cross"}), ($e + {test: "targets"}) else empty end)]}')"
           echo "smoke=$smoke" >> "$GITHUB_OUTPUT"
 
   core:
@@ -612,6 +612,118 @@ jobs:
         if: matrix.test == 'cross'
         shell: bash
         run: tests/sysroot-sources/run.sh mirror dist/scalino
+
+      # The targets Scala Native 0.5.13 added (32-bit/RISC-V Linux, Android, BSDs, iOS family), from one Linux
+      # host: every one links, the Linux ones run under QEMU, the Android ones in Termux's Docker image.
+      - name: Set up QEMU (new targets)
+        if: matrix.test == 'targets'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Cache cross-compilation sysroots (new targets)
+        if: matrix.test == 'targets'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/scalino/sysroots
+          key: scalino-sysroots-targets-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala') }}
+
+      - name: New targets -- link each from Linux, run the Linux and Android ones
+        if: matrix.test == 'targets'
+        shell: bash
+        run: tests/targets/run.sh dist/scalino target-out
+
+  # The BSD binaries run in a VM: linked on Linux (like the targets smoke test), run by vmactions.
+  bsd:
+    name: bsd (${{ matrix.os }})
+    needs: dotc
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [freebsd, netbsd, openbsd]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-build-deps
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-linux-x86_64
+          path: ${{ runner.temp }}
+
+      - name: Unpack dist
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C dist -xzf "$RUNNER_TEMP/dist.tgz"
+
+      - name: Link for x86_64-unknown-${{ matrix.os }}
+        shell: bash
+        run: RUN=0 TRIPLES=x86_64-unknown-${{ matrix.os }} tests/targets/run.sh dist/scalino target-out
+
+      # The release each sysroot is built from (versions.env): binaries run on it and later ones (OpenBSD: on it only)
+      - name: Run on FreeBSD
+        if: matrix.os == 'freebsd'
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.4"
+          usesh: true
+          run: cd target-out && ./stress-x86_64-unknown-freebsd && ./zipRoundTrip-x86_64-unknown-freebsd
+
+      - name: Run on NetBSD
+        if: matrix.os == 'netbsd'
+        uses: vmactions/netbsd-vm@v1
+        with:
+          release: "10.1"
+          usesh: true
+          run: cd target-out && ./stress-x86_64-unknown-netbsd && ./zipRoundTrip-x86_64-unknown-netbsd
+
+      - name: Run on OpenBSD
+        if: matrix.os == 'openbsd'
+        uses: vmactions/openbsd-vm@v1
+        with:
+          release: "8.0"
+          usesh: true
+          run: cd target-out && ./stress-x86_64-unknown-openbsd && ./zipRoundTrip-x86_64-unknown-openbsd
+
+  # iOS, linked on a Mac (Apple's ld, with scalino's SDK stand-in) and run in the simulator.
+  ios-simulator:
+    name: ios-simulator
+    needs: dotc
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-build-deps
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-macos-arm64
+          path: ${{ runner.temp }}
+
+      - name: Unpack dist
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C dist -xzf "$RUNNER_TEMP/dist.tgz"
+
+      - name: Link for the iOS simulator
+        shell: bash
+        run: RUN=0 TRIPLES=aarch64-apple-ios-simulator tests/targets/run.sh dist/scalino target-out
+
+      - name: Run in the iOS simulator
+        shell: bash
+        run: |
+          # newest iOS runtime, its first iPhone
+          udid="$(xcrun simctl list devices available --json | jq -r '
+            [ .devices | to_entries[] | select(.key | test("SimRuntime\\.iOS-"))
+              | { version: (.key | capture("iOS-(?<v>[0-9-]+)$").v | split("-") | map(tonumber)), devices: .value } ]
+            | sort_by(.version) | last | .devices | map(select(.name | startswith("iPhone"))) | first | .udid')"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          for b in stress zipRoundTrip; do
+            xcrun simctl spawn "$udid" "$PWD/target-out/$b-aarch64-apple-ios-simulator" | tee "$b.out"
+          done
+          grep -q "stress ok" stress.out && grep -q "zip ok" zipRoundTrip.out
 
   # scalino-lsp for Windows: needs the LSP's NIR (lsp job) and the scalino CLI that builds the mingw sysroots (dotc job).
   windows-lsp:

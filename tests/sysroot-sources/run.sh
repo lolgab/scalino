@@ -23,7 +23,16 @@ esac
 triples=(${TRIPLES:-x86_64-unknown-linux-musl aarch64-unknown-linux-musl
   x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
   x86_64-apple-darwin aarch64-apple-darwin
-  x86_64-pc-windows-gnu aarch64-pc-windows-gnu})
+  x86_64-pc-windows-gnu aarch64-pc-windows-gnu
+  riscv64-unknown-linux-musl riscv64-unknown-linux-gnu i686-unknown-linux-gnu
+  armv7-unknown-linux-gnueabihf armv6-unknown-linux-gnueabihf
+  aarch64-linux-android x86_64-linux-android armv7a-linux-androideabi
+  x86_64-unknown-freebsd aarch64-unknown-freebsd x86_64-unknown-netbsd aarch64-unknown-netbsd
+  x86_64-unknown-openbsd aarch64-unknown-openbsd
+  aarch64-apple-ios aarch64-apple-ios-simulator x86_64-apple-ios-simulator
+  aarch64-apple-tvos aarch64-apple-tvos-simulator aarch64-apple-watchos-simulator})
+# the targets the addons are built for: keep in step with Sysroot.AddonTargets
+addon_triples=" x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-gnu aarch64-pc-windows-gnu "
 # keep in step with Sysroot.Addons
 addons=(openssl idn2 s2n curl utf8proc)
 
@@ -37,6 +46,7 @@ for t in "${triples[@]}"; do
   if ! "$scalino" sysroot build "$t" > "$work/log" 2>&1; then
     tail -5 "$work/log"; failed+=("$t: $(grep -m1 '^scalino: ' "$work/log")"); continue
   fi
+  [[ "$addon_triples" == *" $t "* ]] || { rm -rf "$work/root"; continue; }
   for a in "${addons[@]}"; do
     # s2n-tls has no Windows port
     [[ "$a" == s2n && "$t" == *windows* ]] && continue
@@ -44,6 +54,8 @@ for t in "${triples[@]}"; do
       tail -5 "$work/log"; failed+=("$t --with $a: $(grep -m1 '^scalino: ' "$work/log")")
     fi
   done
+  # the BSD sysroots are big: keep the scratch root small
+  rm -rf "$work/root"
 done
 
 n="$(find "$work/sources" -type f | wc -l | tr -d ' ')"

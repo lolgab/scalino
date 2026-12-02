@@ -4496,7 +4496,7 @@ object ScalinoCli:
           val host = Packaging.detectHost()
           def runsHere(t: String): Boolean =
             val target = Packaging.hostFromTriple(t)
-            target == host || (target.os == "linux" && host.os == "linux" && target.arch == host.arch && target.libc == "musl")
+            target == host || (target.os == "linux" && host.os == "linux" && target.arch == host.arch && target.isMusl)
           if n.targetTriples.size > 1 || !n.targetTriples.forall(runsHere) then
             fail(s"test: can't run tests built for ${n.targetTriples.mkString(", ")} on this machine (${host.triple}) -- only a triple it can run works")
           n.copy(

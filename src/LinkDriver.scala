@@ -279,11 +279,33 @@ object LinkDriver:
       case "arm64" => "aarch64"
       case "amd64" => "x86_64"
       case other => other
+    /** "macos", "ios" (iOS, tvOS, watchOS: every other Apple platform), "android", "linux", "windows",
+     *  "freebsd", "netbsd", "openbsd". */
     def osOf(t: String): String =
-      if t.contains("darwin") || t.contains("apple") then "macos"
+      if t.contains("darwin") || t.contains("macos") then "macos"
+      else if t.contains("apple") then "ios"
+      else if t.contains("android") then "android"
       else if t.contains("linux") then "linux"
       else if t.contains("windows") || t.contains("mingw") then "windows"
-      else t
+      else List("freebsd", "netbsd", "openbsd").find(t.contains).getOrElse(t)
+    def isApple(t: String): Boolean = osOf(t) == "macos" || osOf(t) == "ios"
+    def isMusl(t: String): Boolean = osOf(t) == "linux" && t.split('-').lastOption.exists(_.startsWith("musl"))
+    /** Minimum OS versions the Apple and Android targets are built for (what upstream Scala Native tests
+     *  with, and Termux's API level). */
+    val appleMinVersion = Map("ios" -> "16.0", "tvos" -> "16.0", "watchos" -> "9.0")
+    val androidApi = "24"
+    /** The triple handed to LLVM and clang: with the deployment target, which the user's triple leaves out. */
+    def llvmTripleOf(t: String): String =
+      val parts = t.split('-').toList
+      osOf(t) match
+        case "macos" if t.endsWith("darwin") => t.stripSuffix("darwin") + "macosx11.0.0"
+        case "ios" =>
+          val arch = if parts.head == "aarch64" then "arm64" else parts.head
+          val os = parts(2)
+          val env = parts.drop(3).map("-" + _).mkString
+          s"$arch-apple-$os${appleMinVersion.getOrElse(os, "")}$env"
+        case "android" if !parts.last.exists(_.isDigit) => t + androidApi
+        case _ => t
     // Whether `t` is what clang already produces on this machine. Only then
     // are `Discover`'s host library/include dirs (/opt/homebrew/lib...) valid.
     lazy val hostTriple = Discover.targetTriple(Paths.get(args(3)))
@@ -297,7 +319,7 @@ object LinkDriver:
     // On Windows the host clang's own target is MSVC or MinGW anyway, ours is the mingw sysroot's.
     def isHostTarget(t: String): Boolean =
       normArch(t.takeWhile(_ != '-')) == normArch(hostTriple.takeWhile(_ != '-')) &&
-        osOf(t) == osOf(hostTriple) && (osOf(t) != "linux" || t.endsWith("musl") == hostTriple.endsWith("musl")) &&
+        osOf(t) == osOf(hostTriple) && (osOf(t) != "linux" || isMusl(t) == isMusl(hostTriple)) &&
         !opts.sysroots.contains(t)
     /** `link` as a view of the directory `target`: a symlink, or a copy where those need a privilege (Windows). */
     def linkDir(target: Path, link: Path): Unit =
@@ -347,11 +369,27 @@ object LinkDriver:
     def linuxSysrootLinkFlags(t: String, d: String, targetDir: Path): List[String] =
       val sysrootAbs = Paths.get(d).toAbsolutePath
       val rt = compilerRtFlags(sysrootAbs, targetDir)
+      // 32-bit: 64-bit atomics LLVM can't inline become __atomic_* calls, which only libatomic has
+      val is32 = Set("i386", "i486", "i586", "i686").contains(t.takeWhile(_ != '-')) || t.startsWith("arm") && !t.startsWith("arm64")
       List(s"--sysroot=$sysrootAbs") ++ rt ++ (if rt.nonEmpty then List("--unwindlib=none") else Nil) ++
-        (if t.endsWith("musl") then List("-static") else Nil)
+        (if isMusl(t) then List("-static") else Nil) ++ (if is32 then List("-latomic") else Nil) ++
+        // Raspbian's libatomic.a is not position independent: an ARMv6 binary can't be a PIE
+        (if t.startsWith("armv6") then List("-no-pie") else Nil)
 
     /** mingw-w64 sysroot (llvm-mingw's layout): libc++ and libunwind come
      *  with it, since the Windows runtime is built on C++ exceptions. */
+    /** Android (Termux's NDK sysroot): bionic is linked dynamically, compiler-rt comes from the
+     *  sysroot's resource dir like on Linux, and Scala Native brings its own unwinder. */
+    def androidSysrootLinkFlags(d: String, targetDir: Path): List[String] =
+      val sysrootAbs = Paths.get(d).toAbsolutePath
+      val rt = compilerRtFlags(sysrootAbs, targetDir)
+      // sem_open & co. (Termux's semaphore.h maps them to libandroid_sem_*) and wordexp: what upstream's Termux CI
+      // links too. The semaphore library is static, wordexp's shared (and only kept when used: --as-needed).
+      // The rpath: Termux's own libraries (libz.so.1, libandroid-wordexp.so) are in its prefix, where Termux's
+      // packages find them the same way.
+      List(s"--sysroot=$sysrootAbs") ++ rt ++ (if rt.nonEmpty then List("--unwindlib=none") else Nil) ++
+        List("-landroid-posix-semaphore", "-landroid-wordexp", "-Wl,-rpath,/data/data/com.termux/files/usr/lib")
+
     def windowsSysrootLinkFlags(d: String, targetDir: Path): List[String] =
       val sysrootAbs = Paths.get(d).toAbsolutePath
       // --stack: the main thread's, 1 MB by default on Windows; the 8 MB of Linux and macOS is what programs expect
@@ -368,6 +406,7 @@ object LinkDriver:
         // target and ask the linker for crt1.o; pin a modern one.
         val macosVersion =
           if osOf(t) == "macos" && t.endsWith("darwin") then List("-mmacos-version-min=11.0") else Nil
+        val llvmTriple = llvmTripleOf(t)
         // Static libraries (OpenSSL's libcrypto...) the sysroot lacks. `linkflags`: system
         // libraries their archives call into, written by `scalino sysroot build`.
         val addons = opts.libAddons.getOrElse(t, Nil).map(Paths.get(_).toAbsolutePath)
@@ -378,13 +417,16 @@ object LinkDriver:
           List("-L" + d.resolve("lib")) ++
             (if java.nio.file.Files.exists(flags) then new String(java.nio.file.Files.readAllBytes(flags), "UTF-8").trim.split("\\s+").toList.filter(_.nonEmpty) else Nil)
         }
-        val compileFlags = macosVersion ++ sysroot.toList.flatMap(d => osOf(t) match
-          case "macos" => List("-isysroot", d)
-          case _ => List(s"--sysroot=$d"))
+        val compileFlags = macosVersion ++ sysroot.toList.flatMap(d =>
+          if isApple(t) then List("-isysroot", d) else List(s"--sysroot=$d"))
         val linkFlags = macosVersion ++ addonLink ++ sysroot.toList.flatMap(d => osOf(t) match
-          case "macos" => List("-isysroot", d)
+          case "macos" | "ios" => List("-isysroot", d)
           case "linux" => linuxSysrootLinkFlags(t, d, workDir.resolve(t))
+          case "android" => androidSysrootLinkFlags(d, workDir.resolve(t))
           case "windows" => windowsSysrootLinkFlags(d, workDir.resolve(t))
+          // Scala Native links only -lpthread on OpenBSD, whose libm is a library of its own. nobtcfi: OpenBSD
+          // enforces IBT/BTI branch targets where the CPU has them, and Scala Native's code has no endbr64/bti.
+          case "openbsd" => List(s"--sysroot=$d", "-lm", "-Wl,-z,nobtcfi")
           case _ => List(s"--sysroot=$d"))
         // Scala Native's Windows code declares its own pid_t (MSVC has none);
         // mingw-w64 defines one too unless _PID_T_ says it is already there.
@@ -407,8 +449,8 @@ object LinkDriver:
           else List("-nostdinc++"))
         // Apple's ld only exists on a Mac, and can't produce ELF or PE.
         val userPicksLinker = opts.linking.exists(o => o.startsWith("-fuse-ld") || o.startsWith("--ld-path"))
-        val needsLld = !userPicksLinker &&
-          (osOf(t) == "windows" || osOf(t) != osOf(hostTriple) || osOf(t) == "linux")
+        // Apple's ld (on a Mac) links for every Apple platform; everything else links with lld.
+        val needsLld = !userPicksLinker && !(isApple(t) && osOf(hostTriple) == "macos")
         // clang's own "invalid linker name in argument '-fuse-ld=lld'" says nothing useful
         if needsLld && !hasLld && opts.ldPath.isEmpty then
           throw new RuntimeException(
@@ -421,14 +463,16 @@ object LinkDriver:
           // GNU ld is single-arch (an x86_64 host's can't write aarch64 ELF), so
           // every non-host Linux target links with lld too. Apple's ld handles
           // both Mac architectures.
-          else if osOf(t) != osOf(hostTriple) || osOf(t) == "linux" then "-fuse-ld=lld" :: opts.ldPath.map(p => s"--ld-path=$p").toList
+          else if needsLld then "-fuse-ld=lld" :: opts.ldPath.map(p => s"--ld-path=$p").toList
           else Nil
         // The same deployment target for the object files LLVM writes directly: an unversioned darwin
         // triple leaves out their platform load command (LC_BUILD_VERSION), and Apple's ld then warns
         // "no platform load command found ... assuming: macOS" once per object file.
-        val llvmTriple = if macosVersion.nonEmpty then t.stripSuffix("darwin") + "macosx11.0.0" else t
+        // DirectCodeGen only initializes LLVM's X86 and AArch64 targets: the others go through .ll + clang
+        val directCodegenArch = Set("x86_64", "aarch64", "arm64")(t.takeWhile(_ != '-'))
         withDir.withCompilerConfig(
           _.withTargetTriple(Some(llvmTriple))
+            .withLLVMDirectCodeGen(directCodegenArch && opts.directCodegen.getOrElse(true))
             .withLinkingOptions(linkFlags ++ lld ++ opts.linking)
             .withCompileOptions(compileFlags ++ opts.compile)
             .withCppOptions(cDefines ++ cppFlags ++ genericInclude ++ opts.cppCompile)

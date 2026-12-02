@@ -592,8 +592,23 @@ process, so the program is parsed only once.
 | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | any host | the same; glibc 2.31 from Debian 11, so it runs on any distro with glibc >= 2.31 |
 | `x86_64-apple-darwin`, `aarch64-apple-darwin` | any host | a sysroot, built for you on first use (on a Mac too) |
 | `x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnu` | any host | `scalino sysroot build <triple>`, plus `lld` |
+| `riscv64-unknown-linux-musl`, `riscv64-unknown-linux-gnu` | any host | a sysroot; the gnu one has glibc 2.41 from Debian 13, the oldest Debian with riscv64 |
+| `i686-unknown-linux-gnu`, `armv7-unknown-linux-gnueabihf` | any host | a sysroot (Debian 11's glibc 2.31) |
+| `armv6-unknown-linux-gnueabihf` | any host | a sysroot (Raspbian 11's glibc 2.31), for the Raspberry Pi 1 and Zero |
+| `aarch64-linux-android`, `x86_64-linux-android`, `armv7a-linux-androideabi` | any host | a sysroot; the binaries run in [Termux](https://termux.dev), Android 7 (API level 24) or later |
+| `x86_64-unknown-freebsd`, `aarch64-unknown-freebsd` | any host | a sysroot (FreeBSD 14.4); runs on 14.4 and later |
+| `x86_64-unknown-netbsd`, `aarch64-unknown-netbsd` | any host | a sysroot (NetBSD 10.1); runs on 10.1 and later |
+| `x86_64-unknown-openbsd`, `aarch64-unknown-openbsd` | any host | a sysroot (OpenBSD 8.0); runs on OpenBSD 8.0 only, as OpenBSD changes its ABI every release |
+| `aarch64-apple-ios`, `aarch64-apple-tvos`, and `-simulator` variants (also `x86_64-apple-ios-simulator`, `aarch64-apple-watchos-simulator`) | any host | a sysroot, like macOS's; iOS 16, tvOS 16, watchOS 9 or later |
 
-The musl targets are fully static, so one binary runs on every distro.
+The musl targets are fully static, so one binary runs on every distro. There
+is no 32-bit musl target: musl's `time_t` is 64-bit on every architecture and
+Scala Native's POSIX bindings assume a C `long`. The static C libraries below
+(OpenSSL and friends) exist only for the targets in the first four rows.
+
+The iOS-family binaries are plain executables, which a simulator runs with
+`xcrun simctl spawn`. Shipping on a device means an app bundle and code
+signing, which is Xcode's job.
 
 Cross links use `ld.lld`. If none is on `PATH`, scalino downloads one from the
 llvm-mingw release and caches it next to the sysroots. `scalino sysroot lld`
@@ -617,6 +632,14 @@ has no sysroot yet.
 | gnu | Debian 11's glibc 2.31 and kernel headers, plus the same compiler-rt |
 | macOS | the open source Darwin libc headers from the Zig project's source tarball, and `libSystem` and `libobjc` stubs generated from them |
 | Windows | mingw-w64 with libc++ from the [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) project |
+| 32-bit and RISC-V Linux | the same Debian packages for i386, armhf and riscv64 (Debian 13 for riscv64), Raspbian's for ARMv6, plus GCC's `libatomic.a` for 32-bit atomics |
+| Android | Termux's packages of the Android NDK (`ndk-sysroot`, `ndk-multilib`), its zlib, `libandroid-posix-semaphore` and `libandroid-wordexp` |
+| FreeBSD, NetBSD, OpenBSD | the headers and libraries of the official release sets (`base.txz`; `base` and `comp`) |
+| iOS, tvOS, watchOS | the same headers and stubs as macOS, for that platform |
+
+The BSD sysroots start from whole release sets, so the first build downloads
+about 160 MB for FreeBSD, 125 MB for NetBSD and 650 MB for OpenBSD (each
+architecture), and keeps only headers and libraries.
 
 The macOS sysroot is a stand-in for Apple's SDK. It is enough for anything that
 needs no frameworks, and that includes programs that `dlopen` the frameworks

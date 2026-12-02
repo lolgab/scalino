@@ -55,12 +55,17 @@ object Packaging:
 
   // Host / metadata
 
+  /** `libc` is the triple's environment: `gnu`/`musl` (or `gnueabihf`/`musleabihf` on 32-bit ARM) on
+   *  Linux, `simulator` or empty for the Apple platforms, empty elsewhere. */
   case class Host(os: String, arch: String, libc: String):
+    def isMusl: Boolean = os == "linux" && libc.startsWith("musl")
     def triple: String = os match
       case "linux" => s"$arch-unknown-linux-$libc"
       case "macos" => s"$arch-apple-darwin"
       case "windows" => s"$arch-pc-windows-gnu"
-      case other => s"$arch-$other"
+      case "android" => if arch.startsWith("arm") then s"$arch-linux-androideabi" else s"$arch-linux-android"
+      case "ios" | "tvos" | "watchos" => s"$arch-apple-$os${if libc.nonEmpty then "-" + libc else ""}"
+      case other => s"$arch-unknown-$other"
 
   private def uname(flag: String): String =
     val (code, out) = runCaptureStdout(List("uname", flag))
@@ -70,10 +75,17 @@ object Packaging:
    *  `SCALINO_PACKAGE_TRIPLE` testing aid). */
   def hostFromTriple(t: String): Host =
     val arch = normalizeArch(t.takeWhile(_ != '-'))
-    if t.contains("linux") then Host("linux", arch, if t.endsWith("musl") then "musl" else "gnu")
-    else if t.contains("darwin") || t.contains("apple") then Host("macos", arch, "")
+    val parts = t.split('-').toList
+    if t.contains("android") then Host("android", arch, "")
+    else if t.contains("linux") then Host("linux", arch, parts.lastOption.filter(e => e.startsWith("gnu") || e.startsWith("musl")).getOrElse("gnu"))
+    else if t.contains("darwin") || t.contains("macos") then Host("macos", arch, "")
+    else if t.contains("apple") then
+      val os = List("ios", "tvos", "watchos").find(o => parts.exists(_.startsWith(o))).getOrElse(fail(s"unsupported Apple target triple '$t'"))
+      Host(os, arch, if t.endsWith("-simulator") then "simulator" else "")
     else if t.contains("windows") || t.contains("mingw") then Host("windows", arch, "")
-    else fail(s"unsupported target triple '$t': expected a linux, darwin or windows triple")
+    else List("freebsd", "netbsd", "openbsd").find(t.contains) match
+      case Some(os) => Host(os, arch, "")
+      case None => fail(s"unsupported target triple '$t': expected a linux, android, darwin, ios, tvos, watchos, freebsd, netbsd, openbsd or windows triple")
 
   /** The OS/arch/libc of the machine scalino runs on. `SCALINO_PACKAGE_TRIPLE`
    *  overrides it (a testing aid, and a way to package a binary built elsewhere). */
@@ -339,7 +351,7 @@ object Packaging:
 
   private def requireGlibc(host: Host, fmt: String): Unit =
     requireLinux(host, fmt)
-    if host.libc == "musl" then
+    if host.isMusl then
       fail(s"--format $fmt targets glibc distributions, but the target is musl (${host.triple})")
 
   // Formats
@@ -477,7 +489,7 @@ object Packaging:
     val ctx = outDir.resolve("docker")
     deleteTree(ctx.toFile)
     writeTree(entries, ctx.resolve("rootfs"))
-    val base = meta.dockerBase.getOrElse(if host.libc == "musl" then "alpine:latest" else "debian:stable-slim")
+    val base = meta.dockerBase.getOrElse(if host.isMusl then "alpine:latest" else "debian:stable-slim")
     def label(k: String, v: String) = s"""LABEL org.opencontainers.image.$k="${v.replace("\\", "\\\\").replace("\"", "\\\"")}""""
     val labels = List(
       Some(label("title", meta.name)),

@@ -64,7 +64,7 @@ index 38a1126a0..14876f872 100644
      Synchronizer_release();
  #else
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/Marker.c b/nativelib/src/main/resources/scala-native/gc/commix/Marker.c
-index 67295e10d..f9cdb2f64 100644
+index 67295e10d..b1bf9f948 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/Marker.c
 +++ b/nativelib/src/main/resources/scala-native/gc/commix/Marker.c
 @@ -171,7 +171,7 @@ void Marker_markObject(Heap *heap, Stats *stats, GreyPacket **outHolder,
@@ -76,14 +76,21 @@ index 67295e10d..f9cdb2f64 100644
      assert(Object_Size(object) != 0);
  
      Marker_markLockWords(heap, stats, outHolder, outWeakRefHolder, object);
-@@ -207,10 +207,44 @@ void Marker_markObject(Heap *heap, Stats *stats, GreyPacket **outHolder,
+@@ -207,10 +207,51 @@ void Marker_markObject(Heap *heap, Stats *stats, GreyPacket **outHolder,
      }
  }
  
 +// Mirrors nir.Type.Smi/PtrTag's bit layout (see their doc comments) - kept
 +// in sync by hand, same reasoning as SmiBox.scala/PtrBox's runtime mirror.
++// 32-bit targets have no tagged references (codegen only tags on 64-bit): no
++// bit means "tagged" there, and a 64-bit shift of a 32-bit word_t is undefined.
++#if UINTPTR_MAX > 0xFFFFFFFFu
 +#define SMI_TAG_MASK (((word_t)1) << 63)
 +#define PTR_TAG_MASK ((word_t)0x7)
++#else
++#define SMI_TAG_MASK ((word_t)0)
++#define PTR_TAG_MASK ((word_t)0)
++#endif
 +
 +// Defined later in this file; forward-declared so Marker_markField (which
 +// needs it for the PtrTag case below) can call it.
@@ -121,7 +128,7 @@ index 67295e10d..f9cdb2f64 100644
      if (Heap_IsWordInHeap(heap, field)) {
          ObjectMeta *fieldMeta = Bytemap_Get(heap->bytemap, field);
          if (ObjectMeta_IsAllocated(fieldMeta)) {
-@@ -231,7 +265,7 @@ static inline void Marker_markLockWords(Heap *heap, Stats *stats,
+@@ -231,7 +272,7 @@ static inline void Marker_markLockWords(Heap *heap, Stats *stats,
                                          Object *object) {
  #ifdef USES_LOCKWORD
      if (object != NULL) {
@@ -130,7 +137,7 @@ index 67295e10d..f9cdb2f64 100644
          if (Field_isInflatedLock(rttiLock)) {
              Field_t field = Field_allignedLockRef(rttiLock);
              Marker_markField(heap, stats, outHolder, outWeakRefHolder, field);
-@@ -377,7 +411,7 @@ static int Marker_markObjectArray(Heap *heap, Stats *stats, Object *object,
+@@ -377,7 +418,7 @@ static int Marker_markObjectArray(Heap *heap, Stats *stats, Object *object,
                                    GreyPacket **outWeakRefHolder) {
      ArrayHeader *arrayHeader = (ArrayHeader *)object;
      size_t length = arrayHeader->length;
@@ -139,7 +146,7 @@ index 67295e10d..f9cdb2f64 100644
      int objectsTraced;
      if (length <= ARRAY_SPLIT_THRESHOLD) {
          objectsTraced =
-@@ -398,7 +432,7 @@ static int Marker_markBlobArray(Heap *heap, Stats *stats, Object *object,
+@@ -398,7 +439,7 @@ static int Marker_markBlobArray(Heap *heap, Stats *stats, Object *object,
      ArrayHeader *arrayHeader = (ArrayHeader *)object;
      size_t bytesLength = BlobArray_ScannableLimit(arrayHeader);
      size_t objectsLength = (bytesLength + sizeof(word_t) - 1) / sizeof(word_t);
@@ -1531,10 +1538,10 @@ index 6cc554ad2..d6713c321 100644
  
  #endif // IMMIX_LARGEALLOCATOR_H
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Marker.c b/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
-index 413018652..a6ec9c8b2 100644
+index 413018652..95ab925b0 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
-@@ -2,148 +2,2426 @@
+@@ -2,148 +2,2433 @@
  #include "immix_commix/ObjectTracer.h"
  #include <stdint.h>
  #include <stdio.h>
@@ -2659,7 +2666,8 @@ index 413018652..a6ec9c8b2 100644
 +static inline EvacWorker *Evac_worker(int id) {
 +    return (EvacWorker *)(evacWorkersBase + (size_t)id * EVAC_WORKER_STRIDE);
 +}
-+
+ 
+-static inline void Marker_markLockWords(Heap *heap, Stack *stack,
 +static void Evac_prepareWorkers(int count) {
 +    if (count > evacWorkerCapacity) {
 +        size_t bytes = (size_t)count * EVAC_WORKER_STRIDE + EVAC_WORKER_STRIDE;
@@ -3503,8 +3511,7 @@ index 413018652..a6ec9c8b2 100644
 +    MarkPool_unlock();
 +    return chunk;
 +}
- 
--static inline void Marker_markLockWords(Heap *heap, Stack *stack,
++
 +// The current chunk is full: the older full chunk (the spare) goes to the
 +// shared list and this one becomes the spare; a worker that has no spare
 +// still shares when the shared list is short, so idle workers get work soon.
@@ -3585,11 +3592,7 @@ index 413018652..a6ec9c8b2 100644
                               word_t **to, const size_t stride);
 +static void Marker_markConservative(MarkWorker *w, Heap *heap,
 +                                    word_t *address);
- 
--void Marker_markObject(Heap *heap, Stack *stack, Bytemap *bytemap,
--                       Object *object, ObjectMeta *objectMeta) {
--    assert(ObjectMeta_IsAllocated(objectMeta));
--    assert(object->rtti != NULL);
++
 +// The per-block live-byte tally and forwardability pin of the evacuation
 +// (see EvacLog_* above), for this worker's own tally.
 +static inline void Marker_recordLive(MarkWorker *w, Heap *heap,
@@ -3602,7 +3605,11 @@ index 413018652..a6ec9c8b2 100644
 +    if (!Evac_CanForward(size))
 +        EvacPin_record(heap, object);
 +}
-+
+ 
+-void Marker_markObject(Heap *heap, Stack *stack, Bytemap *bytemap,
+-                       Object *object, ObjectMeta *objectMeta) {
+-    assert(ObjectMeta_IsAllocated(objectMeta));
+-    assert(object->rtti != NULL);
 +static inline void Marker_markObject(MarkWorker *w, Heap *heap,
 +                                     Object *object, ObjectMeta *objectMeta) {
 +    // Another worker may have marked it since the caller looked
@@ -3643,8 +3650,15 @@ index 413018652..a6ec9c8b2 100644
 -static inline void Marker_markField(Heap *heap, Stack *stack, Field_t field) {
 +// Mirrors nir.Type.Smi/PtrTag's bit layout (see their doc comments) - kept
 +// in sync by hand, same reasoning as SmiBox.scala/PtrBox's runtime mirror.
++// 32-bit targets have no tagged references (codegen only tags on 64-bit): no
++// bit means "tagged" there, and a 64-bit shift of a 32-bit word_t is undefined.
++#if UINTPTR_MAX > 0xFFFFFFFFu
 +#define SMI_TAG_MASK (((word_t)1) << 63)
 +#define PTR_TAG_MASK ((word_t)0x7)
++#else
++#define SMI_TAG_MASK ((word_t)0)
++#define PTR_TAG_MASK ((word_t)0)
++#endif
 +
 +// One reference to an object in the heap: marks the object if nobody has
 +static inline void Marker_markEdge(MarkWorker *w, Heap *heap, word_t *field) {
@@ -4032,7 +4046,7 @@ index 413018652..a6ec9c8b2 100644
                                           word_t **from, word_t **to,
                                           const size_t stride) {
      assert(from != NULL);
-@@ -163,14 +2441,25 @@ NO_SANITIZE static void Marker_markRange(Heap *heap, Stack *stack,
+@@ -163,14 +2448,25 @@ NO_SANITIZE static void Marker_markRange(Heap *heap, Stack *stack,
      for (ubyte_t *current = alignedFrom; current < alignedTo;
           current += stride) {
          word_t *addr = *(word_t **)current;
@@ -4061,7 +4075,7 @@ index 413018652..a6ec9c8b2 100644
      if (atomic_load_explicit(&thread->inHost, memory_order_acquire))
          return;
      word_t **stackBottom = thread->stackBottom;
-@@ -181,6 +2470,14 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
+@@ -181,6 +2477,14 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
      } while (stackTop == NULL);
      stackBottom = (word_t **)threadStackScanBottom(thread->threadInfo, stackTop,
                                                     stackBottom);
@@ -4076,7 +4090,7 @@ index 413018652..a6ec9c8b2 100644
  #ifdef SCALANATIVE_THREAD_ALT_STACK
      // Keep the captured SP until stack bounds are known.
      if (thread->threadInfo != NULL && thread->threadInfo->stackTop != NULL &&
-@@ -197,7 +2494,7 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
+@@ -197,7 +2501,7 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
              word_t **signalHandlerStack =
                  (word_t **)thread->threadInfo->signalHandlerStack;
              Marker_markRange(
@@ -4085,7 +4099,7 @@ index 413018652..a6ec9c8b2 100644
                  (word_t **)((char *)signalHandlerStack +
                              thread->threadInfo->signalHandlerStackSize),
                  sizeof(word_t));
-@@ -208,7 +2505,7 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
+@@ -208,7 +2512,7 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
      int nRanges = threadStackScanableRanges(stackTop, stackBottom,
                                              thread->threadInfo, ranges);
      for (int i = 0; i < nRanges; i++)
@@ -4094,7 +4108,7 @@ index 413018652..a6ec9c8b2 100644
                           (word_t **)ranges[i].to, sizeof(word_t));
  
      // Mark registers buffer
-@@ -219,32 +2516,235 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
+@@ -219,32 +2523,235 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
  #else
          sizeof(word_t);
  #endif

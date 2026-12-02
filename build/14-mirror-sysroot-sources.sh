@@ -27,7 +27,16 @@ tag=sysroot-sources
 triples=(${TRIPLES:-x86_64-unknown-linux-musl aarch64-unknown-linux-musl
   x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
   x86_64-apple-darwin aarch64-apple-darwin
-  x86_64-pc-windows-gnu aarch64-pc-windows-gnu})
+  x86_64-pc-windows-gnu aarch64-pc-windows-gnu
+  riscv64-unknown-linux-musl riscv64-unknown-linux-gnu i686-unknown-linux-gnu
+  armv7-unknown-linux-gnueabihf armv6-unknown-linux-gnueabihf
+  aarch64-linux-android x86_64-linux-android armv7a-linux-androideabi
+  x86_64-unknown-freebsd aarch64-unknown-freebsd x86_64-unknown-netbsd aarch64-unknown-netbsd
+  x86_64-unknown-openbsd aarch64-unknown-openbsd
+  aarch64-apple-ios aarch64-apple-ios-simulator x86_64-apple-ios-simulator
+  aarch64-apple-tvos aarch64-apple-tvos-simulator aarch64-apple-watchos-simulator})
+# the targets the addons are built for: keep in step with Sysroot.AddonTargets
+addon_triples=" x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-gnu aarch64-pc-windows-gnu "
 # keep in step with Sysroot.Addons
 addons=(openssl idn2 s2n curl utf8proc)
 
@@ -40,7 +49,10 @@ with=()
 for a in "${addons[@]}"; do with+=(--with "$a"); done
 for t in "${triples[@]}"; do
   echo "== $t" >&2
-  SCALINO_SYSROOT_DIR="$work/root" SCALINO_SYSROOT_SOURCES="$src" "$scalino" sysroot build "$t" "${with[@]}" >&2
+  if [[ "$addon_triples" == *" $t "* ]]; then w=("${with[@]}"); else w=(); fi
+  SCALINO_SYSROOT_DIR="$work/root" SCALINO_SYSROOT_SOURCES="$src" "$scalino" sysroot build "$t" ${w[@]+"${w[@]}"} >&2
+  # the BSD release sets are big: keep the scratch root small
+  rm -rf "$work/root"
 done
 find "$src" -name '*.part' -delete
 
@@ -67,7 +79,7 @@ for f in "$src"/*; do
   [ -f "$f" ] || continue
   name="$(mirror_name "$(basename "$f")")"
   if printf '%s\n' "$existing" | grep -qxF "$name"; then continue; fi
-  cp "$f" "$stage/$name"
+  ln "$f" "$stage/$name" 2>/dev/null || cp "$f" "$stage/$name"
   n=$((n + 1))
 done
 echo "$n file(s) to upload to $repo@$tag" >&2

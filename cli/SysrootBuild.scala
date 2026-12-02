@@ -24,6 +24,7 @@ object SysrootBuild:
   val Buildable: List[String] = Sysroot.Supported
 
   private def snapshot = s"https://snapshot.debian.org/archive/debian/${pin("DEBIAN_SNAPSHOT")}/pool/main"
+  private val Raspbian = "https://archive.raspbian.org/raspbian/pool/main"
 
   private def pin(k: String): String =
     BuildInfo.sysrootPins.getOrElse(k, die(s"sysroot build: internal error, no pinned $k"))
@@ -160,10 +161,16 @@ object SysrootBuild:
       val out = work.resolve(s"scalino-sysroot-$triple")
       Files.createDirectories(out)
       val arch = triple.takeWhile(_ != '-')
-      if triple.endsWith("linux-gnu") then buildGnu(triple, arch, work, out)
-      else if triple.endsWith("linux-musl") then buildMusl(triple, arch, work, out)
-      else if triple.endsWith("apple-darwin") then buildApple(triple, work, out)
-      else buildWindows(triple, arch, work, out)
+      val host = Packaging.hostFromTriple(triple)
+      host.os match
+        case "linux" if host.isMusl => buildMusl(triple, linuxArch(arch), work, out)
+        case "linux" => buildGnu(triple, linuxArch(arch), work, out)
+        case "macos" | "ios" | "tvos" | "watchos" => buildApple(triple, work, out)
+        case "android" => buildAndroid(triple, work, out)
+        case "freebsd" => buildFreeBsd(triple, arch, work, out)
+        case "netbsd" => buildNetBsd(triple, arch, work, out)
+        case "openbsd" => buildOpenBsd(triple, arch, work, out)
+        case _ => buildWindows(triple, arch, work, out)
       Files.write(out.resolve(Sysroot.StampFile), BuildInfo.sysrootRecipe.getBytes(UTF_8))
       rm(dest)
       Files.move(out, dest)
@@ -171,20 +178,71 @@ object SysrootBuild:
       dest
     finally ScalinoCli.deleteRecursively(work)
 
+  /** A Linux architecture as the package sources name it. `rt`: compiler-rt's name for it
+   *  (libclang_rt.builtins-<rt>.a), `multiarch`: Debian's directory for the triple's libc. */
+  private case class LinuxArch(arch: String, deb: String, alpine: String, rt: String, muslMultiarch: String, gnuMultiarch: String):
+    def key: String = deb.toUpperCase
+    /** Debian 11 (glibc 2.31) has no riscv64: that one comes from Debian 13. */
+    def trixieGlibc: Boolean = deb == "riscv64"
+    /** Debian's armhf is ARMv7: ARMv6 (Raspberry Pi 1/Zero) comes from Raspbian, the same packages built for ARMv6. */
+    def raspbian: Boolean = arch == "armv6"
+
+  private def linuxArch(arch: String): LinuxArch = arch match
+    case "x86_64" => LinuxArch(arch, "amd64", "x86_64", "x86_64", "x86_64-linux-musl", "x86_64-linux-gnu")
+    case "aarch64" => LinuxArch(arch, "arm64", "aarch64", "aarch64", "aarch64-linux-musl", "aarch64-linux-gnu")
+    case "riscv64" => LinuxArch(arch, "riscv64", "riscv64", "riscv64", "riscv64-linux-musl", "riscv64-linux-gnu")
+    case "i686" => LinuxArch(arch, "i386", "x86", "i386", "i386-linux-musl", "i386-linux-gnu")
+    case "armv7" => LinuxArch(arch, "armhf", "armv7", "armhf", "arm-linux-musleabihf", "arm-linux-gnueabihf")
+    case "armv6" => LinuxArch(arch, "armhf", "armhf", "armhf", "arm-linux-musleabihf", "arm-linux-gnueabihf")
+    case other => die(s"sysroot build: no Linux packages for $other")
+
   /** compiler-rt's builtins and crtbegin/crtend, prebuilt by Debian, into
-   *  `out`/resource (where LinkDriver looks). Returns the package version. */
-  private def installCompilerRt(arch: String, work: Path, out: Path): String =
-    val debArch = if arch == "x86_64" then "amd64" else "arm64"
-    val ver = pin("LIBCLANG_RT_DEB_VERSION")
-    val deb = s"libclang-rt-14-dev_${ver}_$debArch.deb"
+   *  `out`/resource (where LinkDriver looks). Returns the package version. Debian 12's
+   *  libclang-rt-14-dev, or Debian 13's libclang-rt-19-dev for riscv64 (not a Debian 12 architecture). */
+  private def installCompilerRt(la: LinuxArch, work: Path, out: Path): String =
+    if la.raspbian then return installAlpineCompilerRt(work, out)
+    val (major, ver, sha) =
+      if la.deb == "riscv64" then ("19", pin("LIBCLANG_RT19_DEB_VERSION"), pin("LIBCLANG_RT19_RISCV64_SHA256"))
+      else ("14", pin("LIBCLANG_RT_DEB_VERSION"), pin(s"LIBCLANG_RT_${la.key}_SHA256"))
+    val deb = s"libclang-rt-$major-dev_${ver}_${la.deb}.deb"
     val dir = work.resolve("deb-rt")
-    unpackDeb(download(s"$snapshot/l/llvm-toolchain-14/$deb", deb, pin(s"LIBCLANG_RT_${debArch.toUpperCase}_SHA256")), dir)
-    val lib = list(dir.resolve("usr/lib/llvm-14/lib/clang")).headOption.map(_.resolve("lib/linux"))
+    unpackDeb(download(s"$snapshot/l/llvm-toolchain-$major/${deb.replace("+", "%2B")}", deb, sha), dir)
+    val lib = list(dir.resolve(s"usr/lib/llvm-$major/lib/clang")).headOption.map(_.resolve("lib/linux"))
       .filter(Files.isDirectory(_)).getOrElse(die(s"sysroot build: no compiler-rt in $deb"))
-    for f <- List(s"libclang_rt.builtins-$arch.a", s"clang_rt.crtbegin-$arch.o", s"clang_rt.crtend-$arch.o") do
+    for f <- List(s"libclang_rt.builtins-${la.rt}.a", s"clang_rt.crtbegin-${la.rt}.o", s"clang_rt.crtend-${la.rt}.o") do
       copy(lib.resolve(f), out.resolve("resource/lib/linux").resolve(f))
-    addLicense(out, dir.resolve("usr/share/doc/libclang-rt-14-dev/copyright"), "debian-libclang-rt-14-dev-copyright")
-    ver
+    addLicense(out, dir.resolve(s"usr/share/doc/libclang-rt-$major-dev/copyright"), s"debian-libclang-rt-$major-dev-copyright")
+    s"libclang-rt-$major-dev $ver"
+
+  /** compiler-rt for ARMv6 with hard float: Raspbian's libclang-rt-14-dev has no builtins, Alpine's armhf
+   *  compiler-rt (built for exactly that) does. The builtins and crtbegin/crtend don't depend on the libc. */
+  private def installAlpineCompilerRt(work: Path, out: Path): String =
+    val ver = pin("COMPILER_RT_ALPINE_VERSION")
+    val ex = Files.createDirectories(work.resolve("compiler-rt-apk"))
+    val apk = download(s"https://dl-cdn.alpinelinux.org/alpine/${pin("OPENSSL_ALPINE_BRANCH")}/main/armhf/compiler-rt-$ver.apk",
+      s"compiler-rt-$ver-armhf.apk", pin("COMPILER_RT_ALPINE_ARMHF_SHA256"))
+    tar("-xzf", apk.toString, "-C", ex.toString)
+    val rtDir = walk(ex).find(_.getFileName.toString == "libclang_rt.builtins-armhf.a").map(_.getParent)
+      .getOrElse(die("sysroot build: no compiler-rt builtins in Alpine's compiler-rt"))
+    for f <- List("libclang_rt.builtins-armhf.a", "clang_rt.crtbegin-armhf.o", "clang_rt.crtend-armhf.o") do
+      copy(rtDir.resolve(f), out.resolve("resource/lib/linux").resolve(f))
+    val llvm = pin("LLVM_LICENSE_VERSION")
+    addLicense(out, download(s"https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$llvm/compiler-rt/LICENSE.TXT",
+      s"compiler-rt-LICENSE-$llvm.TXT", pin("COMPILER_RT_LICENSE_SHA256")), "compiler-rt-LICENSE.TXT")
+    s"compiler-rt $ver (Alpine ${pin("OPENSSL_ALPINE_BRANCH")} armhf)"
+
+  /** Alpine's static zlib (zlib.h, zconf.h, libz.a) into `out`/usr, for a musl sysroot. */
+  private def installAlpineZlib(alpineArch: String, work: Path, out: Path): String =
+    val zver = pin("ZLIB_ALPINE_VERSION")
+    val zex = Files.createDirectories(work.resolve("zlib-apk"))
+    for (pkg, k) <- List("zlib-dev" -> "DEV", "zlib-static" -> "STATIC") do
+      val apk = download(s"https://dl-cdn.alpinelinux.org/alpine/${pin("OPENSSL_ALPINE_BRANCH")}/main/$alpineArch/$pkg-$zver.apk",
+        s"$pkg-$zver-$alpineArch.apk", pin(s"ZLIB_ALPINE_${k}_${alpineArch.toUpperCase}_SHA256"))
+      tar("-xzf", apk.toString, "-C", zex.toString)
+    // no libz.so: the link is static, and a shared library there would be preferred
+    for f <- List("include/zlib.h", "include/zconf.h", "lib/libz.a") do copy(zex.resolve("usr").resolve(f), out.resolve("usr").resolve(f))
+    addZlibLicense(out, out.resolve("usr/include/zlib.h"), work)
+    zver
 
   /** zlib's license, which is the notice at the top of zlib.h (the Alpine packages carry no separate file). */
   private def addZlibLicense(out: Path, header: Path, work: Path): Unit =
@@ -197,33 +255,26 @@ object SysrootBuild:
 
   // ---- musl ----------------------------------------------------------------
 
-  private def buildMusl(triple: String, arch: String, work: Path, out: Path): Unit =
-    val debArch = if arch == "x86_64" then "amd64" else "arm64"
+  private def buildMusl(triple: String, la: LinuxArch, work: Path, out: Path): Unit =
+    // musl >= 1.2 has a 64-bit time_t on 32-bit architectures too, Scala Native's posixlib a C long one
+    if Set("i386", "armhf")(la.deb) then die(s"sysroot build: no musl sysroot for 32-bit $triple (Scala Native assumes a 32-bit time_t, musl's is 64-bit): use the gnu one")
     val ver = pin("MUSL_DEB_VERSION")
-    val deb = s"musl-dev_${ver}_$debArch.deb"
-    unpackDeb(download(s"$snapshot/m/musl/$deb", deb, pin(s"MUSL_DEV_${debArch.toUpperCase}_SHA256")), out)
-    val rtVer = installCompilerRt(arch, work, out)
+    val deb = s"musl-dev_${ver}_${la.deb}.deb"
+    unpackDeb(download(s"$snapshot/m/musl/$deb", deb, pin(s"MUSL_DEV_${la.key}_SHA256")), out)
+    val rtVer = installCompilerRt(la, work, out)
     addLicense(out, out.resolve("usr/share/doc/musl-dev/copyright"), "debian-musl-dev-copyright")
-    // zlib (javalib's java.util.zip, `@link("z")`): musl has none. Alpine's static build, not Debian's, whose
-    // libz.a calls glibc's fortified functions (__snprintf_chk...). Installed after the flattening below.
     // Debian keeps musl in multiarch subdirs, which clang only searches for gnu
     // triples: flatten to usr/include and usr/lib.
     for sub <- List("usr/include", "usr/lib") do
-      val multiarch = out.resolve(sub).resolve(s"$arch-linux-musl")
+      val multiarch = out.resolve(sub).resolve(la.muslMultiarch)
       if Files.isDirectory(multiarch) then
         for p <- list(multiarch) do Files.move(p, out.resolve(sub).resolve(p.getFileName))
         Files.delete(multiarch)
     // musl-gcc wrapper, docs: the link never reads them.
     for d <- List("usr/bin", "usr/share") do rm(out.resolve(d))
-    val zver = pin("ZLIB_ALPINE_VERSION")
-    val zex = Files.createDirectories(work.resolve("zlib-apk"))
-    for (pkg, k) <- List("zlib-dev" -> "DEV", "zlib-static" -> "STATIC") do
-      val apk = download(s"https://dl-cdn.alpinelinux.org/alpine/${pin("OPENSSL_ALPINE_BRANCH")}/main/$arch/$pkg-$zver.apk",
-        s"$pkg-$zver-$arch.apk", pin(s"ZLIB_ALPINE_${k}_${arch.toUpperCase}_SHA256"))
-      tar("-xzf", apk.toString, "-C", zex.toString)
-    // no libz.so: the link is static, and a shared library there would be preferred
-    for f <- List("include/zlib.h", "include/zconf.h", "lib/libz.a") do copy(zex.resolve("usr").resolve(f), out.resolve("usr").resolve(f))
-    addZlibLicense(out, out.resolve("usr/include/zlib.h"), work)
+    // zlib (javalib's java.util.zip, `@link("z")`): musl has none. Alpine's static build, not Debian's, whose
+    // libz.a calls glibc's fortified functions (__snprintf_chk...). Installed after the flattening above.
+    val zver = installAlpineZlib(la.alpine, work, out)
     writeReadme(out, triple,
       s"""Components (Debian 13 packages from snapshot.debian.org, files moved from the multiarch
          |directories to usr/include and usr/lib, otherwise unmodified):
@@ -231,34 +282,65 @@ object SysrootBuild:
          |                  debian-musl-dev-copyright), linked statically into binaries built against it.
          |                  Source: https://musl.libc.org, https://tracker.debian.org/pkg/musl
          |zlib-dev, zlib-static $zver (Alpine ${pin("OPENSSL_ALPINE_BRANCH")})  zlib.h, zconf.h and libz.a built for musl (java.util.zip): zlib
-         |                  license, see zlib-LICENSE. Source: https://zlib.net, https://pkgs.alpinelinux.org/package/${pin("OPENSSL_ALPINE_BRANCH")}/main/$arch/zlib
-         |libclang-rt-14-dev $rtVer  compiler-rt builtins and crtbegin/crtend (resource/): Apache-2.0 with LLVM
-         |                  Exceptions, see debian-libclang-rt-14-dev-copyright. Source: https://github.com/llvm/llvm-project""".stripMargin)
+         |                  license, see zlib-LICENSE. Source: https://zlib.net, https://pkgs.alpinelinux.org/package/${pin("OPENSSL_ALPINE_BRANCH")}/main/${la.alpine}/zlib
+         |$rtVer  compiler-rt builtins and crtbegin/crtend (resource/): Apache-2.0 with LLVM
+         |                  Exceptions, see debian-libclang-rt-*-copyright. Source: https://github.com/llvm/llvm-project""".stripMargin)
 
   // ---- gnu -----------------------------------------------------------------
 
-  private def buildGnu(triple: String, arch: String, work: Path, out: Path): Unit =
-    val debArch = if arch == "x86_64" then "amd64" else "arm64"
-    val glibc = pin("GLIBC_DEB_VERSION")
-    val linux = pin("LINUX_LIBC_DEV_VERSION")
-    val key = debArch.toUpperCase
-    val base = "https://archive.debian.org/debian/pool/main"
+  private def buildGnu(triple: String, la: LinuxArch, work: Path, out: Path): Unit =
+    // Debian 11 (glibc 2.31) from archive.debian.org; riscv64 from Debian 13 (glibc 2.41), on snapshot.debian.org
+    val (glibc, linux, zver, release) =
+      if la.trixieGlibc then (pin("GLIBC13_DEB_VERSION"), pin("LINUX_LIBC_DEV13_VERSION"), pin("ZLIB_DEBIAN13_VERSION"), "Debian 13")
+      else if la.raspbian then (pin("RASPBIAN_GLIBC_VERSION"), pin("RASPBIAN_LINUX_LIBC_DEV_VERSION"), pin("ZLIB_DEBIAN_VERSION"), "Raspbian 11 (ARMv6 builds of Debian 11's)")
+      else (pin("GLIBC_DEB_VERSION"), pin("LINUX_LIBC_DEV_VERSION"), pin("ZLIB_DEBIAN_VERSION"), "Debian 11")
+    val base = if la.trixieGlibc then snapshot else if la.raspbian then Raspbian else "https://archive.debian.org/debian/pool/main"
+    val key = la.key
+    val sha = (k: String) => pin(
+      if la.trixieGlibc then k.replace("GLIBC_", "GLIBC13_").replace("ZLIB_DEBIAN_", "ZLIB_DEBIAN13_")
+      else if la.raspbian then "RASPBIAN_" + k.stripSuffix(s"_${key}_SHA256").stripPrefix("GLIBC_") + "_SHA256"
+      else k)
+    // the source cache is shared: Raspbian's files have Debian's names
+    val prefix = if la.raspbian then "raspbian-" else ""
+    // Debian 13's linux-libc-dev is Architecture: all (every architecture's asm/ headers in one package)
+    val linuxDeb = if la.trixieGlibc then s"linux-libc-dev_${linux}_all.deb" else s"linux-libc-dev_${linux}_${la.deb}.deb"
+    val linuxSha = if la.trixieGlibc then pin("LINUX_LIBC_DEV13_ALL_SHA256") else sha(s"LINUX_LIBC_DEV_${key}_SHA256")
     val debs = List(
-      (s"libc6_${glibc}_$debArch.deb", s"$base/g/glibc", pin(s"GLIBC_LIBC6_${key}_SHA256")),
-      (s"libc6-dev_${glibc}_$debArch.deb", s"$base/g/glibc", pin(s"GLIBC_LIBC6_DEV_${key}_SHA256")),
-      (s"linux-libc-dev_${linux}_$debArch.deb", s"$base/l/linux", pin(s"LINUX_LIBC_DEV_${key}_SHA256")))
-    for (f, dir, sha) <- debs do unpackDeb(download(s"$dir/$f", f, sha), out)
+      (s"libc6_${glibc}_${la.deb}.deb", s"$base/g/glibc", sha(s"GLIBC_LIBC6_${key}_SHA256")),
+      (s"libc6-dev_${glibc}_${la.deb}.deb", s"$base/g/glibc", sha(s"GLIBC_LIBC6_DEV_${key}_SHA256")),
+      (linuxDeb, s"$base/l/linux", linuxSha))
+    for (f, dir, sha) <- debs do unpackDeb(download(s"$dir/${f.replace("+", "%2B")}", prefix + f, sha), out)
+    if la.trixieGlibc then
+      // the other architectures' asm/ headers from the all-architectures linux-libc-dev
+      for d <- list(out.resolve("usr/include")) if d.getFileName.toString.contains("-linux-") && d.getFileName.toString != la.gnuMultiarch do rm(d)
+      // merged /usr: the packages only have usr/lib, but libc.so's linker script names /lib/... (base-files' symlink)
+      if !Files.exists(out.resolve("lib"), java.nio.file.LinkOption.NOFOLLOW_LINKS) then Files.createSymbolicLink(out.resolve("lib"), Paths.get("usr/lib"))
 
-    val rtVer = installCompilerRt(arch, work, out)
+    val rtVer = installCompilerRt(la, work, out)
 
-    // zlib (javalib's java.util.zip, `@link("z")`): Debian 11's, whose libz.a calls the same glibc as libc6 above.
+    // zlib (javalib's java.util.zip, `@link("z")`): the same Debian release's, whose libz.a calls the same glibc as libc6 above.
     // Only the header and the static library, not the libz.so symlink: the binaries gain no runtime dependency.
-    val zver = pin("ZLIB_DEBIAN_VERSION")
-    val zdeb = s"zlib1g-dev_${zver}_$debArch.deb"
+    val zdeb = s"zlib1g-dev_${zver}_${la.deb}.deb"
     val zdir = work.resolve("deb-zlib")
-    unpackDeb(download(s"$base/z/zlib/$zdeb", zdeb, pin(s"ZLIB_DEBIAN_${key}_SHA256")), zdir)
-    for f <- List("usr/include/zlib.h", "usr/include/zconf.h", s"usr/lib/$arch-linux-gnu/libz.a") do copy(zdir.resolve(f), out.resolve(f))
+    unpackDeb(download(s"$base/z/zlib/${zdeb.replace("+", "%2B")}", prefix + zdeb, sha(s"ZLIB_DEBIAN_${key}_SHA256")), zdir)
+    val zlibHeaders = List("zlib.h", "zconf.h").map(h =>
+      List(s"usr/include/$h", s"usr/include/${la.gnuMultiarch}/$h").find(f => Files.exists(zdir.resolve(f)))
+        .getOrElse(die(s"sysroot build: no $h in $zdeb")))
+    for f <- zlibHeaders :+ s"usr/lib/${la.gnuMultiarch}/libz.a" do copy(zdir.resolve(f), out.resolve(f))
     addLicense(out, zdir.resolve("usr/share/doc/zlib1g-dev/copyright"), "debian-zlib1g-dev-copyright")
+
+    // libatomic (32-bit only): LLVM turns 64-bit atomics it can't inline there into __atomic_* calls, which
+    // compiler-rt's builtins don't have. GCC's static libatomic.a, so binaries gain no runtime dependency.
+    val gccVer = if la.raspbian then pin("RASPBIAN_LIBGCC_VERSION") else pin("LIBGCC_DEB_VERSION")
+    val atomic = if Set("i386", "armhf")(la.deb) then
+      val gdeb = s"libgcc-10-dev_${gccVer}_${la.deb}.deb"
+      val gdir = work.resolve("deb-libgcc")
+      val gbase = if la.raspbian then Raspbian else "https://archive.debian.org/debian/pool/main"
+      unpackDeb(download(s"$gbase/g/gcc-10/${gdeb.replace("+", "%2B")}", prefix + gdeb, sha(s"LIBGCC_DEV_${key}_SHA256")), gdir)
+      val a = walk(gdir.resolve("usr/lib/gcc")).find(_.getFileName.toString == "libatomic.a").getOrElse(die(s"sysroot build: no libatomic.a in $gdeb"))
+      copy(a, out.resolve(s"usr/lib/${la.gnuMultiarch}/libatomic.a"))
+      true
+    else false
 
     // Debian's dev symlinks are absolute (/lib/...): make them relative so they
     // resolve inside the sysroot.
@@ -271,22 +353,27 @@ object SysrootBuild:
     for pkg <- List("libc6", "libc6-dev", "linux-libc-dev") do
       val c = out.resolve(s"usr/share/doc/$pkg/copyright")
       if Files.exists(c) then addLicense(out, c, s"debian-$pkg-copyright")
-    for d <- List("etc", "usr/share", "usr/lib/x86_64-linux-gnu/gconv", "usr/lib/aarch64-linux-gnu/gconv") do rm(out.resolve(d))
-    val dsc = s"glibc_${glibc.takeWhile(_ != '+')}+${glibc.dropWhile(_ != '+').drop(1)}.dsc"
+    for d <- List("etc", "usr/share", s"usr/lib/${la.gnuMultiarch}/gconv", "usr/libexec", "usr/bin", "usr/sbin", "sbin") do rm(out.resolve(d))
+    val upstreamGlibc = glibc.takeWhile(_ != '-')
+    val pool =
+      if la.trixieGlibc then "https://snapshot.debian.org/package/glibc/" + glibc.replace("+", "%2B") + "/"
+      else if la.raspbian then s"$Raspbian/g/glibc/"
+      else "https://archive.debian.org/debian/pool/main/g/glibc/"
     writeReadme(out, triple,
-      s"""Components (unmodified Debian 11 packages from archive.debian.org):
+      s"""Components (unmodified $release packages):
          |  libc6, libc6-dev $glibc   the GNU C Library, LGPL-2.1-or-later (some files under other
          |                                         licences, see debian-*-copyright). Binaries built against this
          |                                         link it dynamically.
          |  linux-libc-dev $linux Linux kernel UAPI headers, GPL-2.0 WITH Linux-syscall-note.
          |  zlib1g-dev $zver  zlib.h, zconf.h and the static libz.a (java.util.zip), linked into binaries:
-         |                                         zlib license, see debian-zlib1g-dev-copyright.
+         |                                         zlib license, see debian-zlib1g-dev-copyright.${if atomic then s"""
+         |  libgcc-10-dev $gccVer  only libatomic.a (64-bit atomics on 32-bit), linked into binaries: GPL-3.0-or-later
+         |                                         WITH GCC-exception-3.1 (the GCC Runtime Library Exception).""" else ""}
          |Corresponding source, as the LGPL asks for (written offer; valid for as long as these are served):
-         |  https://archive.debian.org/debian/pool/main/g/glibc/$dsc
-         |  https://archive.debian.org/debian/pool/main/g/glibc/  (glibc_2.31.orig.tar.xz, glibc_$glibc.debian.tar.xz)
-         |  https://archive.debian.org/debian/pool/main/l/linux/  (linux $linux)
-         |libclang-rt-14-dev $rtVer  compiler-rt builtins and crtbegin/crtend (resource/): Apache-2.0 with LLVM
-         |                                         Exceptions, see debian-libclang-rt-14-dev-copyright. Source: https://github.com/llvm/llvm-project""".stripMargin)
+         |  $pool  (glibc_$upstreamGlibc.orig.tar.xz, glibc_$glibc.debian.tar.xz, glibc_$glibc.dsc)
+         |  ${if la.raspbian then s"$Raspbian/l/linux/" else s"https://snapshot.debian.org/package/linux/${linux.replace("+", "%2B")}/"}
+         |$rtVer  compiler-rt builtins and crtbegin/crtend (resource/): Apache-2.0 with LLVM
+         |                                         Exceptions, see *libclang-rt-*-copyright / compiler-rt-LICENSE.TXT. Source: https://github.com/llvm/llvm-project""".stripMargin)
 
   // ---- apple ---------------------------------------------------------------
 
@@ -307,29 +394,38 @@ object SysrootBuild:
 
   /** A libSystem-style stub: the symbol names the Darwin headers declare, see
    *  build/gen-libsystem-symbols.py. Same output as the script's. */
-  private def symbolsTbd(installName: String, currentVersion: Int, prefix: String, withExtra: Boolean): String =
+  private def symbolsTbd(installName: String, currentVersion: Int, prefix: String, withExtra: Boolean, tbdTargets: List[String]): String =
     val data = Paths.get(dist).resolve("share").resolve("sysroot")
     val extra =
       if withExtra then readLines(data.resolve("libsystem-symbols-extra.txt")).map(_.trim).filter(l => l.nonEmpty && !l.startsWith("#")).toSet
       else Set.empty[String]
     def load(arch: String) = readLines(data.resolve(s"$prefix-symbols-$arch.txt")).map(_.trim).filter(_.startsWith("_")).toSet
-    val x86 = load("x86_64") ++ extra
-    val arm = load("arm64") ++ extra
-    val groups = List(
-      ("x86_64-macos, arm64-macos", x86 & arm), ("x86_64-macos", x86 -- arm), ("arm64-macos", arm -- x86))
+    // iOS, tvOS and watchOS have the same libSystem as macOS, give or take the few macOS-only calls no
+    // program for them uses: the macOS lists of the same architecture stand in for theirs.
+    val bySymbols = tbdTargets.map(t => t -> (load(if t.startsWith("x86_64") then "x86_64" else "arm64") ++ extra))
+    val groups = bySymbols match
+      case List((a, x), (b, y)) => List((s"$a, $b", x & y), (a, x -- y), (b, y -- x))
+      case List((a, x)) => List((a, x))
+      case _ => die("sysroot build: internal error, one or two tbd targets expected")
     val sb = new StringBuilder
-    sb ++= "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ x86_64-macos, arm64-macos ]\n"
+    sb ++= s"--- !tapi-tbd\ntbd-version:     4\ntargets:         [ ${tbdTargets.mkString(", ")} ]\n"
     sb ++= s"install-name:    '$installName'\ncurrent-version: $currentVersion\ncompatibility-version: 1\nexports:\n"
     for (targets, syms) <- groups if syms.nonEmpty do
       sb ++= s"  - targets:         [ $targets ]\n    symbols:         [ ${syms.toList.sorted.mkString(", ")} ]\n"
     sb ++= "...\n"
     sb.toString
 
-  private def libSystemTbd(): String = symbolsTbd("/usr/lib/libSystem.B.dylib", 1351, "libsystem", withExtra = true)
+  private def libSystemTbd(targets: List[String]): String = symbolsTbd("/usr/lib/libSystem.B.dylib", 1351, "libsystem", withExtra = true, targets)
+
+  /** The `targets:` of the stubs for an Apple triple, in the tbd format's spelling (arm64-ios-simulator...). */
+  private def tbdTargets(triple: String): List[String] =
+    val h = Packaging.hostFromTriple(triple)
+    if h.os == "macos" then List("x86_64-macos", "arm64-macos")
+    else List(s"${if h.arch == "aarch64" then "arm64" else h.arch}-${h.os}${if h.libc.nonEmpty then "-" + h.libc else ""}")
 
   /** libobjc.tbd: the Objective-C runtime's functions (objc/runtime.h, objc/message.h), so a program that
    *  calls objc_msgSend and friends and `dlopen`s the frameworks links without Apple's SDK. */
-  private def libObjcTbd(): String = symbolsTbd("/usr/lib/libobjc.A.dylib", 228, "libobjc", withExtra = false)
+  private def libObjcTbd(targets: List[String]): String = symbolsTbd("/usr/lib/libobjc.A.dylib", 228, "libobjc", withExtra = false, targets)
 
   /** XNU's sys/posix_sem.h, reduced to the one macro Scala Native uses (the maximum length of a POSIX semaphore name). */
   private val PosixSemH =
@@ -347,22 +443,23 @@ object SysrootBuild:
     val lib = Files.createDirectories(out.resolve("usr/lib"))
     Files.move(b.resolve("lib/libc/include/any-darwin-any"), out.resolve("usr/include"))
     val tbd = lib.resolve("libSystem.tbd")
-    Files.write(tbd, libSystemTbd().getBytes(UTF_8))
+    val targets = tbdTargets(triple)
+    Files.write(tbd, libSystemTbd(targets).getBytes(UTF_8))
     // Scala Native links -lpthread -ldl -lm (-lc): on macOS those are all libSystem.
     for l <- List("c", "m", "pthread", "dl") do Files.copy(tbd, lib.resolve(s"lib$l.tbd"))
     // -lobjc (the Objective-C runtime: objc_msgSend, objc_getClass, ...): a stub for /usr/lib/libobjc.A.dylib.
-    Files.write(lib.resolve("libobjc.tbd"), libObjcTbd().getBytes(UTF_8))
+    Files.write(lib.resolve("libobjc.tbd"), libObjcTbd(targets).getBytes(UTF_8))
     // Zig's libc has no sys/posix_sem.h; the commix GC (gc/commix/Phase.c) includes it for PSEMNAMLEN only.
     Files.write(out.resolve("usr/include/sys/posix_sem.h"), PosixSemH.getBytes(UTF_8))
     // -lz (java.util.zip): zlib's public API, a stub for /usr/lib/libz.1.dylib.
     val z =
       s"""--- !tapi-tbd
          |tbd-version:     4
-         |targets:         [ x86_64-macos, arm64-macos ]
+         |targets:         [ ${targets.mkString(", ")} ]
          |install-name:    '/usr/lib/libz.1.dylib'
          |current-version: 1.2.12
          |exports:
-         |  - targets:         [ x86_64-macos, arm64-macos ]
+         |  - targets:         [ ${targets.mkString(", ")} ]
          |    symbols:         [ ${ZlibSymbols.map("_" + _).mkString(", ")} ]
          |...
          |""".stripMargin
@@ -384,6 +481,175 @@ object SysrootBuild:
          |  usr/include/sys/posix_sem.h written by scalino: only PSEMNAMLEN (31), the one macro Scala Native's
          |                   commix GC takes from XNU's header, which Zig's libc lacks.
          |Source of the headers: https://github.com/apple-oss-distributions (Libc, xnu, ...).""".stripMargin)
+
+  // ---- BSDs ----------------------------------------------------------------
+
+  /** A BSD sysroot from the system's own release sets: headers, crt objects and the libraries in /lib and
+   *  /usr/lib (shared ones, which binaries link dynamically, and static ones such as libgcc.a or
+   *  libcompiler_rt.a, the compiler runtime the BSD's clang driver asks for). Everything else in the sets
+   *  (programs, profiled libraries, subdirectories of /usr/lib) is left out. */
+  private def bsdSysroot(sets: List[(Path, List[String])], work: Path, out: Path): Unit =
+    val ex = Files.createDirectories(work.resolve("sets"))
+    for (set, members) <- sets do tar(List("-xf", set.toString, "-C", ex.toString) ++ members*)
+    // Shared libraries are what binaries link (dynamically); a static archive only when no shared library has
+    // its name (libgcc.a, libc_nonshared.a, libcompiler_rt.a...). FreeBSD's libprivate* are not for linking.
+    val sharedBases = List(ex.resolve("lib"), ex.resolve("usr/lib")).filter(Files.isDirectory(_)).flatMap(list)
+      .map(_.getFileName.toString).filter(_.contains(".so")).map(n => n.substring(0, n.indexOf(".so"))).toSet
+    def wanted(name: String): Boolean =
+      (name.endsWith(".o") || name.contains(".so") ||
+        name.endsWith(".a") && !name.endsWith("_p.a") && !name.endsWith("_pic.a") && !sharedBases(name.stripSuffix(".a"))) &&
+        !name.startsWith("libLLVM") && !name.startsWith("libclang") && !name.startsWith("liblldb") && !name.startsWith("libprivate")
+    Files.move(ex.resolve("usr/include"), Files.createDirectories(out.resolve("usr")).resolve("include"))
+    for dir <- List("lib", "usr/lib") if Files.isDirectory(ex.resolve(dir)) do
+      val to = Files.createDirectories(out.resolve(dir))
+      for f <- list(ex.resolve(dir)) if wanted(f.getFileName.toString) && !Files.isDirectory(f, java.nio.file.LinkOption.NOFOLLOW_LINKS) do
+        Files.move(f, to.resolve(f.getFileName))
+    // absolute symlinks (/lib/libc.so.7) resolve inside the sysroot only when made relative
+    for p <- walk(out) if Files.isSymbolicLink(p) do
+      val target = Files.readSymbolicLink(p)
+      if target.isAbsolute then
+        Files.delete(p)
+        Files.createSymbolicLink(p, p.getParent.relativize(out.resolve(target.toString.dropWhile(_ == '/'))))
+
+  private def bsdArch(os: String, arch: String): String = (os, arch) match
+    case ("freebsd", "x86_64") => "amd64"
+    case ("freebsd", "aarch64") => "arm64/aarch64"
+    case ("netbsd", "x86_64") => "amd64"
+    case ("netbsd", "aarch64") => "evbarm-aarch64"
+    case ("openbsd", "x86_64") => "amd64"
+    case ("openbsd", "aarch64") => "arm64"
+    case _ => die(s"sysroot build: no $os release for $arch")
+
+  private def bsdShaKey(arch: String): String = if arch == "x86_64" then "AMD64" else "ARM64"
+
+  private def buildFreeBsd(triple: String, arch: String, work: Path, out: Path): Unit =
+    val ver = pin("FREEBSD_VERSION")
+    val a = bsdArch("freebsd", arch)
+    val base = download(s"https://download.freebsd.org/releases/$a/$ver-RELEASE/base.txz",
+      s"freebsd-$ver-RELEASE-${a.replace('/', '-')}-base.txz", pin(s"FREEBSD_BASE_${bsdShaKey(arch)}_SHA256"))
+    bsdSysroot(List(base -> List("./COPYRIGHT", "./usr/include", "./usr/lib", "./lib")), work, out)
+    addLicense(out, work.resolve("sets/COPYRIGHT"), "freebsd-COPYRIGHT")
+    writeReadme(out, triple,
+      s"""Components: headers, crt objects and libraries (/lib, /usr/lib) from FreeBSD $ver-RELEASE's base.txz
+         |(https://download.freebsd.org/releases/$a/$ver-RELEASE/), unmodified. FreeBSD is BSD-licensed, with
+         |some components under other licences (see freebsd-COPYRIGHT and each header's notice). Binaries built
+         |against it link FreeBSD's libc dynamically and run on FreeBSD $ver and later.
+         |Source: https://cgit.freebsd.org/src/ (tag release/$ver.0)""".stripMargin)
+
+  private def buildNetBsd(triple: String, arch: String, work: Path, out: Path): Unit =
+    val ver = pin("NETBSD_VERSION")
+    val a = bsdArch("netbsd", arch)
+    // base: /lib and /usr/lib's shared libraries, and the usr/include/machine symlink; comp: headers, crt objects,
+    // static libraries
+    val sets = List("base" -> List("./lib", "./usr/lib", "./usr/include/machine"), "comp" -> List("./usr/include", "./usr/lib")).map((set, members) =>
+      download(s"https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-$ver/$a/binary/sets/$set.tar.xz",
+        s"netbsd-$ver-$a-$set.tar.xz", pin(s"NETBSD_${set.toUpperCase}_${bsdShaKey(arch)}_SHA256")) -> members)
+    bsdSysroot(sets, work, out)
+    writeReadme(out, triple,
+      s"""Components: headers, crt objects and libraries (/lib, /usr/lib) from NetBSD $ver's base and comp sets
+         |(https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-$ver/$a/binary/sets/), unmodified. NetBSD is
+         |BSD-licensed, with some components under other licences: each file carries its own notice (the sets
+         |have no combined licence file; see https://www.netbsd.org/about/redistribution.html).
+         |Binaries built against it link NetBSD's libc dynamically and run on NetBSD $ver and later.
+         |Source: https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-$ver/source/sets/""".stripMargin)
+
+  private def buildOpenBsd(triple: String, arch: String, work: Path, out: Path): Unit =
+    val ver = pin("OPENBSD_VERSION")
+    val short = ver.replace(".", "")
+    val a = bsdArch("openbsd", arch)
+    val sets = List("base" -> List("./usr/lib"), "comp" -> List("./usr/include", "./usr/lib")).map((set, members) =>
+      download(s"https://cdn.openbsd.org/pub/OpenBSD/$ver/$a/$set$short.tgz",
+        s"openbsd-$ver-$a-$set$short.tgz", pin(s"OPENBSD_${set.toUpperCase}_${bsdShaKey(arch)}_SHA256")) -> members)
+    bsdSysroot(sets, work, out)
+    // OpenBSD's own linker picks the newest libfoo.so.X.Y for -lfoo, lld wants a libfoo.so: point one at it
+    val lib = out.resolve("usr/lib")
+    val versioned = "(lib.+)\\.so\\.(\\d+)\\.(\\d+)".r
+    val newest = list(lib).map(_.getFileName.toString).collect { case n @ versioned(base, maj, min) => (base, (maj.toInt, min.toInt), n) }
+      .groupBy(_._1).map { case (base, vs) => base -> vs.maxBy(_._2)._3 }
+    for (base, file) <- newest if !Files.exists(lib.resolve(s"$base.so"), java.nio.file.LinkOption.NOFOLLOW_LINKS) do
+      Files.createSymbolicLink(lib.resolve(s"$base.so"), Paths.get(file))
+    writeReadme(out, triple,
+      s"""Components: headers, crt objects and libraries (/usr/lib) from OpenBSD $ver's base and comp sets
+         |(https://cdn.openbsd.org/pub/OpenBSD/$ver/$a/), unmodified, plus unversioned libfoo.so symlinks for lld.
+         |OpenBSD is ISC/BSD-licensed, with some components under other licences: each file carries its own
+         |notice (see https://www.openbsd.org/policy.html).
+         |OpenBSD changes its libraries' ABI between releases: binaries built against this run on OpenBSD $ver.
+         |Source: https://cdn.openbsd.org/pub/OpenBSD/$ver/src.tar.gz, sys.tar.gz""".stripMargin)
+
+  // ---- android -------------------------------------------------------------
+
+  /** Android, as Termux builds for it (API level 24): the NDK's bionic headers and libraries as Termux
+   *  packages them. `ndk-sysroot` has the headers (every architecture's, so one is enough), `ndk-multilib`
+   *  the libraries (stubs of the system's libc.so, libm.so, libdl.so..., crt objects) and compiler-rt's
+   *  builtins for every architecture, and Termux's zlib the libz.so programs find in Termux's prefix. */
+  private def buildAndroid(triple: String, work: Path, out: Path): Unit =
+    val arch = triple.takeWhile(_ != '-')
+    val (ma, termuxArch, rtArch) = arch match
+      case "aarch64" => ("aarch64-linux-android", "aarch64", "aarch64")
+      case "x86_64" => ("x86_64-linux-android", "x86_64", "x86_64")
+      case "armv7a" => ("arm-linux-androideabi", "arm", "arm")
+      case other => die(s"sysroot build: no Android packages for $other")
+    val repo = "https://packages.termux.dev/apt/termux-main/pool/main"
+    val ndk = pin("TERMUX_NDK_VERSION")
+    def termuxDeb(path: String, file: String, sha: String, into: Path): Path =
+      unpackDeb(download(s"$repo/$path/$file", s"termux-$file", sha), into)
+      into.resolve("data/data/com.termux/files/usr")
+    val sysroot = termuxDeb("n/ndk-sysroot", s"ndk-sysroot_${ndk}_aarch64.deb", pin("TERMUX_NDK_SYSROOT_AARCH64_SHA256"), work.resolve("ndk-sysroot"))
+    val multilib = termuxDeb("n/ndk-multilib", s"ndk-multilib_${ndk}_all.deb", pin("TERMUX_NDK_MULTILIB_SHA256"), work.resolve("ndk-multilib"))
+    val zver = pin("TERMUX_ZLIB_VERSION")
+    val zlib = termuxDeb("z/zlib", s"zlib_${zver}_$termuxArch.deb", pin(s"TERMUX_ZLIB_${termuxArch.toUpperCase}_SHA256"), work.resolve("zlib"))
+    val usr = Files.createDirectories(out.resolve("usr"))
+    Files.move(sysroot.resolve("include"), usr.resolve("include"))
+    val lib = Files.createDirectories(usr.resolve("lib").resolve(ma))
+    for dir <- List(multilib.resolve(ma).resolve("lib"), multilib.resolve("opt/ndk-multilib").resolve(ma).resolve("lib")); f <- list(dir) do
+      copy(f, lib.resolve(f.getFileName))
+    // bionic has pthread, rt and util in libc: Termux's linker scripts, so -lpthread & co. link
+    for l <- List("pthread", "rt", "util") do Files.write(lib.resolve(s"lib$l.so"), "INPUT(-lc)\n".getBytes(UTF_8))
+    val builtins = s"libclang_rt.builtins-$rtArch-android.a"
+    copy(multilib.resolve("opt/ndk-multilib/cross-compiler-rt").resolve(builtins), out.resolve("resource/lib/linux").resolve(builtins))
+    // zlib (java.util.zip): Termux's own, shared (Termux has no static build), as programs in Termux find it
+    for h <- List("zlib.h", "zconf.h") do copy(zlib.resolve("include").resolve(h), usr.resolve("include").resolve(h))
+    for f <- list(zlib.resolve("lib")) if f.getFileName.toString.startsWith("libz.so") do
+      if Files.isSymbolicLink(f) then Files.createSymbolicLink(lib.resolve(f.getFileName), Files.readSymbolicLink(f))
+      else copy(f, lib.resolve(f.getFileName))
+    addLicense(out, zlib.resolve("share/doc/zlib/copyright"), "termux-zlib-copyright")
+    // POSIX named semaphores (sem_open: bionic has none, Termux's semaphore.h maps it to libandroid_sem_open), which
+    // Scala Native's GC uses: Termux's libandroid-posix-semaphore, MIT (from musl), linked statically. wordexp
+    // (posixlib's wordexp.h): libandroid-wordexp, GPL-2.0, so only its shared library, which Termux has.
+    val semVer = pin("TERMUX_POSIX_SEMAPHORE_VERSION")
+    val sem = termuxDeb("liba/libandroid-posix-semaphore", s"libandroid-posix-semaphore-static_${semVer}_$termuxArch.deb",
+      pin(s"TERMUX_POSIX_SEMAPHORE_STATIC_${termuxArch.toUpperCase}_SHA256"), work.resolve("semaphore"))
+    copy(sem.resolve("lib/libandroid-posix-semaphore.a"), lib.resolve("libandroid-posix-semaphore.a"))
+    val semDoc = termuxDeb("liba/libandroid-posix-semaphore", s"libandroid-posix-semaphore_${semVer}_aarch64.deb",
+      pin("TERMUX_POSIX_SEMAPHORE_AARCH64_SHA256"), work.resolve("semaphore-doc"))
+    addLicense(out, semDoc.resolve("share/doc/libandroid-posix-semaphore/copyright"), "termux-libandroid-posix-semaphore-copyright")
+    val wexpVer = pin("TERMUX_WORDEXP_VERSION")
+    val wexp = termuxDeb("liba/libandroid-wordexp", s"libandroid-wordexp_${wexpVer}_$termuxArch.deb",
+      pin(s"TERMUX_WORDEXP_${termuxArch.toUpperCase}_SHA256"), work.resolve("wordexp"))
+    copy(wexp.resolve("include/wordexp.h"), usr.resolve("include/wordexp.h"))
+    copy(wexp.resolve("lib/libandroid-wordexp.so"), lib.resolve("libandroid-wordexp.so"))
+    val bionicTag = pin("BIONIC_NOTICE_TAG")
+    addLicense(out, download(s"https://raw.githubusercontent.com/aosp-mirror/platform_bionic/$bionicTag/libc/NOTICE",
+      s"bionic-libc-NOTICE-$bionicTag", pin("BIONIC_NOTICE_SHA256")), "bionic-libc-NOTICE")
+    val rtVer = pin("LLVM_LICENSE_VERSION")
+    addLicense(out, download(s"https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$rtVer/compiler-rt/LICENSE.TXT",
+      s"compiler-rt-LICENSE-$rtVer.TXT", pin("COMPILER_RT_LICENSE_SHA256")), "llvm-LICENSE.TXT")
+    writeReadme(out, triple,
+      s"""Components (Termux packages from https://packages.termux.dev, Android NDK r$ndk, unmodified):
+         |  usr/include/**     the NDK's headers, from Termux's ndk-sysroot $ndk: bionic (BSD-style and Apache-2.0,
+         |                     see bionic-libc-NOTICE, from AOSP $bionicTag), libc++/libunwind (Apache-2.0 with
+         |                     LLVM Exceptions, see llvm-LICENSE.TXT) and Linux UAPI headers (GPL-2.0 WITH
+         |                     Linux-syscall-note).
+         |  usr/lib/$ma/  the NDK's libraries for API level 24 (stubs of the system's libraries, crt objects,
+         |                     libc++, libunwind), from Termux's ndk-multilib $ndk; libpthread/librt/libutil.so
+         |                     written by scalino (linker scripts: bionic has them in libc).
+         |  resource/lib/linux compiler-rt builtins (Apache-2.0 with LLVM Exceptions), from ndk-multilib.
+         |  zlib.h, zconf.h, libz.so  Termux's zlib $zver (zlib license, see termux-zlib-copyright).
+         |  libandroid-posix-semaphore.a  Termux's libandroid-posix-semaphore $semVer (MIT, from musl), linked statically.
+         |  wordexp.h, libandroid-wordexp.so  Termux's libandroid-wordexp $wexpVer (GPL-2.0), linked dynamically (only by
+         |                     programs that call wordexp), as Termux has it.
+         |Source: https://github.com/termux/termux-packages, https://android.googlesource.com/platform/bionic,
+         |https://github.com/llvm/llvm-project, https://zlib.net""".stripMargin)
 
   // ---- windows -------------------------------------------------------------
 
@@ -526,7 +792,7 @@ object SysrootBuild:
    *  static archives need, one line) when there are any. */
   def buildAddon(lib: String, triple: String, force: Boolean): Path =
     if !Sysroot.Addons.contains(lib) then die(s"sysroot build: unknown library '$lib', one of: ${Sysroot.Addons.keys.toList.sorted.mkString(", ")}")
-    if !Buildable.contains(triple) then die(s"sysroot build: unknown target '$triple', one of: ${Buildable.mkString(", ")}")
+    if !Sysroot.AddonTargets.contains(triple) then die(s"sysroot build: no $lib for $triple yet, only for ${Sysroot.AddonTargets.mkString(", ")}")
     val dest = Sysroot.addonDir(lib, triple)
     if Files.isDirectory(dest) && !force then return dest
     Files.createDirectories(Sysroot.cacheRoot)
