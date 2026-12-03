@@ -601,3 +601,31 @@ index 39cf92a91..6c26adddc 100644
  // these CRTs already offer:
  //    asctime(), asctime_r(), gmtime_r(), localtime_r(), tzset()
  // so we just alias the “secure” names to the POSIX names
+diff --git a/nativelib/src/main/resources/scala-native/stackOverflowGuards.c b/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
+index 0e9cbe041..4244b8827 100644
+--- a/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
++++ b/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
+@@ -7,6 +7,7 @@
+ #include <sys/mman.h>
+ #include <signal.h>
+ #include <unistd.h>
++#include <errno.h>
+ #endif
+ 
+ #include "string_constants.h"
+@@ -186,6 +187,15 @@ static void setupStackOverflowGuards() {
+     assert(currentThreadInfo.stackGuardPage > currentThreadInfo.stackTop);
+     assert(currentThreadInfo.stackGuardPage < currentThreadInfo.stackBottom);
+ 
++    // OpenBSD makes the main thread's stack immutable (mimmutable, 7.3+), so
++    // the guard can't be set there: run without it. An overflow then hits the
++    // kernel's own guard (SIGSEGV) instead of throwing StackOverflowError.
++    if (mprotect(stackGuardStart(), stackGuardLength(), PROT_NONE) == -1 &&
++        errno == EPERM) {
++        currentThreadInfo.stackGuardPage = NULL;
++        currentThreadInfo.stackGuardLow = NULL;
++        return;
++    }
+     protectStackGuardPage();
+ }
+ 
