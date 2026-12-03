@@ -2,6 +2,39 @@
 
 What changed in each scalino release. The section for a version is the body of its GitHub release.
 
+## v0.0.36 (unreleased)
+
+### New targets from Scala Native 0.5.13
+
+`--native-target-triple` takes 20 more triples, and `scalino sysroot build` assembles a sysroot for each, so they all link from any host:
+
+- Linux on RISC-V (`riscv64-unknown-linux-musl`, and `-gnu` with Debian 13's glibc 2.41), 32-bit x86 (`i686-unknown-linux-gnu`) and 32-bit ARM (`armv7-unknown-linux-gnueabihf`, and `armv6-unknown-linux-gnueabihf` for the Raspberry Pi 1 and Zero).
+- Android, as programs for [Termux](https://termux.dev): `aarch64-linux-android`, `x86_64-linux-android`, `armv7a-linux-androideabi`. Android 7 (API level 24) or later.
+- FreeBSD 14.4, NetBSD 10.1 and OpenBSD 8.0, on x86_64 and aarch64. The first build downloads the release sets (160 MB for FreeBSD, 125 MB for NetBSD, 650 MB for OpenBSD) and keeps only headers and libraries.
+- iOS, tvOS and watchOS, including the simulators, from the same headers and stubs as the macOS sysroot. The binaries are plain executables that `xcrun simctl spawn` runs; an app bundle and code signing are still Xcode's job.
+
+There is no 32-bit musl target: musl's `time_t` is 64-bit everywhere and Scala Native's POSIX bindings assume a C `long`. The static C libraries (OpenSSL and the rest) are still only for the eight earlier targets. On NetBSD, exceptions have no stack traces, as in Scala Native.
+
+The Linux and Android binaries are tested under QEMU and in Termux's Docker image, the BSD ones in a VM and the iOS ones in the simulator. Getting the 32-bit targets to run took three fixes: links add `-latomic`, `new UInt(x)` no longer recurses forever, and the GC no longer takes every pointer above 2 GB for a tagged integer and frees what it points to.
+
+### Fixes
+
+- `getClass` on a boxed `Int`, `Char`, `Boolean` and the other small boxes crashed with a segfault since v0.0.35, and `synchronized` on one was not refused. scalino-dotc hit it on neotype's `comptime('b'.toUpper)`.
+- `scalino test` no longer overwrites the main build's classes, so the next `scalino run` doesn't recompile everything.
+- The compiler runs on a 512 MB stack. Inlining in magnolia on a case class with 254 fields overflowed the 8 MB main thread.
+- The heap the GC reserves at startup stays within half the data size limit (`ulimit -d`). On OpenBSD, whose default limit is below the RAM, every program used to exit with "Failed to allocate heap space".
+
+### Language server
+
+- Typing no longer leaves go-to-definition waiting behind a typecheck for every keystroke. The server skips requests the editor cancelled, and semantic tokens, inlay hints, code actions and highlights that a newer edit made stale are answered with `ContentModified` instead of being computed.
+- Definition and hover now work on a case class without a companion, on enum cases and their parameters, on the right-hand side of `val (a, b) = ...`, on the first letter of a `derives` type and on `private[pkg]` qualifiers. `C()` on a class from a file you haven't opened no longer reports "Expected a term, but found a type".
+- The server no longer keeps about 50 MB per edit, completion after a keyword no longer builds a new compiler each time, and inlay hints no longer compute a full scope for every hint.
+- The server recovers from `OutOfMemoryError` and `StackOverflowError` in the compiler instead of going silent, and starts a fresh compiler when idle after 300 edits.
+
+### Macros
+
+The macro interpreter handles more of what libraries do in their macros: closures of up to 8 parameters, `Symbol#tree`, `reflectiveSelectable`, higher-order and name-based extractor patterns, type parameters known only through a `Type` given or context bound, union and intersection type tests, and objects that implement members of their parent class. In the community build, scala-yaml, borer, shapeless3, sourcecode, pprint, tapir, magnolia and ducktape now pass.
+
 ## v0.0.35 (2026-11-28)
 
 ### Code coverage
