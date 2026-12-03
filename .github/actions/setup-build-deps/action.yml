@@ -20,14 +20,16 @@ runs:
 
     # Not the action's `apps`: Maven Central answers a burst of runners with 429s (seen on several jobs of
     # one run), and the action doesn't retry.
-    - name: Install cs and sbt
+    # Not cs itself: an installed cs is a script next to a .cs.aux binary, and build/06-package.sh copies
+    # `command -v cs` into dist/, so that has to stay the action's own single-file cs.
+    - name: Install sbt
       shell: bash
       run: |
         # what the action does for `apps`: ~/cs/bin, exported as COURSIER_BIN_DIR and put on the PATH
         dir="$HOME/cs/bin"
         if [ "$RUNNER_OS" = Windows ]; then dir="$(cygpath -w "$dir")"; fi
         for i in 1 2 3 4 5; do
-          cs install --contrib --install-dir "$dir" cs sbt && break
+          cs install --contrib --install-dir "$dir" sbt && break
           [ "$i" = 5 ] && exit 1
           echo "cs install failed, retrying in $((i * 30))s" >&2
           sleep $((i * 30))
