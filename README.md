@@ -597,7 +597,7 @@ process, so the program is parsed only once.
 | `armv6-unknown-linux-gnueabihf` | any host | a sysroot (Raspbian 11's glibc 2.31), for the Raspberry Pi 1 and Zero |
 | `aarch64-linux-android`, `x86_64-linux-android`, `armv7a-linux-androideabi` | any host | a sysroot; the binaries run in [Termux](https://termux.dev), Android 7 (API level 24) or later |
 | `x86_64-unknown-freebsd`, `aarch64-unknown-freebsd` | any host | a sysroot (FreeBSD 14.4); runs on 14.4 and later |
-| `x86_64-unknown-netbsd`, `aarch64-unknown-netbsd` | any host | a sysroot (NetBSD 10.1); runs on 10.1 and later |
+| `x86_64-unknown-netbsd`, `aarch64-unknown-netbsd` | any host | a sysroot (NetBSD 10.1); runs on 10.1 and later. Exceptions have no stack traces, as in Scala Native |
 | `x86_64-unknown-openbsd`, `aarch64-unknown-openbsd` | any host | a sysroot (OpenBSD 8.0); runs on OpenBSD 8.0 only, as OpenBSD changes its ABI every release |
 | `aarch64-apple-ios`, `aarch64-apple-tvos`, and `-simulator` variants (also `x86_64-apple-ios-simulator`, `aarch64-apple-watchos-simulator`) | any host | a sysroot, like macOS's; iOS 16, tvOS 16, watchOS 9 or later |
 

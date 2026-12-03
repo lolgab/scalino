@@ -7,7 +7,8 @@ import scala.collection.mutable
 @main def stress(): Unit =
   println(s"os=${System.getProperty("os.name")} arch=${System.getProperty("os.arch")} 32bit=${scala.scalanative.meta.LinktimeInfo.is32BitPlatform}")
   try throw new IllegalStateException("boom")
-  catch case e: IllegalStateException => assert(e.getStackTrace.nonEmpty, "no stack trace")
+  // Scala Native has no stack traces on NetBSD (its libc and signal trampoline lack CFI, see posix/unwind.c)
+  catch case e: IllegalStateException => assert(e.getStackTrace.nonEmpty || System.getProperty("os.name") == "NetBSD", "no stack trace")
   def deep(n: Int): Int = if n == 0 then 0 else 1 + deep(n - 1)
   assert(deep(20000) == 20000)
   val total = new AtomicLong

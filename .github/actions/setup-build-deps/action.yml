@@ -16,7 +16,24 @@ runs:
     - name: Set up coursier
       uses: coursier/setup-action@v1
       with:
-        apps: cs sbt
+        apps: ''
+
+    # Not the action's `apps`: Maven Central answers a burst of runners with 429s (seen on several jobs of
+    # one run), and the action doesn't retry.
+    - name: Install cs and sbt
+      shell: bash
+      run: |
+        # what the action does for `apps`: ~/cs/bin, exported as COURSIER_BIN_DIR and put on the PATH
+        dir="$HOME/cs/bin"
+        if [ "$RUNNER_OS" = Windows ]; then dir="$(cygpath -w "$dir")"; fi
+        for i in 1 2 3 4 5; do
+          cs install --contrib --install-dir "$dir" cs sbt && break
+          [ "$i" = 5 ] && exit 1
+          echo "cs install failed, retrying in $((i * 30))s" >&2
+          sleep $((i * 30))
+        done
+        echo "COURSIER_BIN_DIR=$dir" >> "$GITHUB_ENV"
+        echo "$dir" >> "$GITHUB_PATH"
 
     - name: Install clang (Linux)
       if: runner.os == 'Linux'
