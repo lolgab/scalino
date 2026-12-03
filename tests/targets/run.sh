@@ -22,12 +22,19 @@ apple=(aarch64-apple-ios aarch64-apple-ios-simulator x86_64-apple-ios-simulator 
 triples=(${TRIPLES:-${linux[*]} ${android[*]} ${bsd[*]} ${apple[*]}})
 
 rm -rf "$out"
-"$scalino" package tests/targets/Stress.scala tests/cross/Zip.scala --main-class stress,zipRoundTrip \
-  --native-target-triple "$(IFS=,; echo "${triples[*]}")" -o "$out"
-# package names the outputs <main>-<triple> only for several triples
-if [[ ${#triples[@]} == 1 ]]; then
-  for m in stress zipRoundTrip; do mv "$out/$m" "$out/$m-${triples[0]}"; done
-fi
+mkdir -p "$out"
+# A few triples per `package`: one linkdriver process linking all 40 binaries got a 16 GB CI runner
+# shut down at the 38th.
+batch=4
+for ((i = 0; i < ${#triples[@]}; i += batch)); do
+  part=("${triples[@]:i:batch}")
+  "$scalino" package tests/targets/Stress.scala tests/cross/Zip.scala --main-class stress,zipRoundTrip \
+    --native-target-triple "$(IFS=,; echo "${part[*]}")" -o "$out"
+  # package names the outputs <main>-<triple> only for several triples
+  if [[ ${#part[@]} == 1 ]]; then
+    for m in stress zipRoundTrip; do mv "$out/$m" "$out/$m-${part[0]}"; done
+  fi
+done
 
 check() { # <file> <pattern in `file` output>
   local f="$out/$1" desc

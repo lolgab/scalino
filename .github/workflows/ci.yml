@@ -629,7 +629,10 @@ jobs:
       - name: New targets -- link each from Linux, run the Linux and Android ones
         if: matrix.test == 'targets'
         shell: bash
-        run: tests/targets/run.sh dist/scalino target-out
+        # the memory/disk log leaves a trace if the runner gets killed again (it was, at the 38th link)
+        run: |
+          nohup ./build/ci-memlog.sh >&2 &
+          tests/targets/run.sh dist/scalino target-out
 
   # The BSD binaries run in a VM: linked on Linux (like the targets smoke test), run by vmactions.
   bsd:
