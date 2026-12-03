@@ -139,6 +139,12 @@ lsp_link() {
   rm -rf "$LINK_WORK"
   mkdir -p "$LINK_WORK"
   LINK_ENV=("$@")
+  # GC_TIME_RATIO at link time becomes the binary's default (the Scala Native build reads the GC
+  # settings' variables). The stock 0.05 grows the heap whenever a collection takes over 5% of
+  # the time since the previous one; the presentation compiler's live set (~0.5 GB on a 25k-line
+  # project) is slow to mark, so its heap grew ~10% per collection for as long as the editor
+  # stayed open (3 GB+ while the live set stayed ~0.6 GB). The runtime variable still overrides.
+  GC_TIME_RATIO="${SCALINO_LSP_GC_TIME_RATIO:-0.25}" \
   linkdriver_run \
     "$LSP_LINK_CP" \
     "$(to_native_path "$LINK_WORK")" \

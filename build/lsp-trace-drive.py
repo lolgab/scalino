@@ -239,6 +239,15 @@ def main():
             if n:
                 diags[n["params"]["uri"]] = n["params"]["diagnostics"]
         print(f"got diagnostics for {len(diags)}/3 files")
+        # The fixture compiles cleanly. Main.scala's `Counter()` is a constructor-proxy call to a
+        # class in a file never opened here, which the PC late-compiles from its source path: it
+        # used to fail with "Expected a term, but found a type: Counter" (patches/scala3-0067),
+        # leaving everything typed from `c` symbol-less (no definition/hover).
+        for u, ds in diags.items():
+            for d in ds:
+                if d.get("severity") == 1:
+                    print(f"  unexpected error in {os.path.basename(u)}:{d['range']['start']['line'] + 1}: {d['message']}")
+                    ok = False
 
         main_lines = main_text.splitlines()
         hover_line = col = None
@@ -255,6 +264,31 @@ def main():
         resp, elapsed = client.request("textDocument/definition", {"textDocument": {"uri": main_uri}, "position": {"line": hover_line, "character": col}})
         show("definition(distance)", resp, elapsed)
         ok = ok and resp is not None and 'error' not in resp
+
+        section("definition(Counter) -- constructor-proxy call to a class in a never-opened file")
+        cline = next(i for i, l in enumerate(main_lines) if "Counter(" in l)
+        resp, elapsed = client.request("textDocument/definition", {"textDocument": {"uri": main_uri}, "position": {"line": cline, "character": main_lines[cline].index("Counter(") + 2}})
+        show("definition(Counter)", resp, elapsed)
+        targets = [loc["uri"] for loc in (resp or {}).get("result") or []]
+        print(f"  -> {targets}")
+        ok = ok and any(t.endswith("Counter.scala") for t in targets)
+
+        section("definition+hover on declaration names (case class without companion, enum case with one)")
+        kinds_path = os.path.join(project, "Kinds.scala")
+        kinds_uri = uri(kinds_path)
+        with open(kinds_path) as f: kinds_text = f.read()
+        client.notify("textDocument/didOpen", {"textDocument": {"uri": kinds_uri, "languageId": "scala", "version": 1, "text": kinds_text}})
+        kinds_lines = kinds_text.splitlines()
+        for decl, name in [("case class Tag", "Tag"), ("case Red", "Red"), ("Small, Medium", "Medium"), ("(Tag(\"a\")", "Tag")]:
+            kl = next(i for i, l in enumerate(kinds_lines) if decl in l)
+            kpos = {"line": kl, "character": kinds_lines[kl].index(decl) + decl.index(name) + 1}
+            dresp, delapsed = client.request("textDocument/definition", {"textDocument": {"uri": kinds_uri}, "position": kpos})
+            hresp, _ = client.request("textDocument/hover", {"textDocument": {"uri": kinds_uri}, "position": kpos})
+            show(f"definition({name})", dresp, delapsed)
+            dlocs = (dresp or {}).get("result") or []
+            hov = (hresp or {}).get("result")
+            print(f"  {name}: {len(dlocs)} location(s), hover {'present' if hov else 'MISSING'}")
+            ok = ok and len(dlocs) > 0 and bool(hov)
 
         gline = gcol = None
         for i, l in enumerate(main_lines):

@@ -9,3 +9,6 @@
 
   val o = Point.origin
   println(o)
+
+  val c = Counter()
+  println(c.inc())

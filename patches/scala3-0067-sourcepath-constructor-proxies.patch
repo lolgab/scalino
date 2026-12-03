@@ -1,0 +1,40 @@
+diff --git a/compiler/src/dotty/tools/dotc/typer/Namer.scala b/compiler/src/dotty/tools/dotc/typer/Namer.scala
+index 18637fe4..a236e596 100644
+--- a/compiler/src/dotty/tools/dotc/typer/Namer.scala
++++ b/compiler/src/dotty/tools/dotc/typer/Namer.scala
+@@ -430,14 +430,32 @@ class Namer { typer: Typer =>
+     */
+   def invalidateCompanions(pkg: Symbol, xstats: List[untpd.Tree])(using Context): Unit = {
+     val definedNames = xstats collect { case stat: NameTree => stat.name }
+-    def invalidate(name: TypeName) =
++    def invalidate(className: TypeName) = {
++      val name = className.moduleClassName
+       if (!(definedNames contains name)) {
+         val member = pkg.info.decl(name).asSymDenotation
+-        if (member.isClass && !(member.is(Package))) member.markAbsent()
++        if (member.isClass && !(member.is(Package))) {
++          // A file late-compiled from the source path (`-sourcepath`, the presentation compiler's
++          // sibling files) had its classes entered with a placeholder companion by
++          // `SymbolLoaders.enterToplevelsFromSource`, and that placeholder may be what is being
++          // completed right now (a reference `C()` to a class without a companion object).
++          // `addAbsentCompanions` doesn't enter a constructor proxy for it (the file isn't one of
++          // `ctx.run.files`), so marking it absent would leave `C()` with "Expected a term, but
++          // found a type". Turn the placeholder into the constructor proxy instead, as
++          // `SymbolLoader.complete` does for classes loaded from TASTy or class files (including
++          // clearing `Touched`, so the proxy's own completer doesn't see a cycle).
++          val cls = pkg.info.decl(className).symbol
++          if (lateCompile && !member.isCompleted && needsConstructorProxies(cls)) {
++            makeConstructorCompanion(member.sourceModule.asTerm, cls.asClass)
++            member.resetFlag(Touched)
++          }
++          else member.markAbsent()
++        }
+       }
++    }
+     xstats foreach {
+       case stat: TypeDef if stat.isClassDef =>
+-        invalidate(stat.name.moduleClassName)
++        invalidate(stat.name.asTypeName)
+       case _ =>
+     }
+   }

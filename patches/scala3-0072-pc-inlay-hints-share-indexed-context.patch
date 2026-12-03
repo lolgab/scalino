@@ -1,0 +1,30 @@
+diff --git a/presentation-compiler/src/main/dotty/tools/pc/PcInlayHintsProvider.scala b/presentation-compiler/src/main/dotty/tools/pc/PcInlayHintsProvider.scala
+index 115f4f26..f39e972d 100644
+--- a/presentation-compiler/src/main/dotty/tools/pc/PcInlayHintsProvider.scala
++++ b/presentation-compiler/src/main/dotty/tools/pc/PcInlayHintsProvider.scala
+@@ -194,13 +194,24 @@ class PcInlayHintsProvider(
+         }
+       case _ => withClosingLabels
+ 
++  private val indexedContexts = collection.mutable.HashMap.empty[Symbol, IndexedContext]
++
+   private def toLabelParts(
+       tpe: Type,
+       pos: SourcePosition
+   ): List[LabelPart] =
+     val tpdPath = Interactive.pathTo(unit.tpdTree, pos.span)
+     val newctx = driver.currentCtx.fresh.setCompilationUnit(unit)
+-    val indexedCtx = IndexedContext(pos, tpdPath, newctx)
++    // An IndexedContext computes every name in scope (all members of every import): per hint,
++    // that was most of an inlay request (seconds on a large file). Share one per enclosing method
++    // or class (lambdas included in theirs); a type defined locally between two hints of the same
++    // method may then print unshortened in the later one.
++    val scopeOwner = tpdPath.collectFirst {
++      case d: MemberDef
++          if d.symbol.exists && !d.symbol.isAnonymousFunction && (d.symbol.isClass || d.symbol.is(Flags.Method)) =>
++        d.symbol
++    }.getOrElse(NoSymbol)
++    val indexedCtx = indexedContexts.getOrElseUpdate(scopeOwner, IndexedContext(pos, tpdPath, newctx))
+     import indexedCtx.ctx
+     val printer = ShortenedTypePrinter(
+       symbolSearch

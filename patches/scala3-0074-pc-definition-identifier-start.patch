@@ -1,0 +1,29 @@
+diff --git a/presentation-compiler/src/main/dotty/tools/pc/PcDefinitionProvider.scala b/presentation-compiler/src/main/dotty/tools/pc/PcDefinitionProvider.scala
+--- a/presentation-compiler/src/main/dotty/tools/pc/PcDefinitionProvider.scala
++++ b/presentation-compiler/src/main/dotty/tools/pc/PcDefinitionProvider.scala
+@@ -77,11 +77,22 @@
+   private def fallbackToUntyped(pos: SourcePosition, uri: URI)(
+       using ctx: Context
+   ) =
+-    lazy val untpdPath = NavigateAST
+-      .untypedPath(pos.span)
++    def untpdSymbols(span: Span) = NavigateAST
++      .untypedPath(span)
+       .collect { case t: untpd.Tree => t }
++      .headOption.map(_.symbol).toList.filter(_.exists)
+ 
+-    definitionsForSymbols(untpdPath.headOption.map(_.symbol).toList, uri, pos)
++    // On the first character of an identifier (a click on its first letter), the untyped path
++    // ends at the enclosing tree, e.g. the template for `derives Show`: look one character in.
++    val content = pos.source.content()
++    val start = pos.span.start
++    val onIdentStart =
++      start + 1 < content.length && Character.isUnicodeIdentifierStart(content(start)) &&
++        (start == 0 || !Character.isUnicodeIdentifierPart(content(start - 1)))
++    val symbols = untpdSymbols(pos.span) match
++      case Nil if onIdentStart => untpdSymbols(Span(start + 1))
++      case syms => syms
++    definitionsForSymbols(symbols, uri, pos)
+ 
+   private def findDefinitions(
+       path: List[Tree],

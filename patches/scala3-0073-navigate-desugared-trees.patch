@@ -1,0 +1,38 @@
+diff --git a/compiler/src/dotty/tools/dotc/ast/NavigateAST.scala b/compiler/src/dotty/tools/dotc/ast/NavigateAST.scala
+index 861db55b..90775ec3 100644
+--- a/compiler/src/dotty/tools/dotc/ast/NavigateAST.scala
++++ b/compiler/src/dotty/tools/dotc/ast/NavigateAST.scala
+@@ -5,7 +5,9 @@ import core.Contexts.*
+ import core.Decorators.*
+ import core.StdNames
+ import util.Spans.*
+-import Trees.{Closure, MemberDef, DefTree, WithLazyFields}
++import Trees.{Closure, MemberDef, DefTree, WithLazyFields, TypeDef, Template}
++import core.Flags
++import core.Symbols.*
+ import dotty.tools.dotc.core.Types.AnnotatedType
+ import dotty.tools.dotc.core.Types.ImportType
+ import dotty.tools.dotc.core.Types.Type
+@@ -163,6 +165,22 @@ object NavigateAST {
+       else {
+         p match {
+           case t: untpd.TypeTree => unpackAnnotations(t.typeOpt, path)
++          // `val (a, b) = (x, y)` is typed as `val a = x; val b = y`, each val spanning only its
++          // name: its right-hand side keeps its own source span, outside the val's, and was
++          // unreachable (no hover, highlight or references inside it).
++          case vd: untpd.ValDef
++              if vd.span.exists && vd.rhs.span.exists && vd.rhs.span.contains(span) && !vd.span.contains(vd.rhs.span) =>
++            childPath(Iterator(vd.rhs), vd :: path)
++          // An enum's cases are moved into its companion object; when the source has one, that
++          // object's tree spans only what was written in it, not the cases.
++          case td: TypeDef[?]
++              if td.hasType && td.span.exists && td.symbol.is(Flags.ModuleClass)
++                && td.symbol.companionClass.is(Flags.Enum) =>
++            td.rhs match
++              case tmpl: Template[?] =>
++                val inside = tmpl.body.iterator.filter(stat => stat.span.exists && stat.span.contains(span))
++                if inside.hasNext then childPath(inside, tmpl :: td :: path) else path
++              case _ => path
+           case _ => path
+         }
+       }

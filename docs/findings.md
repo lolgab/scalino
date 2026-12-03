@@ -2916,3 +2916,83 @@ Central Portal (`/api/v1/publisher/upload`, then `/status` until `PUBLISHING`/`V
 - **gpg on macOS and long temp paths.** gpg-agent puts its socket in `GNUPGHOME`, and a Unix socket
   path is limited to ~104 bytes. With a throwaway home under macOS's `$TMPDIR` (`/var/folders/...`)
   the import failed with "can't connect to the gpg-agent: File name too long", so it lives in `/tmp`.
+
+## scalino-lsp robustness pass on a 25k-line project (patches scala3-0067 to 0073, 2026-12-03)
+
+Started from a report against `../data-centric` (115 files in one package): go-to-definition on
+`Signing(...)` in `src/Spec.scala` "hangs forever". Two things were going on, and looking for them
+turned up more, so `build/lsp-fuzz.py` now drives the server the way VS Code does (full-text
+`didChange` per keystroke, then semanticTokens/inlayHint/codeAction/documentHighlight for the new
+version, completion after `.`, `$/cancelRequest` for the previous keystroke's requests), sweeps
+definition and hover over every identifier, and checks the server recovers after each edit
+scenario. It caps the server's RSS (`--rss-limit-mb`, 5 GB by default): one uncapped run swapped a
+16 GB machine into a reboot.
+
+Upstream bugs here were confirmed against the published scala3 3.10.0 jars on a JVM (a small
+harness driving `RawScalaPresentationCompiler` like `PcLanguageServer` does, with the vendor files
+compiled into an overlay directory in front of the jars). Native stacks don't unwind past the hot
+compiler frames, so the JVM is where these were debugged; JFR's OldObjectSample with
+`path-to-gc-roots=true` found the leaks.
+
+- **Constructor proxies of source-path classes (0067, upstream).** `C()` for a class without a
+  companion object, defined in a file the editor hasn't opened, failed with "Expected a term, but
+  found a type: C". The PC late-compiles such files from its source path;
+  `Namer.invalidateCompanions` marked the placeholder companion `SymbolLoaders` had entered as
+  absent, and `addAbsentCompanions` skips late-compiled files. In Spec.scala that was `MemStore()`
+  and `Graph(store)`, so everything typed from `g` had no symbol: no definition anywhere inside the
+  lambdas below it. Same error from `dotc -sourcepath` (3.7.4 and 3.10.0). The placeholder now
+  becomes the constructor proxy, as `SymbolLoader.complete` does for TASTy/class files.
+- **The "hang" (0068).** One worker thread runs every request in order and `$/cancelRequest` was
+  ignored, so each keystroke queued a typecheck for each of four per-version requests; the queue
+  ran seconds behind and the heap reached 7 GB. Cancelled requests are now answered with
+  RequestCancelled without running, and semanticTokens/inlayHint/codeAction/documentHighlight
+  queued behind a newer edit of the same document get ContentModified.
+- **Declaration names (0069, upstream).** No definition, hover or highlight on the name of a case
+  class without a companion (the synthetic companion's tree has the class's span, so `pathTo`
+  lands in its `apply`), nor on enum cases of an enum that has an explicit companion (desugaring
+  moves the cases into that object, whose tree doesn't span them; with `case A, B, C` the path
+  also goes through a synthetic import). The qualifier of `private[pkg]` now hovers too.
+- **Memory leaks (0070, upstream).** About 51 MB kept per edit. `ClassDenotation.memberNames`
+  caches per `NameFilter` object (whatever `isStable` says), and `Completion.Completer` had its
+  own filter object per completer, so each completer became a key of the `memberNamesCache` of
+  every class it looked at, classpath classes included, which live as long as the driver. Inlay
+  hints build an `IndexedContext` (a full scope completion) per hint, so they leaked the most. One
+  shared filter now does the name lookup and the prefix is matched per name. Also,
+  `InteractiveDriver` kept one `ContextDocstrings` for all runs (and its comment expander's
+  caches), holding every run's source symbols and their trees; source-defined entries are now
+  dropped per run. And `ContextBase.magicHeaderCache` kept every `SourceFile` (each edit's full
+  text) even without `-Ymagic-offset-header`.
+- **A fresh compiler per keyword completion (0071, upstream).** When the completion prefix is
+  empty or a keyword (`val`, `if`, `new`, after `(`...), `CompletionProvider` compiles with a
+  `CURSOR` marker in a fresh `InteractiveDriver`, which reloads the classpath and re-typechecks
+  every source-path file the scope touches: 3-5 s on the JVM per request here. One such driver is
+  now kept and reused (0.1-0.3 s).
+- **Inlay hints (0072).** One `IndexedContext` per enclosing method or class instead of per hint:
+  1-4.5 s to 0.1-0.3 s on the JVM for a ±80-line range, same hints.
+- **Trees `pathTo` couldn't reach (0073, upstream).** `val (a, b) = (x, y)` is typed as `val a =
+  x; val b = y`, each val spanning only its name, so `NavigateAST.pathTo` never reached the
+  right-hand sides: no hover/highlight there. And the parameters of enum cases (`case
+  Str(value: String)`) of an enum with an explicit companion object, whose tree doesn't span the
+  cases moved into it.
+- **First letter of a `derives` type (0074).** Definition on the first character of `ReadWriter`
+  in `enum E derives ReadWriter` (a click on its first letter) found nothing: the untyped path
+  ended at the template. It now retries one character in.
+- **GC growth.** With the leaks fixed the native live set plateaus around 0.5-0.6 GB, but the heap
+  still grew ~10% per collection: the default `GC_TIME_RATIO` (0.05) grows the heap when a
+  collection takes over 5% of the time since the previous one, and marking this live set is slow.
+  The LSP is now linked with `GC_TIME_RATIO=0.25` (`SCALINO_LSP_GC_TIME_RATIO` changes it; the
+  runtime variable still overrides). A completion replay that grew past 3 GB now stays near 2 GB.
+- **PcLanguageServer.** After an OutOfMemoryError or StackOverflowError the PCs are dropped and
+  rebuilt on the next request (before, every later request failed or hung). After 300 edits the
+  PC is recycled once the editor has been idle for 15 s, as it already was after 50 completions:
+  a little of each run still stays (about 2 MB per edit in a JVM replay, in caches that look
+  legitimate one by one). selectionRange on an empty file, and signatureHelp in half-typed code
+  (documentation as an `Either` holding null), threw NPEs. A position past the end
+  of its line stays on that line, a request for an unopened file reads it from disk, failures in
+  the debounced diagnostics run are logged, and prepareRename answers for non-local symbols
+  defined in source (the PC only prepares local renames; `rename` already handled the rest).
+
+Not done: completion still forces loading and typechecking every file of the package the first
+time (InteractiveDriver forces `-Yretain-trees`, so late-compiled files are typechecked eagerly).
+Typechecking them lazily would need the macro interpreter, which reads `defTree`s of helpers in
+other files, to trigger it on demand. Also `private[pkg]` qualifiers resolve to nothing.

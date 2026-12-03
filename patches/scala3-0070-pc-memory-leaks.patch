@@ -1,0 +1,129 @@
+diff --git a/compiler/src/dotty/tools/dotc/interactive/Completion.scala b/compiler/src/dotty/tools/dotc/interactive/Completion.scala
+--- a/compiler/src/dotty/tools/dotc/interactive/Completion.scala
++++ b/compiler/src/dotty/tools/dotc/interactive/Completion.scala
+@@ -55,6 +55,13 @@
+   private object logger:
+     def warning(msg: String): Unit = System.err.println(s"[warning] $msg")
+     def fine(msg: String): Unit = System.err.println(s"[fine] $msg")
++
++  /** Names that can be completions at all, whatever the prefix typed. One shared filter: see
++   *  `Completer.accessibleMembers`. */
++  private object completionNamesFilter extends NameFilter:
++    def apply(pre: Type, name: Name)(using Context): Boolean =
++      !name.isConstructorName && name.toTermName.info.kind == SimpleNameKind
++    def isStable = true
+ 
+   def scopeContext(pos: SourcePosition, tpdPath: List[tpd.Tree], completionContext: Context)(using Context): CompletionResult =
+     inContext(completionContext):
+@@ -693,7 +700,7 @@
+      */
+     private def include(denot: SingleDenotation, nameInScope: Name)(using Context): Boolean =
+       matches(nameInScope) &&
+-      completionsFilter(NoType, nameInScope) &&
++      completionsFilter(nameInScope) &&
+       (mode.is(Mode.Lazy) || isValidCompletionSymbol(denot.symbol, mode, isNew))
+ 
+     private def extractRefinements(site: Type)(using Context): Seq[SingleDenotation] =
+@@ -722,7 +729,11 @@
+         catch
+           case ex: TypeError =>
+ 
+-      val members = site.memberDenots(completionsFilter, appendMemberSyms).collect {
++      // The prefix match is applied per name rather than in the NameFilter: member names are
++      // cached per filter object in every class visited (classpath classes included, which live
++      // as long as the compiler), so a filter per completer kept each completer, and its whole
++      // scope map, alive: tens of MB per edit in a long presentation-compiler session.
++      val members = site.memberDenots(completionNamesFilter, (name, buf) => if matches(name) then appendMemberSyms(name, buf)).collect {
+         case mbr if include(mbr, mbr.name)
+                     && (mode.is(Mode.Lazy) || mbr.symbol.isAccessibleFrom(site)) => mbr
+       }
+@@ -751,10 +762,8 @@
+       Set.empty
+ 
+     /** Filter for names that should appear when looking for completions. */
+-    private object completionsFilter extends NameFilter:
+-      def apply(pre: Type, name: Name)(using Context): Boolean =
+-        !name.isConstructorName && name.toTermName.info.kind == SimpleNameKind && matches(name)
+-      def isStable = true
++    private def completionsFilter(name: Name)(using Context): Boolean =
++      completionNamesFilter(NoType, name) && matches(name)
+ 
+     extension (denotations: Seq[SingleDenotation])
+       def groupByName(using Context): CompletionMap = denotations.groupBy(_.name)
+diff --git a/compiler/src/dotty/tools/dotc/util/SourceFile.scala b/compiler/src/dotty/tools/dotc/util/SourceFile.scala
+--- a/compiler/src/dotty/tools/dotc/util/SourceFile.scala
++++ b/compiler/src/dotty/tools/dotc/util/SourceFile.scala
+@@ -37,6 +37,10 @@
+       case _ => sourceFile.atSpan(span)
+ 
+   private def lookupMagicHeader(sourceFile: SourceFile)(using Context): MagicHeaderInfo =
++    // Without -Ymagic-offset-header there is nothing to look up. Caching `NoHeader` anyway kept
++    // every SourceFile ever positioned reachable from the ContextBase: in a presentation
++    // compiler, the full text of each edit, for the life of the driver.
++    if ctx.settings.YmagicOffsetHeader.value.isEmpty then return NoHeader
+     val cache = ctx.base.magicHeaderCache
+     cache.lookup(sourceFile) match
+       case null =>
+diff --git a/compiler/src/dotty/tools/dotc/core/Comments.scala b/compiler/src/dotty/tools/dotc/core/Comments.scala
+index ae6210f8..57395660 100644
+--- a/compiler/src/dotty/tools/dotc/core/Comments.scala
++++ b/compiler/src/dotty/tools/dotc/core/Comments.scala
+@@ -38,6 +38,20 @@ object Comments {
+ 
+     def addDocstring(sym: Symbol, doc: Option[Comment]): Unit =
+       doc.foreach(d => _docstrings.update(sym, d))
++
++    /** Drops the docstrings of symbols defined in source files rather than class or TASTy files.
++     *  An interactive driver keeps one `ContextDocstrings` for all its runs and re-reads the
++     *  comments of every source it compiles, each time for new symbols: without this, every
++     *  run's symbols (and through them their trees) stayed reachable from here. */
++    def dropSourceDefined()(using Context): Unit =
++      val stale = _docstrings.keysIterator.filter { sym =>
++        try
++          val file = sym.associatedFile
++          file == null || !file.ext.isScalaBinary
++        catch case scala.util.control.NonFatal(_) => true
++      }.toList
++      stale.foreach(_docstrings.remove)
++      templateExpander.dropSourceDefined()
+   }
+ 
+   /**
+@@ -193,6 +207,16 @@ object Comments {
+ 
+     private val cookedDocComments = MutableSymbolMap[String]()
+ 
++    /** See `ContextDocstrings.dropSourceDefined`. */
++    private[Comments] def dropSourceDefined()(using Context): Unit =
++      def sourceDefined(sym: Symbol) =
++        try
++          val file = sym.associatedFile
++          file == null || !file.ext.isScalaBinary
++        catch case scala.util.control.NonFatal(_) => true
++      cookedDocComments.keysIterator.filter(sourceDefined).toList.foreach(cookedDocComments.remove)
++      defs.keys.filter(sourceDefined).toList.foreach(defs.remove)
++
+     /** The raw doc comment of symbol `sym`, minus usecase and define sections, augmented by
+      *  missing sections of an inherited doc comment.
+      *  If a symbol does not have a doc comment but some overridden version of it does,
+diff --git a/compiler/src/dotty/tools/dotc/interactive/InteractiveDriver.scala b/compiler/src/dotty/tools/dotc/interactive/InteractiveDriver.scala
+index 5cd0381c..ab1c89c5 100644
+--- a/compiler/src/dotty/tools/dotc/interactive/InteractiveDriver.scala
++++ b/compiler/src/dotty/tools/dotc/interactive/InteractiveDriver.scala
+@@ -20,6 +20,7 @@ import config.*
+ import core.*, core.Decorators.*
+ import Contexts.*, Names.*, NameOps.*, Symbols.*, SymDenotations.*, Trees.*, Types.*
+ import Denotations.staticRef
++import core.Comments.ContextDoc
+ import classpath.*
+ import reporting.*
+ import util.*
+@@ -176,6 +177,8 @@ class InteractiveDriver(
+ 
+     val previousCtx = myCtx
+     try {
++      // Docstrings of the previous run's source symbols: this run reads them again for its own.
++      myInitCtx.property(ContextDoc).foreach(_.dropSourceDefined()(using myInitCtx))
+       val reporter =
+         new StoreReporter(null) with UniqueMessagePositions with HideNonSensicalMessages
+ 

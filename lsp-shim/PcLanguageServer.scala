@@ -55,6 +55,7 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
     var pc: RawScalaPresentationCompiler = null
     var factory: () => RawScalaPresentationCompiler = null
     var completionsSincePc = 0
+    var editsSincePc = 0
     var pendingRecycle: java.util.concurrent.ScheduledFuture[?] = null
   }
   /** Empty until the config is loaded; never empty afterwards. */
@@ -73,8 +74,24 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
       val deadline = System.currentTimeMillis() + 180000
       while (projects.isEmpty && warmupError == null && !unconfigured && System.currentTimeMillis() < deadline)
         thisServer.wait(deadline - System.currentTimeMillis())
-      if (unconfigured) empty else body
+      if (unconfigured) empty
+      else
+        try body
+        catch { case e: VirtualMachineError => discardPcs(e); throw e }
     }
+
+  /** After an OutOfMemoryError or StackOverflowError inside the presentation compiler its state
+   *  (half-entered symbols, a run's caches) can't be trusted, and every later request failed or
+   *  hung. Drop every project's PC: the next request builds a fresh one (`ensurePc`). */
+  private def discardPcs(cause: Throwable): Unit = {
+    System.err.println(s"scalino-lsp: $cause in the presentation compiler; starting a fresh one")
+    projects.foreach { p =>
+      p.pc = null
+      p.completionsSincePc = 0
+      if (p.pendingRecycle != null) { p.pendingRecycle.cancel(false); p.pendingRecycle = null }
+    }
+    System.gc()
+  }
   private val buffers: mutable.Map[URI, String] = mutable.Map.empty
 
   /** Debounces `didChange`: a compile per keystroke queued up behind the LSP's single lock and
@@ -356,6 +373,9 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
   private val pcRecycleIdleMillis = 15000L
   private val pcRecycleMinCompletions = 50
   private val pcRecycleMaxCompletions = 400
+  /** Edits (each a new run) before an idle recycle: a long session also keeps a little of each
+   *  run (classpath docstrings, context pools, caches keyed by symbols), and a fresh PC sheds it. */
+  private val pcRecycleMinEdits = 300
 
   private def recyclePc(project: Project): Unit = {
     if (project.factory == null || project.pc == null) return
@@ -369,8 +389,23 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
     }
     project.pc = fresh
     project.completionsSincePc = 0
+    project.editsSincePc = 0
     // Reclaim the old PC's heap now rather than at the next allocation-triggered cycle.
     System.gc()
+  }
+
+  /** Counts an edit towards an idle recycle (never an immediate one: it would stall typing). */
+  private def noteEdit(uri: URI): Unit = {
+    val project = projectFor(uri)
+    project.editsSincePc += 1
+    if (project.editsSincePc >= pcRecycleMinEdits) {
+      if (project.pendingRecycle != null) project.pendingRecycle.cancel(false)
+      val task: Runnable = () => thisServer.synchronized {
+        if (project.editsSincePc >= pcRecycleMinEdits || project.completionsSincePc >= pcRecycleMinCompletions) recyclePc(project)
+      }
+      project.pendingRecycle =
+        diagnosticsScheduler.schedule(task, pcRecycleIdleMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
   }
 
   private def noteCompletion(uri: URI): Unit = {
@@ -380,7 +415,7 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
     if (project.completionsSincePc >= pcRecycleMaxCompletions) recyclePc(project)
     else {
       val task: Runnable = () => thisServer.synchronized {
-        if (project.completionsSincePc >= pcRecycleMinCompletions) recyclePc(project)
+        if (project.completionsSincePc >= pcRecycleMinCompletions || project.editsSincePc >= pcRecycleMinEdits) recyclePc(project)
       }
       project.pendingRecycle =
         diagnosticsScheduler.schedule(task, pcRecycleIdleMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -412,11 +447,21 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
       idx = nl + 1
       line += 1
     }
-    math.min(idx + pos.character, text.length)
+    // A character past the end of its line (a client lagging behind an edit that shortened it)
+    // stays on that line instead of spilling into the next one.
+    val eol = text.indexOf('\n', idx)
+    math.min(idx + math.max(pos.character, 0), if (eol < 0) text.length else eol)
   }
 
+  /** The client's buffer, else (a request racing `didOpen`, or for a file it never opened) the
+   *  file on disk. */
   private def textOf(uri: URI): String =
-    buffers.getOrElse(uri, throw new IllegalStateException(s"no open buffer for $uri"))
+    buffers.getOrElse(uri, {
+      val onDisk =
+        if (uri.getScheme != "file") None
+        else try Some(new String(Files.readAllBytes(Paths.get(uri)), "UTF-8")) catch { case NonFatal(_) => None }
+      onDisk.getOrElse(throw new IllegalStateException(s"no open buffer for $uri"))
+    })
 
   private def offsetParams(uri: URI, pos: Position): CompilerOffsetParams = {
     val text = textOf(uri)
@@ -496,11 +541,17 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
    *  `MarkupContent`. */
   private def eitherToMarkupContent(e: JEither[String, l.MarkupContent]): MarkupContent =
     if (e == null) MarkupContent("plaintext", "")
-    else if (e.isLeft()) MarkupContent("plaintext", e.getLeft())
-    else { val mc = e.getRight(); MarkupContent(mc.getKind(), mc.getValue()) }
+    else if (e.isLeft()) MarkupContent("plaintext", Option(e.getLeft()).getOrElse(""))
+    else {
+      // The PC sometimes builds documentation as an Either holding null (seen on signatureHelp
+      // in half-typed code).
+      val mc = e.getRight()
+      if (mc == null) MarkupContent("plaintext", "")
+      else MarkupContent(Option(mc.getKind()).getOrElse("plaintext"), Option(mc.getValue()).getOrElse(""))
+    }
 
   private def eitherToString(e: JEither[String, ?]): String =
-    if (e == null) "" else if (e.isLeft()) e.getLeft() else String.valueOf(e.getRight())
+    if (e == null) "" else if (e.isLeft()) Option(e.getLeft()).getOrElse("") else Option(e.getRight()).map(String.valueOf).getOrElse("")
 
   def didOpen(params: DidOpenTextDocumentParams): Unit = guarded(()) {
     val document = params.textDocument
@@ -515,12 +566,21 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
     val change = params.contentChanges.head
     assert(change.range.isEmpty, "TextDocumentSyncKind.Incremental support is not implemented")
     buffers(uri) = change.text
+    if (projects.nonEmpty) noteEdit(uri)
     val version = bufferVersions.getOrElse(uri, 0L) + 1
     bufferVersions(uri) = version
     pendingDiagnostics.remove(uri).foreach(_.cancel(false))
     val task: Runnable = () => thisServer.synchronized {
       // Drop this compile if a newer edit landed: its own task publishes for the latest text.
-      if (bufferVersions.get(uri).contains(version)) publishDiagnosticsFor(uri, document.uri)
+      // A failure here has no response to carry it and the ScheduledFuture would swallow it:
+      // log it, or the editor silently keeps the previous version's diagnostics.
+      try if (bufferVersions.get(uri).contains(version)) publishDiagnosticsFor(uri, document.uri)
+      catch {
+        case e: VirtualMachineError => discardPcs(e)
+        case t: Throwable =>
+          System.err.println(s"scalino-lsp: diagnostics for $uri failed: $t")
+          t.printStackTrace()
+      }
     }
     pendingDiagnostics(uri) =
       diagnosticsScheduler.schedule(task, diagnosticsDebounceMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -678,7 +738,7 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
       val contents = h.getContents()
       val markup =
         if (contents == null) MarkupContent("plaintext", "")
-        else if (contents.isRight()) { val mc = contents.getRight(); MarkupContent(mc.getKind(), mc.getValue()) }
+        else if (contents.isRight()) eitherToMarkupContent(contents.asInstanceOf[JEither[String, l.MarkupContent]])
         else MarkupContent("plaintext", String.valueOf(contents.getLeft()))
       Hover(markup)
     }
@@ -716,15 +776,36 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
 
   def prepareRename(params: TextDocumentPositionParams): Option[Range] = guarded(None) {
     val uri = pcUri(params.textDocument.uri)
-    requirePc(uri).prepareRename(offsetParams(uri, params.position)).toScala.map(toRange)
+    val pc = requirePc(uri)
+    val offset = offsetParams(uri, params.position)
+    // The PC only prepares renames of local symbols (Metals renames the others itself; so does
+    // `rename` below, through `workspaceReferences`). For any other symbol defined in a source
+    // file, answer with its occurrence under the cursor.
+    pc.prepareRename(offset).toScala.map(toRange).orElse {
+      val definedInSource = pc.definition(offset).locations().asScala.exists(_.getUri().startsWith("file:"))
+      if (!definedInSource) None
+      else {
+        val p = params.position
+        def before(a: l.Position, line: Int, ch: Int) = a.getLine() < line || (a.getLine() == line && a.getCharacter() <= ch)
+        pc.documentHighlight(offset).asScala.map(_.getRange())
+          .find(r => before(r.getStart(), p.line, p.character) && !before(r.getEnd(), p.line, p.character - 1))
+          .map(toRange)
+      }
+    }
   }
 
   def selectionRange(params: SelectionRangeParams): List[Lsp.SelectionRange] = guarded(Nil) {
     val uri = pcUri(params.textDocument.uri)
     val offsets: List[OffsetParams] = params.positions.map(pos => offsetParams(uri, pos))
-    def convert(sr: l.SelectionRange): Lsp.SelectionRange =
-      Lsp.SelectionRange(toRange(sr.getRange()), Option(sr.getParent()).map(convert))
-    requirePc(uri).selectionRange(offsets.asJava).asScala.map(convert).toList
+    def convert(sr: l.SelectionRange): Option[Lsp.SelectionRange] =
+      if (sr == null || sr.getRange() == null) None
+      else Some(Lsp.SelectionRange(toRange(sr.getRange()), Option(sr.getParent()).flatMap(convert)))
+    // The PC gives a range-less SelectionRange where there is no tree (an empty file); the
+    // protocol wants one answer per position, so fall back to the empty range at it.
+    val results = requirePc(uri).selectionRange(offsets.asJava).asScala.toList
+    params.positions.zipAll(results, null, null).collect {
+      case (pos, sr) if pos != null => convert(sr).getOrElse(Lsp.SelectionRange(Range(pos, pos), None))
+    }
   }
 
   def inlayHint(params: InlayHintParams): List[Lsp.InlayHint] = guarded(Nil) {
