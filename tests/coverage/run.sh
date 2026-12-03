@@ -56,7 +56,8 @@ class CalcTest extends munit.FunSuite:
 SCALA
 
 echo "== test --coverage: the program is measured, not the suites"
-out="$("$SCALINO" test --coverage --coverage-report html,lcov,cobertura,scoverage,json 2>&1)"
+out="$("$SCALINO" test --coverage --coverage-report html,lcov,cobertura,scoverage,json 2>&1)" ||
+  fail "test --coverage exited with $?: $out"
 expect "$out" "2 passed"
 expect "$(row "$out" Calc.scala)" "Calc.scala 18 8 6 3 55.6% 9, 11-13"
 expect "$(row "$out" Main.scala)" "Main.scala 4 4 0 0 0.0% 2"

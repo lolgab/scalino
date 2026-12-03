@@ -24,6 +24,10 @@ triples=(${TRIPLES:-${linux[*]} ${android[*]} ${bsd[*]} ${apple[*]}})
 rm -rf "$out"
 "$scalino" package tests/targets/Stress.scala tests/cross/Zip.scala --main-class stress,zipRoundTrip \
   --native-target-triple "$(IFS=,; echo "${triples[*]}")" -o "$out"
+# package names the outputs <main>-<triple> only for several triples
+if [[ ${#triples[@]} == 1 ]]; then
+  for m in stress zipRoundTrip; do mv "$out/$m" "$out/$m-${triples[0]}"; done
+fi
 
 check() { # <file> <pattern in `file` output>
   local f="$out/$1" desc
