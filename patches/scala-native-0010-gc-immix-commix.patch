@@ -4876,3 +4876,34 @@ index 8278ea0c7..4520bcf04 100644
  
  void scalanative_GC_set_weak_references_collected_callback(
      WeakReferencesCollectedCallback callback) {}
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c
+index 3d1ba7775..f4a9361a4 100644
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c
+@@ -3,6 +3,9 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <stdatomic.h>
++#if !defined(_WIN32)
++#include <sys/resource.h>
++#endif
+ #include "immix_commix/CollectorState.h"
+ #include "immix_commix/Constants.h"
+ #include "shared/Log.h"
+@@ -36,6 +39,16 @@ size_t Heap_getMemoryLimit() {
+     // The heap is reserved upfront, it needs to fit in 32-bit address space
+     if (sizeof(void *) == 4 && limit > MAX_HEAP_SIZE_32BIT)
+         limit = MAX_HEAP_SIZE_32BIT;
++#if !defined(_WIN32)
++    // The reservation counts against the data size limit (OpenBSD's default
++    // login classes cap it below the RAM; Linux too since 4.7, though it is
++    // usually unlimited there). Half of it leaves room for the bytemap, the
++    // block and line metadata and malloc.
++    struct rlimit data;
++    if (getrlimit(RLIMIT_DATA, &data) == 0 && data.rlim_cur != RLIM_INFINITY &&
++        limit > (uint64_t)data.rlim_cur / 2)
++        limit = (uint64_t)data.rlim_cur / 2;
++#endif
+     return (size_t)limit;
+ }
+ 
