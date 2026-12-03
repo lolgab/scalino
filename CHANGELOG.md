@@ -13,7 +13,7 @@ What changed in each scalino release. The section for a version is the body of i
 - FreeBSD 14.4, NetBSD 10.1 and OpenBSD 8.0, on x86_64 and aarch64. The first build downloads the release sets (160 MB for FreeBSD, 125 MB for NetBSD, 650 MB for OpenBSD) and keeps only headers and libraries.
 - iOS, tvOS and watchOS, including the simulators, from the same headers and stubs as the macOS sysroot. The binaries are plain executables that `xcrun simctl spawn` runs; an app bundle and code signing are still Xcode's job.
 
-There is no 32-bit musl target: musl's `time_t` is 64-bit everywhere and Scala Native's POSIX bindings assume a C `long`. The static C libraries (OpenSSL and the rest) are still only for the eight earlier targets. On NetBSD, exceptions have no stack traces, as in Scala Native.
+There is no 32-bit musl target: musl's `time_t` is 64-bit everywhere and Scala Native's POSIX bindings assume a C `long`. The static C libraries (OpenSSL and the rest) are still only for the eight earlier targets. On NetBSD, exceptions have no stack traces, as in Scala Native. On OpenBSD, a stack overflow on the main thread ends the program with a segfault instead of throwing `StackOverflowError`, because OpenBSD doesn't let a program protect a page of that stack.
 
 The Linux and Android binaries are tested under QEMU and in Termux's Docker image, the BSD ones in a VM and the iOS ones in the simulator. Getting the 32-bit targets to run took three fixes: links add `-latomic`, `new UInt(x)` no longer recurses forever, and the GC no longer takes every pointer above 2 GB for a tagged integer and frees what it points to.
 
