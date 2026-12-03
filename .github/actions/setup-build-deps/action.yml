@@ -18,24 +18,15 @@ runs:
       with:
         apps: ''
 
-    # Not the action's `apps`: Maven Central answers a burst of runners with 429s (seen on several jobs of
-    # one run), and the action doesn't retry.
-    # Not cs itself: an installed cs is a script next to a .cs.aux binary, and build/06-package.sh copies
-    # `command -v cs` into dist/, so that has to stay the action's own single-file cs.
-    - name: Install sbt
-      shell: bash
-      run: |
-        # what the action does for `apps`: ~/cs/bin, exported as COURSIER_BIN_DIR and put on the PATH
-        dir="$HOME/cs/bin"
-        if [ "$RUNNER_OS" = Windows ]; then dir="$(cygpath -w "$dir")"; fi
-        for i in 1 2 3 4 5; do
-          cs install --contrib --install-dir "$dir" sbt && break
-          [ "$i" = 5 ] && exit 1
-          echo "cs install failed, retrying in $((i * 30))s" >&2
-          sleep $((i * 30))
-        done
-        echo "COURSIER_BIN_DIR=$dir" >> "$GITHUB_ENV"
-        echo "$dir" >> "$GITHUB_PATH"
+    # No `apps` (it used to be `cs sbt`): installing any app reads io.get-coursier:apps's
+    # maven-metadata.xml, which Maven Central answered with 429s for minutes on end, to every job of a
+    # run. setup-sbt downloads the sbt runner from GitHub instead. And an installed cs would be a script
+    # next to a .cs.aux binary, while build/06-package.sh copies `command -v cs` into dist/: that has
+    # to stay the action's own single-file cs.
+    - name: Set up sbt
+      uses: sbt/setup-sbt@v1
+      with:
+        disk-cache: false
 
     - name: Install clang (Linux)
       if: runner.os == 'Linux'
