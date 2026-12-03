@@ -70,6 +70,10 @@ for your OS and architecture, verifies its checksum and installs `scalino` to
 `~/.local/bin`. `$SCALINO_INSTALL_DIR`, `$SCALINO_BIN_DIR` and
 `$SCALINO_VERSION` override where it goes and which version it takes.
 
+From v0.0.36 on, every release file also has a signed build provenance
+attestation, which says which commit and workflow run built it. To check a file
+you downloaded yourself, run `gh attestation verify <file> --repo lolgab/scalino`.
+
 On Windows (x86_64 and arm64), from PowerShell:
 
 ```powershell

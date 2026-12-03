@@ -24,6 +24,10 @@ The Linux and Android binaries are tested under QEMU and in Termux's Docker imag
 - The compiler runs on a 512 MB stack. Inlining in magnolia on a case class with 254 fields overflowed the 8 MB main thread.
 - The heap the GC reserves at startup stays within half the data size limit (`ulimit -d`). On OpenBSD, whose default limit is below the RAM, every program used to exit with "Failed to allocate heap space".
 
+### Installing
+
+`install.sh` refuses to install a release whose `.sha256` it can't download, where it used to warn and go on. Every release file now also has a signed build provenance attestation: `gh attestation verify <file> --repo lolgab/scalino` shows which commit and workflow run built it.
+
 ### Language server
 
 - Typing no longer leaves go-to-definition waiting behind a typecheck for every keystroke. The server skips requests the editor cancelled, and semantic tokens, inlay hints, code actions and highlights that a newer edit made stale are answered with `ContentModified` instead of being computed.

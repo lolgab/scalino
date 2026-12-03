@@ -14,6 +14,7 @@ permissions:
   contents: write
   pages: write
   id-token: write
+  attestations: write
 
 concurrency:
   group: pages
@@ -244,6 +245,14 @@ jobs:
             echo "::warning::CHANGELOG.md has no section for $TAG"
           fi
           cat release-notes.md
+
+      # Signed build provenance (Sigstore) for every file the release ships: the .sha256 next to a tarball
+      # only catches a corrupted download, as it comes from the same release. Users check one with
+      # `gh attestation verify <file> --repo lolgab/scalino`.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: assets/*
 
       - uses: softprops/action-gh-release@v2
         with:

@@ -93,15 +93,13 @@ else
   echo "install.sh: downloading $asset_url"
   curl -fsSL -o "$tarball" "$asset_url"
 
+  # Every release has a .sha256 next to each tarball: a missing one is an error, not a reason to skip the check.
   checksum_url="${asset_url}.sha256"
-  if curl -fsSL -o "$tarball.sha256" "$checksum_url" 2>/dev/null; then
-    expected="$(cut -d' ' -f1 < "$tarball.sha256")"
-    actual="$( (sha256sum "$tarball" 2>/dev/null || shasum -a 256 "$tarball") | cut -d' ' -f1)"
-    [ "$expected" = "$actual" ] || die "checksum mismatch for $asset_url (expected $expected, got $actual)"
-    echo "install.sh: checksum verified"
-  else
-    echo "install.sh: warning: no .sha256 asset found, skipping checksum verification"
-  fi
+  curl -fsSL -o "$tarball.sha256" "$checksum_url" || die "could not download $checksum_url"
+  expected="$(cut -d' ' -f1 < "$tarball.sha256")"
+  actual="$( (sha256sum "$tarball" 2>/dev/null || shasum -a 256 "$tarball") | cut -d' ' -f1)"
+  [ -n "$expected" ] && [ "$expected" = "$actual" ] || die "checksum mismatch for $asset_url (expected $expected, got $actual)"
+  echo "install.sh: checksum verified"
 
   mkdir -p "$install_dir"
   extract_dir="$work/extracted"
