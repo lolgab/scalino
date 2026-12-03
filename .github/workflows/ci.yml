@@ -23,6 +23,12 @@ concurrency:
 #
 # core hands its working state to the other two as an artifact
 # (build/ci-state.sh). release.yml still runs the whole thing as one job.
+# Maven Central answers GitHub's runners with 429s at times (several jobs a day): coursier falls back to
+# Google's mirror of it when Central refuses a download. ivy2Local first, as in coursier's default list: the
+# build publishes its patched Scala Native there.
+env:
+  COURSIER_REPOSITORIES: ivy2Local|central|https://maven-central.storage-download.googleapis.com/maven2
+
 jobs:
   plan:
     runs-on: ubuntu-24.04

@@ -20,6 +20,12 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+# Maven Central answers GitHub's runners with 429s at times (several jobs a day): coursier falls back to
+# Google's mirror of it when Central refuses a download. ivy2Local first, as in coursier's default list: the
+# build publishes its patched Scala Native there.
+env:
+  COURSIER_REPOSITORIES: ivy2Local|central|https://maven-central.storage-download.googleapis.com/maven2
+
 jobs:
   build:
     name: build (${{ matrix.target }})
