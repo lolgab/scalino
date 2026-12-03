@@ -342,6 +342,8 @@ jobs:
       - name: Smoke test -- Lower cache (SCALINO_LOWER_CACHE)
         # Edit sequence under `package -w`, binary compared with a fresh uncached link after every
         # step, in verify mode and in plain mode. See tests/lower-cache/run.sh.
+        # 40-75 min on macos-x86_64. A hang would hold up every job behind this one for the 6h job limit.
+        timeout-minutes: 120
         shell: bash
         run: ./tests/lower-cache/run.sh dist/scalino
 
