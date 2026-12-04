@@ -2,7 +2,7 @@
 
 What changed in each scalino release. The section for a version is the body of its GitHub release.
 
-## v0.0.36 (unreleased)
+## v0.0.36 (2026-12-04)
 
 ### New targets from Scala Native 0.5.13
 
