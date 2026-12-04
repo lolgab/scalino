@@ -1,6 +1,6 @@
 {
   "name": "scalino",
-  "displayName": "Scalino",
+  "displayName": "Scalino (Scala)",
   "description": "JVM-free Scala language server (scalino-lsp, from scalino) -- diagnostics and hover without Metals' JVM dependency.",
   "version": "0.0.34",
   "publisher": "lolgab",
