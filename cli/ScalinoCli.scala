@@ -158,14 +158,23 @@ object ScalinoCli:
    *  user should see directly: cs downloads, linkdriver's build log, the final program.
    */
   def runInherited(cmd: List[String], cwd: Option[Path] = None, extraEnv: Map[String, String] = Map.empty): Int =
+    runInheritedOrSignal(cmd, cwd, extraEnv, exitOnSignal = true)
+
+  /** `runInherited`, but scalino outlives a Ctrl+C until the child is gone (it may still be releasing a port
+   *  or flushing a file). With `exitOnSignal`, scalino then exits with the child's code; otherwise the code
+   *  is returned and the caller decides (the program run still reports coverage). */
+  def runInheritedOrSignal(cmd: List[String], cwd: Option[Path], extraEnv: Map[String, String], exitOnSignal: Boolean): Int =
     val pb = new JProcessBuilder(cmd.asJava)
     pb.inheritIO()
     cwd.foreach(p => pb.directory(p.toFile))
     extraEnv.foreach { case (k, v) => pb.environment().put(k, v) }
-    pb.start().waitFor()
+    val (code, sig) = Signals.waitThrough(pb.start())
+    if exitOnSignal && sig != 0 then sys.exit(if code != 0 then code else 128 + (if sig > 0 then sig else 15))
+    code
 
-  /** SIGINT/SIGTERM sent to scalino while `run -w` manages a program. The handler only records the signal
-   *  (all it may safely do); the watch loop notices within 50ms and calls `shutdownOnSignal`. */
+  /** SIGINT/SIGTERM sent to scalino while it waits for a child. The handler only records the signal (all it
+   *  may safely do). Under `run -w` it stays installed and the watch loop notices within 50ms and calls
+   *  `shutdownOnSignal`; otherwise `waitThrough` installs it for the time of one child. */
   object Signals:
     @volatile var pending = 0
     @volatile private var installed = false
@@ -173,15 +182,48 @@ object ScalinoCli:
       // a second signal while shutting down escalates to a hard stop
       if pending != 0 then pending = -1 else pending = sig
 
+    import scala.scalanative.unsafe.CFuncPtr1
+    import scala.scalanative.libc.signal.{SIGINT, SIGTERM}
+    private lazy val handler: CFuncPtr1[Int, Unit] = CFuncPtr1.fromScalaFunction(record)
+
+    /** Installs `h` for SIGINT and SIGTERM, returning the previous handlers (null when that failed). */
+    private def setHandlers(hInt: CFuncPtr1[Int, Unit], hTerm: CFuncPtr1[Int, Unit]): (CFuncPtr1[Int, Unit], CFuncPtr1[Int, Unit]) =
+      try (scala.scalanative.libc.signal.signal(SIGINT, hInt), scala.scalanative.libc.signal.signal(SIGTERM, hTerm))
+      catch case _: Throwable => null
+
     def install(): Unit =
       if !installed then
         installed = true
-        import scala.scalanative.unsafe.CFuncPtr1
-        val h = CFuncPtr1.fromScalaFunction(record)
-        try
-          scala.scalanative.libc.signal.signal(scala.scalanative.libc.signal.SIGINT, h)
-          scala.scalanative.libc.signal.signal(scala.scalanative.libc.signal.SIGTERM, h)
-        catch case _: Throwable => ()
+        setHandlers(handler, handler)
+
+    /** Waits for `p` to exit, with scalino's own SIGINT/SIGTERM handled the way `system(3)` does: a Ctrl+C
+     *  in a terminal already reached `p` (same process group), so it is only forwarded when `p` is still
+     *  alive after 2s; any other signal is forwarded at once; a further signal kills `p`. Returns `p`'s exit
+     *  code and the signal that arrived meanwhile (0 for none, -1 for more than one). Under `run -w` it
+     *  reports none: the signal is left pending for the watch loop. */
+    def waitThrough(p: Process): (Int, Int) =
+      val temporary = !installed
+      val prev = if temporary then setHandlers(handler, handler) else null
+      if temporary then pending = 0
+      try
+        var forwardAt = Long.MaxValue
+        var forwarded = false
+        var escalated = false
+        while !p.waitFor(100, java.util.concurrent.TimeUnit.MILLISECONDS) do
+          val sig = pending
+          if sig == -1 && !escalated then
+            escalated = true
+            p.destroyForcibly()
+          else if sig > 0 && !forwarded then
+            if forwardAt == Long.MaxValue then
+              val fromTerminal = sig == SIGINT && scala.scalanative.posix.unistd.isatty(0) != 0
+              forwardAt = if fromTerminal then System.nanoTime() + 2000000000L else System.nanoTime()
+            if System.nanoTime() >= forwardAt then
+              forwarded = true
+              send(p, sig)
+        (p.exitValue(), if temporary then pending else 0)
+      finally
+        if temporary && prev != null then setHandlers(prev._1, prev._2)
 
     def send(p: Process, sig: Int): Unit =
       // no kill(2) on Windows (a link-time constant, so the call is not even linked there)
@@ -261,7 +303,7 @@ object ScalinoCli:
 
   /** Runs the built program: to completion, or, under `-w`, in the background. */
   def runProgram(cmd: List[String], watch: Boolean, env: Map[String, String] = Map.empty): Int =
-    if watch then runManaged(cmd, env) else runInherited(cmd, extraEnv = env)
+    if watch then runManaged(cmd, env) else runInheritedOrSignal(cmd, None, env, exitOnSignal = false)
 
   /** Copies `src` over `dst` as a copy-on-write clone where the filesystem has them (APFS, btrfs, XFS):
    *  the linked binary is kept twice, as the link output and as the hooked copy, and a clone stores
