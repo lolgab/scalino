@@ -888,6 +888,16 @@ jobs:
           echo "$out"
           [[ "$out" == *"hello"* || "$out" == *"Hello"* ]]
 
+      # Processes started from 16 threads with stderr merged into stdout, as the linkdriver runs clang. Before
+      # patch scala-native-0003's WindowsProcessFactory fix, that closed a handle twice: within 3200 starts one
+      # failed with "The handle is invalid. (6)", and CI links failed or hung the same way.
+      - name: Smoke test -- concurrent process starts
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          scalino package tests/windows-process/Spawn.scala -o spawn
+          for round in 1 2; do ./spawn.exe 16 100; done
+
       - name: Smoke test -- scalino-lsp
         if: ${{ !cancelled() }}
         shell: bash

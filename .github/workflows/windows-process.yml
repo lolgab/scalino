@@ -1,0 +1,50 @@
+name: Windows process stress
+
+# Diagnosis for the windows (aarch64) CI hang: a native link sat for an hour with scalino-linkdriver and a clang
+# still alive, and an earlier run failed with "Failed to create process ... clang.exe". tests/windows-process
+# starts processes from several threads the way the linkdriver runs clang. Runs with the released scalino, so a
+# try takes minutes instead of a full CI build. Push to a diag/windows-process* branch or start it by hand.
+on:
+  push:
+    branches: ['diag/windows-process*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'scalino release to test with'
+        required: false
+        default: 'v0.0.35'
+
+jobs:
+  spawn:
+    name: spawn (${{ matrix.os }}, ${{ matrix.mode }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+        mode: [debug, release-fast]
+    env:
+      SCALINO_VERSION: ${{ inputs.version || 'v0.0.35' }}
+      STALL_SECONDS: '90'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install scalino
+        shell: pwsh
+        run: |
+          irm https://raw.githubusercontent.com/lolgab/scalino/main/install.ps1 | iex
+          Add-Content $env:GITHUB_PATH (Join-Path $env:LOCALAPPDATA 'scalino\current')
+
+      - name: Build the spawner
+        shell: bash
+        run: scalino package tests/windows-process/Spawn.scala --native-mode ${{ matrix.mode }} -o spawn
+
+      # Several rounds: the CI failures were rare. 16 threads x 100 processes per round.
+      - name: Spawn
+        shell: bash
+        run: |
+          for round in 1 2 3; do
+            echo "== round $round"
+            ./spawn.exe 16 100
+          done

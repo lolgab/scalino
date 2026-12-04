@@ -22,6 +22,7 @@ The Linux and Android binaries are tested under QEMU and in Termux's Docker imag
 - `getClass` on a boxed `Int`, `Char`, `Boolean` and the other small boxes crashed with a segfault since v0.0.35, and `synchronized` on one was not refused. scalino-dotc hit it on neotype's `comptime('b'.toUpper)`.
 - `scalino test` no longer overwrites the main build's classes, so the next `scalino run` doesn't recompile everything.
 - The compiler runs on a 512 MB stack. Inlining in magnolia on a case class with 254 fields overflowed the 8 MB main thread.
+- On Windows, a link could fail with "Failed to create process ... The handle is invalid. (6)" or hang with clang still running. Starting a process with stderr merged into stdout, as the linker runs clang, closed one handle twice, which could close a handle another thread had just opened. The same goes for programs that start processes from several threads with `redirectErrorStream(true)`.
 - The heap the GC reserves at startup stays within half the data size limit (`ulimit -d`). On OpenBSD, whose default limit is below the RAM, every program used to exit with "Failed to allocate heap space".
 
 ### Installing

@@ -1773,3 +1773,48 @@ index 000000000..2fb46bcee
 +      }
 +    }
 +}
+diff --git a/javalib/src/main/scala/java/lang/process/WindowsProcessFactory.scala b/javalib/src/main/scala/java/lang/process/WindowsProcessFactory.scala
+index 2c6d7e63c..d91b018b5 100644
+--- a/javalib/src/main/scala/java/lang/process/WindowsProcessFactory.scala
++++ b/javalib/src/main/scala/java/lang/process/WindowsProcessFactory.scala
+@@ -84,13 +84,22 @@ private[process] object WindowsProcessFactory {
+       processInformation = processInfo
+     )
+ 
++    // The child's ends of the pipes, now its own. With redirectErrorStream,
++    // errWrite is outWrite: closing it twice would close whatever another
++    // thread got that handle value in the meantime (a pipe it is about to
++    // pass to CreateProcess fails it with ERROR_INVALID_HANDLE; a pipe end of
++    // a running child leaves that child blocked on an unread pipe).
++    def closeChildEnds(): Unit = {
++      CloseHandle(inRead)
++      CloseHandle(outWrite)
++      if (errWrite != outWrite) CloseHandle(errWrite)
++    }
++
+     if (created) {
+       def toFileDescriptor(handle: Handle, readOnly: Boolean) =
+         new FileDescriptor(handle, readOnly = readOnly)
+ 
+-      CloseHandle(inRead)
+-      CloseHandle(outWrite)
+-      CloseHandle(errWrite)
++      closeChildEnds()
+       CloseHandle(processInfo.thread)
+ 
+       val handle = new WindowsProcessHandle(
+@@ -107,7 +116,13 @@ private[process] object WindowsProcessFactory {
+           toFileDescriptor(errRead, readOnly = true)
+       }
+     } else {
+-      throw WindowsException(s"Failed to create process for command: $cmd")
++      // GetLastError before CloseHandle can overwrite it
++      val error = WindowsException(s"Failed to create process for command: $cmd")
++      closeChildEnds()
++      CloseHandle(inWrite)
++      CloseHandle(outRead)
++      if (errRead != INVALID_HANDLE_VALUE) CloseHandle(errRead)
++      throw error
+     }
+   }
+ 
