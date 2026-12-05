@@ -1,0 +1,60 @@
+name: Windows GC diag
+
+# Diagnosis for the v0.0.37 Windows smoke failure: the linkdriver dies with
+# "CharArray cannot be cast to ObjectMonitor" on examples/Hello.scala. Runs the released Windows toolchain
+# with the GC features of that release switched off one at a time. Push to a diag/windows-gc* branch.
+on:
+  push:
+    branches: ['diag/windows-gc*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'scalino release to test with'
+        required: false
+        default: 'v0.0.37'
+
+jobs:
+  link:
+    name: link (${{ matrix.os }}, ${{ matrix.case }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        case: [default, no-evac, no-generational, neither, verify-remset, single-thread-gc]
+    env:
+      SCALINO_VERSION: ${{ inputs.version || 'v0.0.37' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack the release
+        shell: bash
+        run: |
+          t="$(cygpath -u "$RUNNER_TEMP")"
+          gh release download "$SCALINO_VERSION" --pattern "scalino-*-windows-x86_64.zip" --dir "$t/zip"
+          unzip -q "$t"/zip/*.zip -d "$t/unpacked"
+          d="$(echo "$t"/unpacked/scalino-*-windows-x86_64)"
+          cygpath -w "$d" >> "$GITHUB_PATH"
+
+      - name: Link Hello (3 tries)
+        shell: bash
+        run: |
+          case "${{ matrix.case }}" in
+            default) ;;
+            no-evac) export SCALANATIVE_EVAC_ENABLE=0 ;;
+            no-generational) export SCALANATIVE_GC_GENERATIONAL=0 ;;
+            neither) export SCALANATIVE_EVAC_ENABLE=0 SCALANATIVE_GC_GENERATIONAL=0 ;;
+            verify-remset) export GC_VERIFY_REMSET=1 ;;
+            single-thread-gc) export GC_NPROCS=1 ;;
+          esac
+          scalino --version
+          fails=0
+          for i in 1 2 3; do
+            rm -rf .scalino-build examples/.scalino-build
+            if out="$(scalino run examples/Hello.scala 2>&1)"; then echo "try $i ok"; else echo "try $i FAILED"; fails=$((fails+1)); fi
+            echo "$out" | tail -20
+          done
+          echo "fails=$fails"
+          [ "$fails" = 0 ]
