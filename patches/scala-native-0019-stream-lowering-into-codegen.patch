@@ -1,0 +1,481 @@
+diff --git a/tools/src/main/scala/scala/scalanative/build/Build.scala b/tools/src/main/scala/scala/scalanative/build/Build.scala
+--- a/tools/src/main/scala/scala/scalanative/build/Build.scala
++++ b/tools/src/main/scala/scala/scalanative/build/Build.scala
+@@ -164,7 +164,7 @@
+   private def compile(
+       config: Config,
+       analysis: ReachabilityAnalysis.Result,
+-      irGenerators: Seq[Future[Path]]
++      irGenerators: IRGenerators
+   )(implicit ec: ExecutionContext): Future[Seq[Path]] =
+     config.logger.timeAsync("Compiling to native code") {
+       // compile generated LLVM IR
+@@ -172,11 +172,14 @@
+       val compileGeneratedIR = Future
+         .sequence {
+           irGenerators.map(irGenerator =>
+-            irGenerator.flatMap(generatedIR =>
+-              LLVM.compile(config, analysis, generatedIR, configChanged)
++            irGenerator.flatMap(generatedIRs =>
++              Future.sequence(generatedIRs.map(generatedIR =>
++                LLVM.compile(config, analysis, generatedIR, configChanged)
++              ))
+             )
+           )
+         }
++        .map(_.flatten)
+ 
+       /* Finds all the libraries on the classpath that contain native
+        * code and then compiles them.
+diff --git a/tools/src/main/scala/scala/scalanative/build/ScalaNative.scala b/tools/src/main/scala/scala/scalanative/build/ScalaNative.scala
+--- a/tools/src/main/scala/scala/scalanative/build/ScalaNative.scala
++++ b/tools/src/main/scala/scala/scalanative/build/ScalaNative.scala
+@@ -244,6 +244,7 @@
+     config.logger.timeAsync(s"Generating intermediate code$withMetadata") {
+       codeGen
+         .flatMap(Future.sequence(_))
++        .map(_.flatten)
+         .andThen {
+           case Success(paths) =>
+             // useLLVMDirectCodeGen (CodeGen.scala) makes some/all of these
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+--- a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+@@ -19,6 +19,15 @@
+   )(implicit meta: Metadata, logger: build.Logger): Seq[nir.Defn] =
+     (new Impl(meta)).onDefns(defns)
+ 
++  /** Lowers definitions a few at a time, for codegen to lower each method
++   *  right before emitting it (see `CodeGen`): `apply` sets up its
++   *  program-wide state on every call. Not thread safe, one per worker.
++   */
++  def lowerer(implicit meta: Metadata, logger: build.Logger): Seq[nir.Defn] => Seq[nir.Defn] = {
++    val impl = new Impl(meta)
++    defns => impl.onDefns(defns)
++  }
++
+   private final class Impl(metaRaw: Metadata)(implicit logger: build.Logger) extends nir.Transform {
+     // Lowering sees the program only through `knowledge` (see LowerKnowledge/LowerCache), and of the
+     // metadata only its configuration-level parts: whatever depends on the reachability analysis
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
+--- a/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
+@@ -32,7 +32,10 @@
+ 
+ private[codegen] abstract class AbstractCodeGen(
+     env: Map[nir.Global, nir.Defn],
+-    defns: Seq[nir.Defn]
++    defns: Seq[nir.Defn],
++    // When set, the methods of `defns` are not lowered yet: each one is
++    // lowered right before its body is emitted, see CodeGen's streaming
++    lowerDefine: Option[nir.Defn.Define => Seq[nir.Defn]] = None
+ )(implicit val meta: CodeGenMetadata)
+     extends MetadataCodeGen {
+   import meta.{config, platform}
+@@ -168,8 +171,13 @@
+     defns.foreach { defn =>
+       if (defn.isInstanceOf[nir.Defn.Declare]) onDefn(defn)
+     }
+-    defns.foreach { defn =>
+-      if (defn.isInstanceOf[nir.Defn.Define]) onDefn(defn)
++    defns.foreach {
++      case defn: nir.Defn.Define =>
++        lowerDefine match {
++          case None        => onDefn(defn)
++          case Some(lower) => lower(defn).foreach(onDefn)
++        }
++      case _ => ()
+     }
+ 
+   }
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/CodeGen.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/CodeGen.scala
+--- a/tools/src/main/scala/scala/scalanative/codegen/llvm/CodeGen.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/CodeGen.scala
+@@ -20,7 +20,9 @@
+ import scala.scalanative.util.{Scope, ShowBuilder, partitionBy, procs}
+ 
+ object CodeGen {
+-  type IRGenerator = Future[Path]
++  // Several paths: a partition emitted by DirectCodeGen while lowering it can
++  // also need a text fallback, known only once it is emitted
++  type IRGenerator = Future[Seq[Path]]
+   type IRGenerators = Seq[IRGenerator]
+ 
+   /** Lower and generate code for given assembly. */
+@@ -37,12 +39,29 @@
+ 
+     val generated = Generate(encodedMainClass(config), defns ++ proxies)
+     val embedded = ResourceEmbedder(config)
+-    val lowered = lower(generated ++ embedded)
+-    lowered
+-      .andThen { case Success(defns) => dumpDefns(config, "lowered", defns) }
+-      .map(emit(config, _))
++    if (streamsLowering(config)) {
++      // The RTTI space is laid out from the lowered RTTI: lower everything
++      // but the methods first, it is small
++      val (methods, others) = (generated ++ embedded).partition(_.isInstanceOf[nir.Defn.Define])
++      lower(others).map(emit(config, _, methods))
++    } else {
++      val lowered = lower(generated ++ embedded)
++      lowered
++        .andThen { case Success(defns) => dumpDefns(config, "lowered", defns) }
++        .map(emit(config, _))
++    }
+   }
+ 
++  /** Lower each method only when codegen gets to it, and drop it once
++   *  emitted: the lowered program, larger than the optimized one the analysis
++   *  keeps anyway, never exists all at once. A one-shot link only: the lower
++   *  cache of a `--long-running` linker keeps every lowered method, and a
++   *  dump writes them all. SCALANATIVE_STREAM_LOWERING=0 turns it off.
++   */
++  private def streamsLowering(config: build.Config): Boolean =
++    !config.dump && LowerCache.mode == 0 && !scala.scalanative.linker.Link.keepForRelink &&
++      !sys.env.get("SCALANATIVE_STREAM_LOWERING").contains("0")
++
+   private[scalanative] def lower(
+       defns: Seq[nir.Defn]
+   )(implicit
+@@ -66,16 +85,54 @@
+ 
+   private final val EmptyPath = "__empty"
+ 
+-  /** Generate code for given assembly. */
+-  private def emit(config: build.Config, assembly: Seq[nir.Defn])(implicit
++  /** Generate code for given assembly, and for `methods`, not lowered yet,
++   *  if any (see `streamsLowering`).
++   */
++  private def emit(config: build.Config, assembly: Seq[nir.Defn], methods: Seq[nir.Defn] = Nil)(implicit
+       meta: CodeGenMetadata,
+-      ec: ExecutionContext
++      ec: ExecutionContext,
++      logger: build.Logger
+   ): IRGenerators =
+     Scope { implicit in =>
++      val streaming = methods.nonEmpty
+       // The RTTI definitions stay in env: other object files declare them
+       val (spaced, rttiSpace) = RttiSpace(assembly)
+       meta.globalSections.rttiSpace = rttiSpace
+-      val env = (assembly ++ spaced).map(defn => defn.name -> defn).toMap
++      // env only gives the signature of a method (a declaration for the
++      // other object files): a copy without body does, while lowering keeps
++      // the name, attributes and type
++      val stubs = methods.map {
++        case d: nir.Defn.Define => d.copy(insts = Nil)(d.pos)
++        case d                  => d
++      }
++      val env = (assembly ++ spaced ++ stubs).map(defn => defn.name -> defn).toMap
++      val toEmit = spaced ++ methods
++      // One lowerer per object file: they are emitted in parallel
++      def lowering(): Option[nir.Defn.Define => Seq[nir.Defn]] =
++        if (!streaming) None
++        else {
++          val lower = Lower.lowerer
++          Some(defn => lower(Seq(defn)))
++        }
++      lazy val directAvailable =
++        config.compilerConfig.useLLVMDirectCodeGen &&
++          DirectCodeGenDispatch.available(config)(meta.platform)
++
++      // A partition of not yet lowered methods: DirectCodeGen when it can,
++      // lowering each method as it goes, with the text backend for what it
++      // can't compile, or for the whole partition if it fails
++      def genStreamed(id: String, sorted: Seq[nir.Defn], outputDir: VirtualDirectory, sourceCodeCache: SourceCodeCache): Seq[Path] = {
++        val objPath = outputDir.path.resolve(s"$id.o")
++        val direct =
++          if (!directAvailable) None
++          else DirectCodeGenDispatch.emitLowering(config, env, meta.globalSections, sorted, lowering().get, objPath)(meta.platform)
++        direct match {
++          case Some(incapable) =>
++            objPath +: (if (incapable.isEmpty) Nil else Seq(Impl(env, incapable, sourceCodeCache).gen(s"$id-fallback", outputDir)))
++          case None =>
++            Seq(Impl(env, sorted, sourceCodeCache, lowering()).gen(id, outputDir))
++        }
++      }
+       val outputDirPath = config.workDir.resolve("generated")
+       if (Build.userConfigHasChanged(config))
+         IO.deleteRecursive(outputDirPath)
+@@ -132,17 +189,20 @@
+       // of available processors. This prevents LLVM from optimizing
+       // across IR module boundary unless LTO is turned on.
+       def separate(): IRGenerators =
+-        val (spaceDefns, otherDefns) = spaced.partition(isRttiSpace)
++        val (spaceDefns, otherDefns) = toEmit.partition(isRttiSpace)
+         val partitions: Seq[(String, Seq[nir.Defn])] =
+           partitionBy(otherDefns, procs)(outputFileId).toSeq.map {
+             case (id, defns) => (id.toString, defns)
+           } ++ (if (spaceDefns.isEmpty) Nil else Seq((RttiSpaceFileId, spaceDefns)))
+         partitions.flatMap {
++          case (id, defns) if streaming =>
++            val sorted = defns.sortBy(_.name)
++            Seq(Future(genStreamed(id, sorted, outputDir, sourceCodeCache)))
+           case (id, defns) =>
+             val sorted = defns.sortBy(_.name)
+             directPlan(sorted) match {
+               case DirectCodeGenPlan.Unavailable =>
+-                Seq(Future(Impl(env, sorted, sourceCodeCache).gen(id.toString, outputDir)))
++                Seq(Future(Seq(Impl(env, sorted, sourceCodeCache).gen(id.toString, outputDir))))
+ 
+               case DirectCodeGenPlan.Split(capable, incapable) =>
+                 val objPath = outputDirPath.resolve(s"$id.o")
+@@ -157,13 +217,13 @@
+                     // would compile `incapable`'s defns twice, into two
+                     // different object files defining the same symbols.
+                     Impl(env, capable, sourceCodeCache).gen(id.toString, outputDir)
+-                }
++                }.map(Seq(_))
+                 if (incapable.isEmpty) Seq(directFuture)
+                 else
+                   Seq(
+                     directFuture,
+                     Future(
+-                      Impl(env, incapable, sourceCodeCache).gen(s"$id-fallback", outputDir)
++                      Seq(Impl(env, incapable, sourceCodeCache).gen(s"$id-fallback", outputDir))
+                     )
+                   )
+             }
+@@ -181,7 +241,9 @@
+         // `.ll` fallback half of a Split directory -- distinct `key`s so
+         // the two never collide, see genLlIncrementally's caller below).
+         def genLlIncrementally(key: String, dir: String, defns: Seq[nir.Defn]): Future[Path] =
+-          Future {
++          Future(genLlSync(key, dir, defns))
++        def genLlSync(key: String, dir: String, defns: Seq[nir.Defn]): Path =
++          {
+             val outFile = outputDirPath.resolve(s"$key.ll")
+             val ownerDirectory = outFile.getParent()
+ 
+@@ -226,12 +288,50 @@
+         // entry point a mode at an artifact the other mode produced --
+         // worst case is one extra recompile of that directory right after a
+         // toggle, never a stale/missing-file reuse.
+-        val llvmIRGenerators = spaced.groupBy(outputFileId).toSeq.flatMap {
++        // The `.o` half of a directory split by directPlan
++        def genDirectSync(hash: String, dir: String, capable: Seq[nir.Defn]): Path = {
++          val directKey = s"$hash-direct"
++          val objPath = outputDirPath.resolve(s"$hash.o")
++          ctx.addEntry(directKey, capable, salt(capable))
++          if (ctx.shouldCompile(directKey) || !Files.exists(objPath)) {
++            if (DirectCodeGenDispatch.emit(config, env, meta.globalSections, capable, objPath)(meta.platform))
++              objPath
++            else
++              Impl(env, capable, sourceCodeCache).gen(hash, outputDir)
++          } else {
++            assert(Files.exists(objPath))
++            config.logger.debug(
++              s"Content of directory in $dir has not changed, skiping direct codegen for $hash.o"
++            )
++            objPath
++          }
++        }
++
++        // Streaming: a directory's methods are lowered by the task that emits
++        // them (its cache key hashes the lowered NIR), then dropped
++        val llvmIRGenerators: IRGenerators = if (streaming) toEmit.groupBy(outputFileId).toSeq.map {
+           case (dir, defns) =>
++            Future {
++              val lower = Lower.lowerer
++              val lowered = defns.flatMap {
++                case d: nir.Defn.Define => lower(Seq(d))
++                case d                  => Seq(d)
++              }
++              val hash = dir.hashCode().toHexString
++              directPlan(lowered.sortBy(_.name)) match {
++                case DirectCodeGenPlan.Unavailable =>
++                  Seq(genLlSync(hash, dir, lowered))
++                case DirectCodeGenPlan.Split(capable, incapable) =>
++                  genDirectSync(hash, dir, capable) +:
++                    (if (incapable.isEmpty) Nil else Seq(genLlSync(s"$hash-fallback", dir, incapable)))
++              }
++            }
++        } else spaced.groupBy(outputFileId).toSeq.flatMap {
++          case (dir, defns) =>
+             val hash = dir.hashCode().toHexString
+             directPlan(defns.sortBy(_.name)) match {
+               case DirectCodeGenPlan.Unavailable =>
+-                Seq(genLlIncrementally(hash, dir, defns))
++                Seq(genLlIncrementally(hash, dir, defns).map(Seq(_)))
+ 
+               case DirectCodeGenPlan.Split(capable, incapable) =>
+                 val directKey = s"$hash-direct"
+@@ -253,11 +353,11 @@
+                     objPath
+                   }
+                 }
+-                if (incapable.isEmpty) Seq(directFuture)
++                if (incapable.isEmpty) Seq(directFuture.map(Seq(_)))
+                 else
+                   Seq(
+-                    directFuture,
+-                    genLlIncrementally(s"$hash-fallback", dir, incapable)
++                    directFuture.map(Seq(_)),
++                    genLlIncrementally(s"$hash-fallback", dir, incapable).map(Seq(_))
+                   )
+             }
+         }
+@@ -272,7 +372,7 @@
+ 
+       val maybeBuildInfoGenerator = new Impl.BuildInfoCodegen(env)
+         .generateIfSupported(outputDir, config)
+-        .map(Future.successful)
++        .map(path => Future.successful(Seq(path)))
+ 
+       val llvmIRGenerators =
+         // useLLVMDirectCodeGen used to force separate() here, because
+@@ -292,18 +392,20 @@
+     def apply(
+         env: Map[nir.Global, nir.Defn],
+         defns: Seq[nir.Defn],
+-        sourcesCache: SourceCodeCache
++        sourcesCache: SourceCodeCache,
++        lowerDefine: Option[nir.Defn.Define => Seq[nir.Defn]] = None
+     )(implicit
+         meta: CodeGenMetadata
+-    ): AbstractCodeGen = new StdCodeGen(env, defns, sourcesCache)
++    ): AbstractCodeGen = new StdCodeGen(env, defns, sourcesCache, lowerDefine)
+ 
+     private class StdCodeGen(
+         env: Map[nir.Global, nir.Defn],
+         defns: Seq[nir.Defn],
+-        sourcesCache: SourceCodeCache
++        sourcesCache: SourceCodeCache,
++        lowerDefine: Option[nir.Defn.Define => Seq[nir.Defn]]
+     )(implicit
+         meta: CodeGenMetadata
+-    ) extends AbstractCodeGen(env, defns) {
++    ) extends AbstractCodeGen(env, defns, lowerDefine) {
+       override def sourceCodeCache: SourceCodeCache = sourcesCache
+     }
+ 
+diff --git a/tools/jvm/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGenDispatch.scala b/tools/jvm/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGenDispatch.scala
+--- a/tools/jvm/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGenDispatch.scala
++++ b/tools/jvm/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGenDispatch.scala
+@@ -34,6 +34,20 @@
+    *  needed so shared CodeGen.scala compiles against this JVM-hosted stub
+    *  too -- see Platform.scala for the same per-platform-object mechanism.
+    */
++  def available(config: build.Config)(implicit platform: PlatformInfo): Boolean = {
++    plan(config, Nil) // warns once
++    false
++  }
++
++  def emitLowering(
++      config: build.Config,
++      env: Map[nir.Global, nir.Defn],
++      sections: GlobalSections,
++      defns: Seq[nir.Defn],
++      lower: nir.Defn.Define => Seq[nir.Defn],
++      objPath: Path
++  )(implicit platform: PlatformInfo): Option[Seq[nir.Defn]] = None
++
+   def emit(
+       config: build.Config,
+       env: Map[nir.Global, nir.Defn],
+diff --git a/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGen.scala b/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGen.scala
+--- a/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGen.scala
++++ b/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGen.scala
+@@ -176,8 +176,41 @@
+     }
+   }
+ 
+-  private object Capability {
++  /** Is the backend usable for this build at all? (Whatever the methods) */
++  def available(config: build.Config)(implicit platform: PlatformInfo): Boolean =
++    Capability.wholeBuildGatesOk(config, platform)
++
++  /** Like `emit`, for `defns` whose methods are not lowered yet: each is
++   *  lowered with `lower` right before its body is built, and dropped after.
++   *  Returns the lowered methods this backend can't compile (for the text
++   *  backend, like `plan`'s incapable half), or None if the module failed:
++   *  the caller then emits the whole of `defns` with the text backend.
++   */
++  def emitLowering(
++      config: build.Config,
++      env: Map[nir.Global, nir.Defn],
++      sections: GlobalSections,
++      defns: Seq[nir.Defn],
++      lower: nir.Defn.Define => Seq[nir.Defn],
++      objPath: Path
++  )(implicit platform: PlatformInfo): Option[Seq[nir.Defn]] = {
++    ensurePgoOptions()
++    try {
++      val gen = new DirectCodeGen(config, env, sections, defns, Some(lower))
++      gen.emitTo(objPath)
++      Some(gen.incapable.toSeq)
++    } catch {
++      case e: RttiSpace.LayoutMismatch => throw e
++      case scala.util.control.NonFatal(e) =>
++        config.logger.debug(
++          s"useLLVMDirectCodeGen: falling back to .ll+clang for this partition (${e.getMessage})"
++        )
++        None
++    }
++  }
+ 
++  private[direct] object Capability {
++
+     /** Thrown from inside translation once we discover -- despite `plan`'s
+      *  upfront scan -- a construct we don't support. Caught by `emit`; never
+      *  escapes it. Using an exception here (rather than threading `Either`
+@@ -263,8 +296,14 @@
+     config: build.Config,
+     env: Map[nir.Global, nir.Defn],
+     sections: GlobalSections,
+-    defns: Seq[nir.Defn]
++    defns: Seq[nir.Defn],
++    // Methods not lowered yet, see DirectCodeGen.emitLowering
++    lowerDefine: Option[nir.Defn.Define => Seq[nir.Defn]] = None
+ )(implicit platform: PlatformInfo) {
++
++  /** Lowered methods this backend can't compile, left to the text backend */
++  val incapable = scala.collection.mutable.ArrayBuffer.empty[nir.Defn]
++
+   import DirectCodeGen.Capability.Unsupported
+ 
+   private val ctx: LLVMContextRef = C.LLVMContextCreate()
+@@ -817,7 +856,18 @@
+       // Defn.Define always carries a real body regardless of attrs.isExtern
+       // (that flag only affects the symbol's name/mangling here, unlike for
+       // Var/Const above) -- an extern-with-no-body is a Defn.Declare instead.
+-      case d: nir.Defn.Define => genFunctionBody(d)
++      case d: nir.Defn.Define =>
++        lowerDefine match {
++          case None => genFunctionBody(d)
++          case Some(lower) =>
++            lower(d).foreach {
++              case lowered: nir.Defn.Define if DirectCodeGen.Capability.isDefnCapable(lowered) =>
++                genFunctionBody(lowered)
++              case lowered =>
++                // Declared above, defined by the text backend's object file
++                incapable += lowered
++            }
++        }
+       case other => unsupported(other)
+     }
+ 
+diff --git a/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGenDispatch.scala b/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGenDispatch.scala
+--- a/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGenDispatch.scala
++++ b/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGenDispatch.scala
+@@ -46,6 +46,22 @@
+     }
+   }
+ 
++  /** Is direct codegen usable for this build? (See `plan`, without a scan) */
++  def available(config: build.Config)(implicit platform: PlatformInfo): Boolean =
++    linkedLLVMMajorVersion() >= build.Discover.MinimumSupportedLLVMDirectCodeGenVersion &&
++      DirectCodeGen.available(config)
++
++  /** `DirectCodeGen.emitLowering`: methods lowered as they are emitted */
++  def emitLowering(
++      config: build.Config,
++      env: Map[nir.Global, nir.Defn],
++      sections: GlobalSections,
++      defns: Seq[nir.Defn],
++      lower: nir.Defn.Define => Seq[nir.Defn],
++      objPath: Path
++  )(implicit platform: PlatformInfo): Option[Seq[nir.Defn]] =
++    DirectCodeGen.emitLowering(config, env, sections, defns, lower, objPath)
++
+   /** The actual (expensive) LLVM-C work; only ever called for a partition
+    *  `plan` already classified as `Split`, with that same `capableDefns`.
+    */
