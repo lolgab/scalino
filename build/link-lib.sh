@@ -2,9 +2,11 @@
 # program with the native $DIST/scalino-linkdriver (default) or, with
 # SCALINO_JVM_LINK=1, with LinkDriver on a plain JVM.
 #
-# The native linkdriver is much faster to start but a dotc-sized link takes
-# ~25 minutes and several GB under it (its own GC, compacting), which the CI
-# runners do not afford; CI therefore sets SCALINO_JVM_LINK=1. The JVM link has
+# The native linkdriver is much faster to start, but on a dotc-sized link the
+# JVM wins: a debug link of dotc on a 10-core M-series Mac takes 47s and 4.4 GB
+# on the JVM, 56s and 6.7 GB under a release-fast linkdriver, and a debug one
+# runs 3 times the instructions of that. The macOS runners have 7 GB; CI
+# therefore sets SCALINO_JVM_LINK=1. The JVM link has
 # no direct LLVM codegen (textual IR through clang), so the committed PGO
 # profiles do not apply to it and pgo_prepare switches itself off.
 
