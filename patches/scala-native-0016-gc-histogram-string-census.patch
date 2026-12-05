@@ -1,0 +1,87 @@
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Marker.c b/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
+--- a/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
+@@ -107,11 +107,63 @@
+     return histogramFilePath != NULL;
+ }
+ 
++// String census counters, see Census_record
++static uint64_t census_charArrays, census_charArrayBytes, census_latin1Arrays,
++    census_latin1Bytes, census_latin1Saving, census_strings, census_stringBytes,
++    census_stringSlackChars, census_stringChars;
++
+ static void Histogram_reset(void) {
+     memset(histogramTable, 0, sizeof(histogramTable));
++    census_charArrays = census_charArrayBytes = census_latin1Arrays = 0;
++    census_latin1Bytes = census_latin1Saving = census_strings = 0;
++    census_stringBytes = census_stringSlackChars = census_stringChars = 0;
+ }
+ 
++/* String census, part of the histogram: how much of the live heap is
++ * char arrays, how many of them hold only Latin-1 chars (one byte per char
++ * would do), and how many chars strings keep beyond their own length
++ * (a buffer shared with a StringBuilder, or a substring of a longer one).
++ * The classes are found through the name of the object's class, which is
++ * a String whose value is a CharArray. */
++
++static inline void Census_record(Object *object, const Rtti *rtti,
++                                 uint64_t size) {
++    const StringObject *name = rtti->rt.name;
++    if (name == NULL || name->value == NULL)
++        return;
++    const Rtti *stringRtti = Object_Rtti((Object *)name);
++    const Rtti *charArrayRtti = Object_Rtti((Object *)name->value);
++    if (rtti == charArrayRtti) {
++        CharArray *chars = (CharArray *)object;
++        int32_t len = chars->header.length;
++        census_charArrays++;
++        census_charArrayBytes += size;
++        bool latin1 = true;
++        for (int32_t i = 0; i < len; i++)
++            if (chars->values[i] > 0xff) {
++                latin1 = false;
++                break;
++            }
++        if (latin1) {
++            census_latin1Arrays++;
++            census_latin1Bytes += size;
++            uint64_t compact =
++                (sizeof(ArrayHeader) + (uint64_t)len + 15) & ~(uint64_t)15;
++            census_latin1Saving += size - compact;
++        }
++    } else if (rtti == stringRtti) {
++        StringObject *str = (StringObject *)object;
++        census_strings++;
++        census_stringBytes += size;
++        census_stringChars += (uint64_t)str->count;
++        if (str->value != NULL && str->value->header.length > str->count)
++            census_stringSlackChars +=
++                (uint64_t)(str->value->header.length - str->count);
++    }
++}
++
+ static void Histogram_record(Object *object) {
++    Census_record(object, Object_Rtti(object), (uint64_t)Object_Size(object));
+     // Keyed by the bits of the class rtti address, never 0
+     int32_t id = (int32_t)(((uintptr_t)Object_Rtti(object) >> 3) | 1);
+     uint64_t size = (uint64_t)Object_Size(object);
+@@ -209,6 +261,19 @@
+             (unsigned long long)totalObjects,
+             (unsigned long long)totalBytes,
+             (unsigned long long)gcHeapUsedBytes, processPeakRssBytes);
++    fprintf(f,
++            "census char_arrays=%llu char_array_bytes=%llu latin1_arrays=%llu "
++            "latin1_bytes=%llu latin1_saving=%llu strings=%llu "
++            "string_bytes=%llu string_chars=%llu string_slack_chars=%llu\n",
++            (unsigned long long)census_charArrays,
++            (unsigned long long)census_charArrayBytes,
++            (unsigned long long)census_latin1Arrays,
++            (unsigned long long)census_latin1Bytes,
++            (unsigned long long)census_latin1Saving,
++            (unsigned long long)census_strings,
++            (unsigned long long)census_stringBytes,
++            (unsigned long long)census_stringChars,
++            (unsigned long long)census_stringSlackChars);
+     fprintf(f, "id,count,bytes,name\n");
+     for (int i = 0; i < HISTOGRAM_CAPACITY; i++) {
+         HistogramSlot *slot = &sorted[i];
