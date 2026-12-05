@@ -107,6 +107,13 @@ require "$CLANG"
 # anything but `debug`.
 export SCALINO_LINK_MODE="${SCALINO_LINK_MODE:-debug}"
 
+# The toolchain's own links (scalino-dotc, -linkdriver, -lsp, -jslink, scalino) get the write
+# barriers of the generational collector (patches/scala-native-0022/0023): a release-fast
+# link of a mid-sized app spends ~40% less time in GC and peaks ~13% lower. Only these links:
+# scalino-linkdriver reads the variable from its own environment, which for a user's program
+# is the user's shell. SCALANATIVE_GC_GENERATIONAL=0 builds the toolchain without them.
+export SCALANATIVE_GC_GENERATIONAL="${SCALANATIVE_GC_GENERATIONAL:-1}"
+
 # LTO for the scalino-dotc / linkdriver / lsp self-links (--lto <none|thin|full>).
 # thin only affects the clang-compiled C/C++ runtime and .ll fallback partitions:
 # direct-codegen objects are native, and PGO is applied there, so PGO is unaffected.

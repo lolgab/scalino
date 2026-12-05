@@ -1,0 +1,333 @@
+diff --git a/clib/src/main/resources/scala-native/stdatomic.c b/clib/src/main/resources/scala-native/stdatomic.c
+--- a/clib/src/main/resources/scala-native/stdatomic.c
++++ b/clib/src/main/resources/scala-native/stdatomic.c
+@@ -256,17 +256,22 @@
+ unsigned long long scalanative_atomic_fetch_xor_ullong(_Atomic(unsigned long long)* atm, unsigned long long val) { return atomic_fetch_xor(atm, val);}
+ unsigned long long scalanative_atomic_fetch_xor_explicit_ullong(_Atomic(unsigned long long)* atm, unsigned long long val, memory_order memoryOrder) { return atomic_fetch_xor_explicit(atm, val, memoryOrder);}
+ 
++// Pointer-sized atomics also store object references (stdatomic.AtomicRef,
++// atomic_ptr[T]), which the code generator does not see: dirty the card of
++// the written address for the generational collector (a no-op with others).
++// A spurious card on a non-reference store only costs a scan.
++void scalanative_GC_write_barrier(void *addr);
+ void scalanative_atomic_init_intptr(_Atomic(intptr_t)* atm, intptr_t init_value) { atomic_init(atm, init_value);}
+ intptr_t scalanative_atomic_load_intptr(_Atomic(intptr_t)* atm) { return atomic_load(atm);}
+ intptr_t scalanative_atomic_load_explicit_intptr(_Atomic(intptr_t)* atm, memory_order memoryOrder) { return atomic_load_explicit(atm, memoryOrder);}
+-void scalanative_atomic_store_intptr(_Atomic(intptr_t)* atm, intptr_t val) {atomic_store(atm, val);}
+-void scalanative_atomic_store_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t val, memory_order memoryOrder) { atomic_store_explicit(atm, val, memoryOrder);}
+-intptr_t scalanative_atomic_exchange_intptr(_Atomic(intptr_t)* atm, intptr_t val) { return atomic_exchange(atm, val);}
+-intptr_t scalanative_atomic_exchange_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t val, memory_order memoryOrder) { return atomic_exchange_explicit(atm, val, memoryOrder);}
+-bool scalanative_atomic_compare_exchange_strong_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired) { return atomic_compare_exchange_strong(atm, expected, desired);}
+-bool scalanative_atomic_compare_exchange_strong_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired, memory_order onSucc, memory_order onFail) { return atomic_compare_exchange_strong_explicit(atm, expected, desired, onSucc, onFail);}
+-bool scalanative_atomic_compare_exchange_weak_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired) { return atomic_compare_exchange_weak(atm, expected, desired);}
+-bool scalanative_atomic_compare_exchange_weak_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired, memory_order onSucc, memory_order onFail) { return atomic_compare_exchange_weak_explicit(atm, expected, desired, onSucc, onFail);}
++void scalanative_atomic_store_intptr(_Atomic(intptr_t)* atm, intptr_t val) {atomic_store(atm, val); scalanative_GC_write_barrier((void*)atm);}
++void scalanative_atomic_store_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t val, memory_order memoryOrder) { atomic_store_explicit(atm, val, memoryOrder); scalanative_GC_write_barrier((void*)atm);}
++intptr_t scalanative_atomic_exchange_intptr(_Atomic(intptr_t)* atm, intptr_t val) { intptr_t old = atomic_exchange(atm, val); scalanative_GC_write_barrier((void*)atm); return old;}
++intptr_t scalanative_atomic_exchange_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t val, memory_order memoryOrder) { intptr_t old = atomic_exchange_explicit(atm, val, memoryOrder); scalanative_GC_write_barrier((void*)atm); return old;}
++bool scalanative_atomic_compare_exchange_strong_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired) { bool ok = atomic_compare_exchange_strong(atm, expected, desired); if (ok) scalanative_GC_write_barrier((void*)atm); return ok;}
++bool scalanative_atomic_compare_exchange_strong_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired, memory_order onSucc, memory_order onFail) { bool ok = atomic_compare_exchange_strong_explicit(atm, expected, desired, onSucc, onFail); if (ok) scalanative_GC_write_barrier((void*)atm); return ok;}
++bool scalanative_atomic_compare_exchange_weak_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired) { bool ok = atomic_compare_exchange_weak(atm, expected, desired); if (ok) scalanative_GC_write_barrier((void*)atm); return ok;}
++bool scalanative_atomic_compare_exchange_weak_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired, memory_order onSucc, memory_order onFail) { bool ok = atomic_compare_exchange_weak_explicit(atm, expected, desired, onSucc, onFail); if (ok) scalanative_GC_write_barrier((void*)atm); return ok;}
+ intptr_t scalanative_atomic_fetch_add_intptr(_Atomic(intptr_t)* atm, intptr_t val) { return atomic_fetch_add(atm, val);}
+ intptr_t scalanative_atomic_fetch_add_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t val, memory_order memoryOrder) { return atomic_fetch_add_explicit(atm, val, memoryOrder);}
+ intptr_t scalanative_atomic_fetch_sub_intptr(_Atomic(intptr_t)* atm, intptr_t val) { return atomic_fetch_sub(atm, val);}
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Heap.c b/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
+--- a/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
+@@ -18,6 +18,7 @@
+ #include "shared/jmx.h"
+ #include <time.h>
+ #include "WeakReferences.h"
++#include "shared/WriteBarrier.h"
+ #include "immix_commix/References.h"
+ #include "immix_commix/Synchronizer.h"
+ 
+@@ -110,6 +111,15 @@
+     }
+     heap->heapSize = initialBlockCount * SPACE_USED_PER_BLOCK;
+     heap->heapStart = heapStart;
++    // The card table of the write barrier covers the whole reservation, see
++    // shared/WriteBarrier.h. Untouched pages cost nothing.
++    size_t cardsSize = maxHeapSize >> WRITE_BARRIER_CARD_SHIFT;
++    uint8_t *cards = (uint8_t *)Heap_mapAndAlign(cardsSize, WORD_SIZE);
++    if (cards != NULL && memoryCommit(cards, cardsSize)) {
++        scalanative_gc_cards = cards;
++        scalanative_gc_cards_heap_start = (uintptr_t)heapStart;
++        scalanative_gc_cards_heap_size = maxHeapSize;
++    }
+     heap->heapEnd = heapStart + initialBlockCount * WORDS_IN_BLOCK;
+ 
+ #ifdef _WIN32
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala b/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala
+@@ -114,6 +114,10 @@
+       val toPtr   = to.atRawUnsafe(toPos)
+       val size    = to.stride * len
+       ffi.memmove(toPtr, fromPtr, castIntToRawSizeUnsigned(size))
++      // References copied into an old array: the generational collector's
++      // write barrier (see GC.writeBarrierRange)
++      if (to.isInstanceOf[ObjectArray])
++        GC.writeBarrierRange(toPtr, castIntToRawSizeUnsigned(size))
+     }
+   }
+ 
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala.gyb b/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala.gyb
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala.gyb
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala.gyb
+@@ -113,6 +113,10 @@
+       val toPtr   = to.atRawUnsafe(toPos)
+       val size    = to.stride * len
+       ffi.memmove(toPtr, fromPtr, castIntToRawSizeUnsigned(size))
++      // References copied into an old array: the generational collector's
++      // write barrier (see GC.writeBarrierRange)
++      if (to.isInstanceOf[ObjectArray])
++        GC.writeBarrierRange(toPtr, castIntToRawSizeUnsigned(size))
+     }
+   }
+ 
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/GC.scala b/nativelib/src/main/scala/scala/scalanative/runtime/GC.scala
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/GC.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/GC.scala
+@@ -36,6 +36,14 @@
+   @name("scalanative_GC_note_identity_hash")
+   def noteIdentityHash(obj: RawPtr): Unit = extern
+ 
++  /** Write barrier of the generational collector for `bytes` of references
++   *  stored at `addr` without a store the code generator sees (memmove of an
++   *  object array), see gc/shared/WriteBarrier.h. A no-op with other
++   *  collectors and outside the heap.
++   */
++  @name("scalanative_GC_write_barrier_range")
++  def writeBarrierRange(addr: RawPtr, bytes: RawSize): Unit = extern
++
+   private[runtime] type WeakReferencesCollectedCallback = CFuncPtr0[Unit]
+   @name("scalanative_GC_set_weak_references_collected_callback")
+   private[runtime] def setWeakReferencesCollectedCallback(
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+--- a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+@@ -150,7 +150,7 @@
+ 
+     // The program-wide values read while this `Impl` was constructed, which every method may depend on.
+     private lazy val implGlobals: Long =
+-      (smiBoxRttiConst, ptrTagBoxRttiConst, ptrTagRefKinds, shouldCarrierCompensateBlockingExtern.value, classRttiType, stringFieldNames).##.toLong
++      (smiBoxRttiConst, ptrTagBoxRttiConst, ptrTagRefKinds, writeBarriers, shouldCarrierCompensateBlockingExtern.value, classRttiType, stringFieldNames).##.toLong
+ 
+     override def onDefns(defns: Seq[nir.Defn]): Seq[nir.Defn] = {
+       LowerCache.checkImplGlobals(implGlobals)
+@@ -301,6 +301,9 @@
+       stackObjectSlots.clear()
+       stackObjectBytes.clear()
+       val taggedAllocs = findTaggedAllocs(insts)
++      // Write barrier elision, see mayCollect
++      val youngObjects = mutable.Set.empty[Long]
++      val stackObjects = mutable.Set.empty[Long]
+ 
+       // Polling before `ret` would keep calls out of tail position
+       genGCYieldpoint(buf)(defn.pos, nir.ScopeId.TopLevel)
+@@ -391,7 +394,22 @@
+             unwindHandler := getUnwindHandler(unwind)(inst.pos)
+           ) {
+             lastScopeId = inst.scopeId
+-            genLet(buf, n, op)(inst.pos, lastScopeId)
++            if (writeBarriers)
++              elideWriteBarrier = op match {
++                case nir.Op.Fieldstore(_, nir.Val.Local(obj, _), _, _) => youngObjects.contains(obj.id) || stackObjects.contains(obj.id)
++                case nir.Op.Arraystore(_, nir.Val.Local(arr, _), _, _) => youngObjects.contains(arr.id) || stackObjects.contains(arr.id)
++                case _                                                 => false
++              }
++            try genLet(buf, n, op)(inst.pos, lastScopeId)
++            finally elideWriteBarrier = false
++            if (writeBarriers) op match {
++              case nir.Op.Classalloc(_, None) | nir.Op.Arrayalloc(_, _, None) =>
++                youngObjects.clear(); youngObjects += n.id
++              case nir.Op.Classalloc(_, Some(nir.Val.Null)) | nir.Op.Arrayalloc(_, _, Some(nir.Val.Null)) =>
++                stackObjects += n.id // never in the heap
++              case op if mayCollect(op) => youngObjects.clear()
++              case _                    => ()
++            }
+           }
+ 
+         case inst @ nir.Inst.Throw(v, unwind) =>
+@@ -439,6 +457,7 @@
+           buf += nir.Inst.Jump(genNext(buf, next))
+ 
+         case inst @ nir.Inst.Label(id, params) =>
++          youngObjects.clear() // only within a block: another path may collect
+           currentBlockPosition = labelPositions(id)
+           currentBlock = currentDefnGraph.get.find
+             .get(id)
+@@ -496,7 +515,71 @@
+           throw error
+       }
+     }
++
++    /** Write barriers of the generational collector (immix only, opt-in with
++     *  SCALANATIVE_GC_GENERATIONAL=1 at link time, see gc/shared/WriteBarrier.h
++     *  and scalino's docs/ideas/04-generational-gc.md).
++     */
++    private lazy val writeBarriers: Boolean =
++      sys.env.get("SCALANATIVE_GC_GENERATIONAL").contains("1") &&
++        meta.config.gc == build.GC.Immix
+ 
++    // Reference stores. Raw pointer stores are left out: the runtime keeps
++    // objects behind raw pointers only in C memory (the lock stack), and the
++    // pointer-sized atomics (monitors) have a barrier of their own in
++    // stdatomic.c. Storing null or a constant (not in the heap) never creates
++    // an old-to-young reference.
++    private def needsWriteBarrier(ty: nir.Type, value: nir.Val): Boolean =
++      ty.isInstanceOf[nir.Type.RefKind] && (value match {
++        case nir.Val.Null | nir.Val.Zero(_) | _: nir.Val.Const | _: nir.Val.String => false
++        case _                                                                     => true
++      })
++
++    /** Set while lowering a store into an object that is certainly young: see
++     *  `youngObjects` in onInsts.
++     */
++    private var elideWriteBarrier = false
++
++    /** Can lowering `op` collect (an allocation, a call, a module load)? An
++     *  object becomes old only by surviving a collection: until such an
++     *  operation, one just allocated by this block is young, and stores into
++     *  it need no barrier. Most reference stores initialize such an object (a
++     *  constructor inlined by Interflow).
++     */
++    private def mayCollect(op: nir.Op): Boolean = op match {
++      case _: nir.Op.Fieldload | _: nir.Op.Fieldstore | _: nir.Op.Field | _: nir.Op.Load | _: nir.Op.Store | _: nir.Op.Elem |
++          _: nir.Op.Copy | _: nir.Op.Bin | _: nir.Op.Comp | _: nir.Op.Conv | _: nir.Op.Arraylength | _: nir.Op.Arrayload |
++          _: nir.Op.Arraystore | _: nir.Op.Is | _: nir.Op.As | _: nir.Op.Method | _: nir.Op.SizeOf | _: nir.Op.AlignmentOf |
++          _: nir.Op.Fence | _: nir.Op.Unbox =>
++        false
++      case _ => true
++    }
++
++    /** Dirties the card of `address` when it is in the heap (stack objects,
++     *  zones and C memory are not): `off = address - heapStart; if (off <
++     *  heapSize) cards[off >> 8] = 1`.
++     */
++    private def genWriteBarrier(
++        buf: nir.InstructionBuilder,
++        address: nir.Val
++    )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
++      import buf._
++      val heapStart = let(nir.Op.Load(nir.Type.Long, CardsHeapStart), unwind)
++      val heapSize = let(nir.Op.Load(nir.Type.Long, CardsHeapSize), unwind)
++      val addressBits = conv(nir.Conv.Ptrtoint, nir.Type.Long, address, unwind)
++      val offset = bin(nir.Bin.Isub, nir.Type.Long, addressBits, heapStart, unwind)
++      val inHeap = comp(nir.Comp.Ult, nir.Type.Long, offset, heapSize, unwind)
++      val markL, doneL = fresh()
++      branch(inHeap, nir.Next(markL), nir.Next(doneL))
++      label(markL)
++      val cards = let(nir.Op.Load(nir.Type.Ptr, CardsTable), unwind)
++      val index = bin(nir.Bin.Lshr, nir.Type.Long, offset, nir.Val.Long(8L), unwind)
++      val card = elem(nir.Type.Byte, cards, Seq(index), unwind)
++      store(nir.Type.Byte, card, nir.Val.Byte(1), unwind)
++      jump(nir.Next(doneL))
++      label(doneL)
++    }
++
+     /** A heap allocation of a PtrTag reference class (nir.Type.PtrTag),
+      *  initialized by `init` with its only field set to `value`.
+      */
+@@ -1376,11 +1459,13 @@
+           )
+ 
+         case nir.Op.Store(ty, ptr, value, memoryOrder) =>
++          val address = genVal(buf, ptr)
+           buf.let(
+             n,
+-            nir.Op.Store(ty, genVal(buf, ptr), genVal(buf, value), memoryOrder),
++            nir.Op.Store(ty, address, genVal(buf, value), memoryOrder),
+             unwind
+           )
++          if (writeBarriers && !elideWriteBarrier && needsWriteBarrier(ty, value)) genWriteBarrier(buf, address)
+       }
+     }
+ 
+@@ -3513,6 +3598,13 @@
+   // Non-zero when some thread has work for the check, see stackOverflowGuards.h
+   val StackOverflowPendingCountName = Extern("scalanative_StackOverflowGuards_pendingCount")
+   val StackOverflowPendingCount = nir.Val.Global(StackOverflowPendingCountName, nir.Type.Ptr)
++  // Card table of the write barrier, see gc/shared/WriteBarrier.h
++  val CardsHeapStartName = Extern("scalanative_gc_cards_heap_start")
++  val CardsHeapStart = nir.Val.Global(CardsHeapStartName, nir.Type.Ptr)
++  val CardsHeapSizeName = Extern("scalanative_gc_cards_heap_size")
++  val CardsHeapSize = nir.Val.Global(CardsHeapSizeName, nir.Type.Ptr)
++  val CardsTableName = Extern("scalanative_gc_cards")
++  val CardsTable = nir.Val.Global(CardsTableName, nir.Type.Ptr)
+ 
+   val injects: Seq[nir.Defn] = {
+     implicit val pos = nir.SourcePosition.NoPosition
+@@ -3527,6 +3619,9 @@
+     buf += externDecl(ExceptionOnCatchName, ExceptionOnCatchSig)
+     buf += externDecl(CheckStackOverflowGuardsName, CheckStackOverflowGuardsSig)
+     buf += nir.Defn.Var(nir.Attrs.None.withIsExtern(true), StackOverflowPendingCountName, nir.Type.Int, nir.Val.Int(0))
++    buf += nir.Defn.Var(nir.Attrs.None.withIsExtern(true), CardsHeapStartName, nir.Type.Long, nir.Val.Long(0L))
++    buf += nir.Defn.Var(nir.Attrs.None.withIsExtern(true), CardsHeapSizeName, nir.Type.Long, nir.Val.Long(0L))
++    buf += nir.Defn.Var(nir.Attrs.None.withIsExtern(true), CardsTableName, nir.Type.Ptr, nir.Val.Null)
+     buf += externDecl(EnterManagedName, EnterManagedSig)
+     buf += externDecl(LeaveManagedName, LeaveManagedSig)
+     buf += externDecl(LeaveManagedAndThrowName, LeaveManagedAndThrowSig)
+diff --git a/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.c b/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.c
+new file mode 100644
+--- /dev/null
++++ b/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.c
+@@ -0,0 +1,21 @@
++#include "shared/WriteBarrier.h"
++
++uintptr_t scalanative_gc_cards_heap_start = 0;
++uintptr_t scalanative_gc_cards_heap_size = 0;
++uint8_t *scalanative_gc_cards = NULL;
++
++void scalanative_GC_write_barrier(void *addr) { WriteBarrier_mark(addr); }
++
++void scalanative_GC_write_barrier_range(void *addr, size_t bytes) {
++    if (bytes == 0)
++        return;
++    uintptr_t start = (uintptr_t)addr - scalanative_gc_cards_heap_start;
++    if (start >= scalanative_gc_cards_heap_size)
++        return;
++    uintptr_t end = start + bytes - 1;
++    if (end >= scalanative_gc_cards_heap_size)
++        end = scalanative_gc_cards_heap_size - 1;
++    for (uintptr_t card = start >> WRITE_BARRIER_CARD_SHIFT;
++         card <= end >> WRITE_BARRIER_CARD_SHIFT; card++)
++        scalanative_gc_cards[card] = 1;
++}
+diff --git a/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.h b/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.h
+new file mode 100644
+--- /dev/null
++++ b/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.h
+@@ -0,0 +1,30 @@
++#ifndef GC_WRITE_BARRIER_H
++#define GC_WRITE_BARRIER_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++/* Card table of the generational collector, see docs/ideas/04-generational-gc.md
++ * in scalino: one byte per 256-byte line of the heap, set by the write barrier
++ * after a reference store into the heap. Code generated with
++ * SCALANATIVE_GC_GENERATIONAL=1 (codegen.Lower) reads these three globals
++ * directly. Only immix fills them (Heap_Init): with any other collector the
++ * heap size stays 0 and the barrier's range check never passes. */
++#define WRITE_BARRIER_CARD_SHIFT 8
++
++extern uintptr_t scalanative_gc_cards_heap_start;
++extern uintptr_t scalanative_gc_cards_heap_size;
++extern uint8_t *scalanative_gc_cards;
++
++static inline void WriteBarrier_mark(void *addr) {
++    uintptr_t offset = (uintptr_t)addr - scalanative_gc_cards_heap_start;
++    if (offset < scalanative_gc_cards_heap_size)
++        scalanative_gc_cards[offset >> WRITE_BARRIER_CARD_SHIFT] = 1;
++}
++
++/* For stores the code generator does not see: atomics, memmove of object
++ * arrays. */
++void scalanative_GC_write_barrier(void *addr);
++void scalanative_GC_write_barrier_range(void *addr, size_t bytes);
++
++#endif // GC_WRITE_BARRIER_H

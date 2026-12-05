@@ -1,0 +1,632 @@
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Block.c b/nativelib/src/main/resources/scala-native/gc/immix/Block.c
+--- a/nativelib/src/main/resources/scala-native/gc/immix/Block.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/Block.c
+@@ -42,7 +42,10 @@
+     }
+     // If the block is marked, we need to recycle line by line
+     assert(BlockMeta_IsMarked(blockMeta));
+-    BlockMeta_Unmark(blockMeta);
++    // Generational mode keeps the marks of survivors (old), see Heap.c
++    bool sticky = Heap_stickyMarks;
++    if (!sticky)
++        BlockMeta_Unmark(blockMeta);
+     Bytemap *bytemap = heap.bytemap;
+ 
+     // start at line zero, keep separate pointers into all affected data
+@@ -56,9 +59,12 @@
+     while (lineIndex < LINE_COUNT) {
+         // If the line is marked, we need to unmark all objects in the line
+         if (Line_IsMarked(lineMeta)) {
+-            // Unmark line
+-            Line_Unmark(lineMeta);
+-            ObjectMeta_SweepLineAt(bytemapCursor);
++            if (sticky) {
++                ObjectMeta_SweepLineAtSticky(bytemapCursor);
++            } else {
++                Line_Unmark(lineMeta);
++                ObjectMeta_SweepLineAt(bytemapCursor);
++            }
+ 
+             // next line
+             lineIndex++;
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Heap.c b/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
+--- a/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
+@@ -19,12 +19,102 @@
+ #include <time.h>
+ #include "WeakReferences.h"
+ #include "shared/WriteBarrier.h"
++#include "immix_commix/metadata/LineMeta.h"
++#include "immix_commix/ObjectTracer.h"
+ #include "immix_commix/References.h"
+ #include "immix_commix/Synchronizer.h"
+ 
+ /**
+  * Allocates the heap struct and initializes it
+  */
++/* Generational mode: sticky mark bits (MMTk's StickyImmix), see
++ * docs/ideas/04-generational-gc.md in scalino. A collection's survivors keep
++ * their mark, which then means old. A minor collection marks only young
++ * (unmarked) objects, from the roots and from the old objects on the cards
++ * dirtied by the write barrier since the last collection; tracing stops at
++ * marked objects already. Its sweep frees unmarked objects and keeps every
++ * mark. A major collection clears all marks first, then runs as before.
++ *
++ * Needs the code generator's write barriers (SCALANATIVE_GC_GENERATIONAL=1 at
++ * link time, which sets scalanative_gc_barriers); SCALANATIVE_GC_GENERATIONAL=0
++ * at run time turns it off. Evacuation runs in major collections only. Minor
++ * collections stop once continuations are used: what a suspended stack
++ * references is only found through its owner, which a minor collection skips
++ * when old. */
++bool Heap_stickyMarks = false;
++// Minor collections before a full heap may trigger a major one
++#define GENERATIONAL_MINORS_PER_MAJOR 4
++bool Heap_minorCollection = false;
++extern int scalanative_gc_barriers; // gc/shared/WriteBarrier.c
++
++static void Heap_initGenerational(Heap *heap) {
++    const char *env = getenv("SCALANATIVE_GC_GENERATIONAL");
++    bool off = env != NULL && env[0] == '0';
++    Heap_stickyMarks = scalanative_gc_barriers != 0 && !off &&
++                       scalanative_gc_cards != NULL;
++    heap->nextMajor = false;
++    heap->minorsSinceMajor = 0;
++    if (Heap_stickyMarks)
++        GC_LOG_INFO("Generational collection (write barriers present)");
++}
++
++// Major collection in generational mode: every object, line and block back to
++// unmarked, the state a non-sticky sweep leaves. In parallel, by runs of
++// blocks: one byte of bytemap per 16 bytes of heap is a lot to walk.
++#define CLEAR_MARKS_BLOCKS 256
++static _Alignas(64) atomic_uint clearMarksCursor;
++
++static void Heap_clearMarksTask(int id, int count, void *arg) {
++    (void)id;
++    (void)count;
++    Heap *heap = (Heap *)arg;
++    uint32_t blockCount = heap->blockCount;
++    for (;;) {
++        uint32_t first = atomic_fetch_add_explicit(
++            &clearMarksCursor, CLEAR_MARKS_BLOCKS, memory_order_relaxed);
++        if (first >= blockCount)
++            return;
++        uint32_t last = first + CLEAR_MARKS_BLOCKS < blockCount
++                            ? first + CLEAR_MARKS_BLOCKS
++                            : blockCount;
++        ObjectMeta *meta = Bytemap_Get(
++            heap->bytemap, heap->heapStart + (size_t)first * WORDS_IN_BLOCK);
++        ObjectMeta *metaEnd = Bytemap_Get(
++            heap->bytemap, heap->heapStart + (size_t)last * WORDS_IN_BLOCK);
++        for (; meta < metaEnd; meta++)
++            if (ObjectMeta_IsMarked(meta))
++                ObjectMeta_SetAllocated(meta);
++        LineMeta *line =
++            (LineMeta *)heap->lineMetaStart + (size_t)first * LINE_COUNT;
++        LineMeta *lineEnd =
++            (LineMeta *)heap->lineMetaStart + (size_t)last * LINE_COUNT;
++        for (; line < lineEnd; line++)
++            if (Line_IsMarked(line))
++                Line_Unmark(line);
++        for (uint32_t i = first; i < last; i++) {
++            BlockMeta *block = BlockMeta_GetFromIndex(heap->blockMetaStart, i);
++            if (BlockMeta_IsMarked(block))
++                BlockMeta_Unmark(block);
++        }
++    }
++}
++
++static void Heap_clearMarks(Heap *heap) {
++    int workers = (int)(heap->blockCount / (4 * CLEAR_MARKS_BLOCKS)) + 1;
++    if (workers > GCWorkers_MaxCount())
++        workers = GCWorkers_MaxCount();
++    workers = GCWorkers_Prepare(workers);
++    atomic_store_explicit(&clearMarksCursor, 0, memory_order_relaxed);
++    GCWorkers_Run(workers, Heap_clearMarksTask, heap);
++}
++
++static void Heap_clearCards(Heap *heap) {
++    size_t used = (size_t)((uint8_t *)heap->heapEnd -
++                           (uint8_t *)heap->heapStart) >>
++                  WRITE_BARRIER_CARD_SHIFT;
++    memset(scalanative_gc_cards, 0, used);
++}
++
+ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
+     heap->maxGcTimeRatio =
+         Settings_Ratio("GC_TIME_RATIO", SCALANATIVE_GC_CONFIG_TIME_RATIO);
+@@ -152,6 +242,7 @@
+         }
+     }
+     mutex_init(&heap->lock);
++    Heap_initGenerational(heap);
+ }
+ 
+ void Heap_NoteIdentityHash(Heap *heap, word_t *object) {
+@@ -274,12 +365,34 @@
+ #endif
+     uint64_t start_ns, nullify_start_ns, sweep_start_ns, end_ns;
+     Stats *stats = heap->stats;
+-    GC_LOG_INFO("GC collection started");
++    // Minor unless asked for a full collection (System.gc, a failed minor
++    // recovery, a heap that minor ones no longer keep from growing)
++    Heap_minorCollection =
++        Heap_stickyMarks && allocationSize != 0 && !heap->nextMajor &&
++        !clearSoftReferences &&
++        atomic_load_explicit(&ObjectTracer_trace, memory_order_relaxed) ==
++            NULL;
++    GC_LOG_INFO(Heap_minorCollection ? "GC collection started (minor)"
++                                     : "GC collection started");
+     start_ns = Time_current_nanos();
++    if (Heap_stickyMarks && !Heap_minorCollection) {
++        Heap_clearMarks(heap);
++        Heap_clearCards(heap);
++    }
+     References_StartCollection(clearSoftReferences);
+-    GCHooks_markStarted();
++    // The mark cycle counts only full markings: continuations free the stacks
++    // that the last completed one did not trace (delimcc_oneshot.c)
++    if (!Heap_minorCollection)
++        GCHooks_markStarted();
+     Marker_MarkRoots(heap, stack);
+-    GCHooks_markCompleted();
++    if (!Heap_minorCollection)
++        GCHooks_markCompleted();
++    if (Heap_minorCollection) {
++        if (Marker_VerifyRemsetEnabled())
++            Marker_VerifyRemset(heap);
++        // Every old-to-young reference now points to an old object
++        Heap_clearCards(heap);
++    }
+     if (stats != NULL) {
+         nullify_start_ns = Time_current_nanos();
+     }
+@@ -292,7 +405,10 @@
+     // sweep (so evacuated blocks -- unmarked by Marker_Evacuate -- get
+     // reclaimed by the existing Block_Recycle path below, no new free-list
+     // code needed).
+-    Marker_Evacuate(heap, stack);
++    // Major collections only: a copy is marked (old) like every survivor, so
++    // no card is needed for the objects that now point to it
++    if (!Heap_minorCollection)
++        Marker_Evacuate(heap, stack);
+     if (stats != NULL) {
+         sweep_start_ns = Time_current_nanos();
+     }
+@@ -312,7 +428,11 @@
+         // low-yield.
+         bool lowYield = Heap_lowYield(heap);
+         available = Heap_reserveAllocation(allocationSize);
+-        if (!available) {
++        if (!available && Heap_minorCollection) {
++            // Old garbage: collect it all before growing
++            heap->nextMajor = true;
++            available = true;
++        } else if (!available) {
+             uint32_t blocks =
+                 (allocationSize + BLOCK_TOTAL_SIZE - 1ULL) / BLOCK_TOTAL_SIZE;
+             GC_LOG_DEBUG(
+@@ -832,7 +952,25 @@
+ #ifdef SCALANATIVE_MULTITHREADING_ENABLED
+     atomic_thread_fence(memory_order_seq_cst);
+ #endif
+-    if (Heap_shouldGrow(heap)) {
++    bool grow;
++    if (Heap_minorCollection) {
++        heap->minorsSinceMajor++;
++        // Old garbage accumulates until a major collection: when the heap
++        // would need to grow, collect everything first and decide then. A few
++        // minor collections in a row first, each still frees the young
++        // garbage: one major after every minor costs almost what no
++        // generations do. An allocation that still fails asks for a major
++        // collection right away (Heap_collect).
++        if (heap->minorsSinceMajor >= GENERATIONAL_MINORS_PER_MAJOR &&
++            Heap_shouldGrow(heap))
++            heap->nextMajor = true;
++        grow = false;
++    } else {
++        heap->nextMajor = false;
++        heap->minorsSinceMajor = 0;
++        grow = Heap_shouldGrow(heap);
++    }
++    if (grow) {
+         double growth;
+         if (heap->heapSize < EARLY_GROWTH_THRESHOLD) {
+             growth = EARLY_GROWTH_RATE;
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Heap.h b/nativelib/src/main/resources/scala-native/gc/immix/Heap.h
+--- a/nativelib/src/main/resources/scala-native/gc/immix/Heap.h
++++ b/nativelib/src/main/resources/scala-native/gc/immix/Heap.h
+@@ -42,6 +42,10 @@
+     bool explicitCollection;
+     double maxGcTimeRatio;
+     double maxFreeRatio;
++    // Generational mode (Heap_stickyMarks): the next collection must be a
++    // major one, and how many minor ones ran since the last major.
++    bool nextMajor;
++    uint32_t minorsSinceMajor;
+ } Heap;
+ 
+ #include "immix_commix/HeapCommon.h"
+@@ -49,6 +53,12 @@
+ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize);
+ void Heap_NoteIdentityHash(Heap *heap, word_t *object);
+ 
++/* Generational mode, see Heap.c: sweeps keep marks (old objects), and the
++ * current collection may be a minor one (only young objects are traced, from
++ * the roots and the dirty cards of the write barrier). */
++extern bool Heap_stickyMarks;
++extern bool Heap_minorCollection;
++
+ void Heap_Collect(Heap *heap, Stack *stack, bool clearSoftReferences);
+ // False when the allocation should fail with an OutOfMemoryError
+ bool Heap_RecoverAllocation(Heap *heap, size_t size, uint64_t generation);
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c b/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c
+--- a/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c
+@@ -230,7 +230,10 @@
+     if (!ObjectMeta_IsMarked(firstObjectMeta)) {
+         chunkStart = lastBlockStart;
+     }
+-    ObjectMeta_Sweep(firstObjectMeta);
++    if (Heap_stickyMarks)
++        ObjectMeta_SweepSticky(firstObjectMeta);
++    else
++        ObjectMeta_Sweep(firstObjectMeta);
+ 
+     word_t *current = lastBlockStart + (MIN_BLOCK_SIZE / WORD_SIZE);
+     ObjectMeta *currentMeta = Bytemap_Get(heap.bytemap, current);
+@@ -249,7 +252,10 @@
+                 chunkStart = NULL;
+             }
+         }
+-        ObjectMeta_Sweep(currentMeta);
++        if (Heap_stickyMarks)
++            ObjectMeta_SweepSticky(currentMeta);
++        else
++            ObjectMeta_Sweep(currentMeta);
+ 
+         current += MIN_BLOCK_SIZE / WORD_SIZE;
+         currentMeta += MIN_BLOCK_SIZE / ALLOCATION_ALIGNMENT;
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Marker.c b/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
+--- a/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
+@@ -22,6 +22,7 @@
+ #include <string.h>
+ #include <wchar.h>
+ #include "shared/Time.h"
++#include "shared/WriteBarrier.h"
+ #if !defined(_WIN32)
+ #include <sys/resource.h>
+ #define HISTOGRAM_HAS_GETRUSAGE 1
+@@ -676,7 +677,9 @@
+  * the evacuation's root fixup): one per mutator stack, the custom roots (which
+  * include the module slots) and the roots of shared/GCHooks.h.
+  */
+-typedef enum { root_stack, root_custom, root_dynamic } RootTaskKind;
++// root_cards (minor collections): a range [from, to) of cards of the write
++// barrier, whose old objects are roots
++typedef enum { root_stack, root_custom, root_dynamic, root_cards } RootTaskKind;
+ typedef struct {
+     RootTaskKind kind;
+     void *from;
+@@ -713,10 +716,21 @@
+     }
+     RootTasks_add(root_custom, customRoots, NULL);
+     RootTasks_add(root_dynamic, NULL, NULL);
++    if (Heap_minorCollection) {
++        // 4096 cards = 1MB of heap per task
++        uintptr_t cards = (uintptr_t)((uint8_t *)heap.heapEnd -
++                                      (uint8_t *)heap.heapStart) >>
++                          WRITE_BARRIER_CARD_SHIFT;
++        for (uintptr_t from = 0; from < cards; from += 4096) {
++            uintptr_t to = from + 4096 < cards ? from + 4096 : cards;
++            RootTasks_add(root_cards, (void *)from, (void *)to);
++        }
++    }
+     atomic_store_explicit(&rootCursor, 0, memory_order_relaxed);
+ }
+ 
+ 
++
+ /* ---- Stage 2: real opportunistic evacuation (MOVES OBJECTS) --------------
+  * Not part of upstream scala-native. This is a correctness-critical change
+  * -- see project memory / docs/findings.md for the full investigation and
+@@ -1494,6 +1508,8 @@
+             case root_dynamic:
+                 // Scanned conservatively: what they reach was pinned
+                 break;
++            case root_cards:
++                break; // minor collections only, which never evacuate
+             }
+         }
+     }
+@@ -2700,6 +2716,43 @@
+ static inline void Marker_leaveActive(void) {
+     if (atomic_fetch_sub_explicit(&markActive, 1, memory_order_seq_cst) == 1)
+         GCWorkers_IdleWake(true);
++}
++
++/* The old objects on the dirty cards [first, last): every reference stored
++ * into an old object since the last collection is in one of them. Pushed to
++ * be scanned (they are marked already), each one once per run of cards. */
++static void Marker_scanCards(MarkWorker *w, Heap *heap, uintptr_t first,
++                             uintptr_t last) {
++    uint8_t *cards = scalanative_gc_cards;
++    Object *previous = NULL;
++    for (uintptr_t c = first; c < last; c++) {
++        if (cards[c] == 0)
++            continue;
++        word_t *line = heap->heapStart + c * WORDS_IN_LINE;
++        if (line >= heap->heapEnd)
++            break;
++        // The object the line starts inside of, begun in an earlier line
++        Object *spanning = Object_GetConservativeObjectForPin(heap, line);
++        if (spanning != NULL && spanning != previous &&
++            ObjectMeta_IsMarked(
++                Bytemap_Get(heap->bytemap, (word_t *)spanning))) {
++            MarkWorker_push(w, (word_t *)spanning);
++            previous = spanning;
++        }
++        // The objects that start in the line
++        ObjectMeta *meta = Bytemap_Get(heap->bytemap, line);
++        for (size_t g = 0; g < WORDS_IN_LINE / ALLOCATION_ALIGNMENT_WORDS;
++             g++) {
++            if (ObjectMeta_IsMarked(&meta[g])) {
++                Object *object =
++                    (Object *)(line + g * ALLOCATION_ALIGNMENT_WORDS);
++                if (object != previous) {
++                    MarkWorker_push(w, (word_t *)object);
++                    previous = object;
++                }
++            }
++        }
++    }
+ }
+ 
+ static void Marker_task(int id, int count, void *arg) {
+@@ -2723,6 +2776,10 @@
+             GCHooks_scanDynamicRoots(Marker_scanRange, &context);
+             break;
+         }
++        case root_cards:
++            Marker_scanCards(w, heap, (uintptr_t)task->from,
++                             (uintptr_t)task->to);
++            break;
+         }
+     }
+     for (;;) {
+@@ -2792,7 +2849,10 @@
+     // silently miss every conservative root -- exactly the case that
+     // produced a real, reproduced memory-corruption bug (see "PINNING" in
+     // the Stage 2 section above).
+-    g_evacTrackingOn = EvacLog_enabled() || Evac_enabled();
++    // Not in minor collections: they mark only young objects, so the live
++    // bytes and pins of a block would be wrong (generational mode, Heap.c)
++    g_evacTrackingOn =
++        !Heap_minorCollection && (EvacLog_enabled() || Evac_enabled());
+     if (g_evacTrackingOn) {
+         EvacLog_reset(heap->blockCount);
+         EvacPin_reset(heap->blockCount);
+@@ -2819,4 +2879,101 @@
+     }
+ }
+ 
++
++/* ---- Generational mode: remembered set verification ---------------------
++ * GC_VERIFY_REMSET=1: after the mark of a minor collection, every reference
++ * from an old (marked) object must point to a marked object. One to an
++ * unmarked object is a store the write barrier missed: that object is about
++ * to be freed while still referenced. Walks the whole heap, debug only. */
++static int verifyRemsetChecked = 0;
++static bool verifyRemsetValue = false;
++
++bool Marker_VerifyRemsetEnabled(void) {
++    if (!verifyRemsetChecked) {
++        const char *env = getenv("GC_VERIFY_REMSET");
++        verifyRemsetValue = env != NULL && env[0] != '0';
++        verifyRemsetChecked = 1;
++    }
++    return verifyRemsetValue;
++}
++
++static void Marker_verifyClassName(Object *object, char *out, size_t size) {
++    wchar_t *name = Object_nameWString(object);
++    size_t i = 0;
++    if (name != NULL) {
++        for (; i + 1 < size && name[i] != 0; i++)
++            out[i] = (name[i] >= 32 && name[i] < 127) ? (char)name[i] : '?';
++        free(name);
++    }
++    out[i] = 0;
++}
++
++static uint64_t verifyRemsetErrors = 0;
++
++static void Marker_verifyReference(Heap *heap, Object *owner, size_t offset,
++                                   word_t word) {
++    if ((word & SMI_TAG_MASK) != 0)
++        return; // a boxed primitive, not a pointer
++    if ((word & PTR_TAG_MASK) != 0) {
++        if ((word & PTR_TAG_MASK) == 1)
++            return; // a boxed Ptr, raw memory
++        word &= ~PTR_TAG_MASK; // a tagged reference (Some, ...), see PtrTag
++    }
++    word_t *target = (word_t *)word;
++    if (!Heap_IsWordInHeap(heap, target))
++        return;
++    ObjectMeta *meta = Bytemap_Get(heap->bytemap, target);
++    if (!ObjectMeta_IsAllocated(meta))
++        return;
++    if (verifyRemsetErrors++ < 20) {
++        char ownerName[128], targetName[128];
++        Marker_verifyClassName(owner, ownerName, sizeof(ownerName));
++        Marker_verifyClassName((Object *)target, targetName, sizeof(targetName));
++        fprintf(stderr,
++                "GC_VERIFY_REMSET: old %s@%p at offset %zu references "
++                "unmarked young %s@%p (missed write barrier)\n",
++                ownerName, (void *)owner, offset, targetName, (void *)target);
++    }
++}
++
++void Marker_VerifyRemset(Heap *heap) {
++    verifyRemsetErrors = 0;
++    ObjectMeta *meta = Bytemap_Get(heap->bytemap, heap->heapStart);
++    ObjectMeta *metaEnd = Bytemap_Get(heap->bytemap, heap->heapEnd);
++    for (; meta < metaEnd; meta++) {
++        if (!ObjectMeta_IsMarked(meta))
++            continue;
++        word_t *start = heap->heapStart +
++                        (size_t)(meta - Bytemap_Get(heap->bytemap,
++                                                    heap->heapStart)) *
++                            ALLOCATION_ALIGNMENT_WORDS;
++        Object *object = (Object *)start;
++        const Rtti *rtti = Object_Rtti(object);
++        if (Object_IsArray(object)) {
++            if (Rtti_ArrayScan(rtti) != RTTI_ARRAY_SCAN_REFERENCES)
++                continue;
++            ArrayHeader *header = (ArrayHeader *)object;
++            word_t **values = (word_t **)Array_Values(header);
++            for (int32_t i = 0; i < header->length; i++)
++                Marker_verifyReference(heap, object,
++                                       (size_t)((int8_t *)&values[i] -
++                                                (int8_t *)object),
++                                       (word_t)values[i]);
++        } else {
++            int32_t *offsets = rtti->refFieldOffsets;
++            for (int i = 0; offsets[i] != LAST_FIELD_OFFSET; i++) {
++                word_t value = *(word_t *)((int8_t *)object + offsets[i]);
++                Marker_verifyReference(heap, object, (size_t)offsets[i], value);
++            }
++        }
++    }
++    if (verifyRemsetErrors > 0) {
++        fprintf(stderr,
++                "GC_VERIFY_REMSET: %" PRIu64
++                " reference(s) from old to unmarked young objects\n",
++                verifyRemsetErrors);
++        abort();
++    }
++}
++
+ #endif
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Marker.h b/nativelib/src/main/resources/scala-native/gc/immix/Marker.h
+--- a/nativelib/src/main/resources/scala-native/gc/immix/Marker.h
++++ b/nativelib/src/main/resources/scala-native/gc/immix/Marker.h
+@@ -8,5 +8,9 @@
+ void Marker_Evacuate(Heap *heap, Stack *stack);
+ uint64_t Marker_LiveBytes(Heap *heap);
+ int Marker_EvacEnabled(void);
++// Generational mode (Heap.c): GC_VERIFY_REMSET=1 checks after each minor mark
++// that no old object references an unmarked young one (a missed barrier).
++bool Marker_VerifyRemsetEnabled(void);
++void Marker_VerifyRemset(Heap *heap);
+ 
+ #endif // IMMIX_MARKER_H
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/metadata/ObjectMeta.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/metadata/ObjectMeta.h
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/metadata/ObjectMeta.h
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/metadata/ObjectMeta.h
+@@ -66,6 +66,20 @@
+         ObjectMeta_SetFree(cursor);
+ }
+ 
++/* Generational mode (sticky mark bits, see immix/Heap.c): a survivor keeps
++ * its mark, which means old, and only unmarked (young, unreached) objects are
++ * freed. A major collection clears the marks before marking. */
++static inline void ObjectMeta_SweepSticky(ObjectMeta *cursor) {
++    if (!ObjectMeta_IsMarked(cursor))
++        ObjectMeta_SetFree(cursor);
++}
++
++static inline void ObjectMeta_SweepLineAtSticky(ObjectMeta *data) {
++    for (size_t i = 0; i < WORDS_IN_LINE / ALLOCATION_ALIGNMENT_WORDS; i++) {
++        ObjectMeta_SweepSticky(&data[i]);
++    }
++}
++
+ static inline void ObjectMeta_SweepLineAt(ObjectMeta *data) {
+     for (size_t i = 0; i < WORDS_IN_LINE / ALLOCATION_ALIGNMENT_WORDS; i++) {
+         ObjectMeta_Sweep(&data[i]);
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/Generate.scala b/tools/src/main/scala/scala/scalanative/codegen/Generate.scala
+--- a/tools/src/main/scala/scala/scalanative/codegen/Generate.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Generate.scala
+@@ -54,6 +54,7 @@
+     def genTypeMetadata(): Unit = {
+       buf += ITable.emptyDefn
+       genPtrTagRttiTable()
++      genWriteBarriersFlag()
+       (meta.classes ++ meta.traits).foreach { info =>
+         val rtti = meta.rtti(info)
+         val pos = info.position
+@@ -69,6 +70,16 @@
+     // the runtime's getClass/isInstance: nativelib can't name classes such
+     // as cats.effect.IO.Pure, and which kinds are in use is decided here.
+     // Read through scalanative_ptrtag_rtti_of in rtti_space.c.
++    // Whether Lower emitted the write barriers of the generational collector,
++    // read by immix at startup (gc/immix/Heap.c)
++    private def genWriteBarriersFlag(): Unit =
++      buf += nir.Defn.Var(
++        nir.Attrs.None,
++        nir.Global.Top("scala.scalanative.runtime.GC$").member(nir.Sig.Extern("scalanative_gc_barriers")),
++        nir.Type.Int,
++        nir.Val.Int(if (Lower.writeBarriersEnabled(meta.config)) 1 else 0)
++      )(nir.SourcePosition.NoPosition)
++
+     private def genPtrTagRttiTable(): Unit = {
+       val ty = nir.Type.ArrayValue(nir.Type.Ptr, meta.ptrTagRtti.size)
+       buf += nir.Defn.Var(
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+--- a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+@@ -18,6 +18,14 @@
+       defns: Seq[nir.Defn]
+   )(implicit meta: Metadata, logger: build.Logger): Seq[nir.Defn] =
+     (new Impl(meta)).onDefns(defns)
++
++  /** Write barriers of the generational collector: immix only, opt-in with
++   *  SCALANATIVE_GC_GENERATIONAL=1 at link time (see gc/shared/WriteBarrier.h
++   *  and scalino's docs/ideas/04-generational-gc.md). The runtime learns
++   *  about them from scalanative_gc_barriers (Generate).
++   */
++  def writeBarriersEnabled(config: build.NativeConfig): Boolean =
++    sys.env.get("SCALANATIVE_GC_GENERATIONAL").contains("1") && config.gc == build.GC.Immix
+ 
+   /** Lowers definitions a few at a time, for codegen to lower each method
+    *  right before emitting it (see `CodeGen`): `apply` sets up its
+@@ -520,9 +528,7 @@
+      *  SCALANATIVE_GC_GENERATIONAL=1 at link time, see gc/shared/WriteBarrier.h
+      *  and scalino's docs/ideas/04-generational-gc.md).
+      */
+-    private lazy val writeBarriers: Boolean =
+-      sys.env.get("SCALANATIVE_GC_GENERATIONAL").contains("1") &&
+-        meta.config.gc == build.GC.Immix
++    private lazy val writeBarriers: Boolean = Lower.writeBarriersEnabled(meta.config)
+ 
+     // Reference stores. Raw pointer stores are left out: the runtime keeps
+     // objects behind raw pointers only in C memory (the lock stack), and the
+diff --git a/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.c b/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.c
+--- a/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.c
++++ b/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.c
+@@ -4,6 +4,10 @@
+ uintptr_t scalanative_gc_cards_heap_size = 0;
+ uint8_t *scalanative_gc_cards = NULL;
+ 
++// 1 when the code generator emitted the write barriers (codegen.Generate
++// defines it, overriding this default): immix then collects generationally.
++__attribute__((weak)) int scalanative_gc_barriers = 0;
++
+ void scalanative_GC_write_barrier(void *addr) { WriteBarrier_mark(addr); }
+ 
+ void scalanative_GC_write_barrier_range(void *addr, size_t bytes) {
+diff --git a/nativelib/src/main/resources/scala-native/rtti_space.c b/nativelib/src/main/resources/scala-native/rtti_space.c
+--- a/nativelib/src/main/resources/scala-native/rtti_space.c
++++ b/nativelib/src/main/resources/scala-native/rtti_space.c
+@@ -12,7 +12,8 @@
+ 
+ // The class of a PtrTag-tagged reference by kind (low 3 bits of the word, see
+ // nir.Type.PtrTag), NULL for an unused kind. Defined by codegen.Generate.
+-extern void *scalanative_ptrtag_rtti[8] __attribute__((visibility("hidden")));
++// Weak default (no tagged classes) for code generated by an older toolchain
++__attribute__((weak, visibility("hidden"))) void *scalanative_ptrtag_rtti[8] = {0};
+ 
+ void *scalanative_ptrtag_rtti_of(int kind) {
+     return scalanative_ptrtag_rtti[kind & 7];
