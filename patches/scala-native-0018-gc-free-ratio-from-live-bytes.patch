@@ -1,0 +1,29 @@
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Heap.c b/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
+--- a/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
+@@ -383,13 +383,24 @@
+     // growing makes them rarer. A heap that stays mostly free grows for this
+     // only while small, or a program keeping many small objects alive would
+     // grow it without bound (#2436). System.gc() does not count (#5052).
++    // The share of the heap that is free: with evacuation on, the mark tally
++    // gives the live bytes, so free space counts the free lines of recycled
++    // blocks too. Whole free blocks alone undercount it badly in a
++    // fragmented heap: an ape link had 7% of its blocks free with only 20% of
++    // the heap live, so collections grew the heap by 10% every time.
++    uint64_t markedLiveBytes = Marker_LiveBytes(heap);
++    uint64_t heapBytesNow = (uint64_t)blockCount * BLOCK_TOTAL_SIZE;
++    double freeRatio =
++        markedLiveBytes != 0 && markedLiveBytes < heapBytesNow
++            ? 1.0 - (double)markedLiveBytes / (double)heapBytesNow
++            : (double)freeBlockCount / (double)blockCount;
+     uint64_t now = Time_current_nanos();
+     bool gcTooFrequent =
+         !heap->explicitCollection && heap->lastCollectionEndNs != 0 &&
+         now - heap->collectionRequestNs >=
+             heap->maxGcTimeRatio * (now - heap->lastCollectionEndNs) &&
+         (heap->heapSize < EARLY_GROWTH_THRESHOLD ||
+-         freeBlockCount < heap->maxFreeRatio * blockCount);
++         freeRatio < heap->maxFreeRatio);
+ 
+     if (GC_Log_GetLevel() <= GC_LOG_LEVEL_DEBUG) {
+         // Large-object footprint and free-run fragmentation (they never move).
