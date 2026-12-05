@@ -2,6 +2,31 @@
 
 What changed in each scalino release. The section for a version is the body of its GitHub release.
 
+## v0.0.37 (2026-12-05)
+
+### Linking uses less memory
+
+A release-fast link of perfect-diet (an http4s and skunk app of about 8000 lines) peaked at 11.4 GB and took 5 minutes 20 seconds on a 16 GB macOS arm64 machine, most of it swapping. It now peaks at 4.9 GB and takes 95 seconds, so release builds fit on a 7 GB CI runner again. What changed:
+
+- A one-shot link (`package`, `run`, `test`) no longer keeps what only the next relink of `run -w` needs: the previous reachability analysis, the optimizer's state and every parsed NIR file.
+- Methods are lowered one at a time, right before code generation, instead of the whole program first.
+- The linker runs with GC evacuation and grows its heap only when less than 30% of it is free (`GC_MAX_FREE_RATIO=0.7`). Before, a fragmented heap grew on every collection. Exporting `SCALANATIVE_EVAC_ENABLE` or `GC_MAX_FREE_RATIO` overrides these.
+- The compiler, linker and language server use a generational collector: a collection usually looks only at objects allocated since the previous one. On the same link it cut the time spent in GC from 11 to about 6.5 seconds.
+
+The generational collector needs write barriers in the generated code, which cost a few percent on programs that hardly collect (7% more instructions on an http4s server). It stays off for your programs; `SCALANATIVE_GC_GENERATIONAL=1` at link time turns it on, and `GC_VERIFY_REMSET=1` at run time checks after each collection that no barrier was missed.
+
+### Faster programs
+
+- `Some`, `Right`, `Success`, cats-effect's `IO.Pure`, `ArraySeq.ofRef` and immutable `HashSet` are no longer allocated when what they hold is a plain object or null: the reference is the object's pointer with a tag in its low bits, as boxed `Int`s already are. The compiler allocates 4% fewer objects. `Some(1)` and `Some(Some(x))` are still allocated.
+- A thread coming back from a blocking call (a socket read, `kevent`) no longer takes the lock that every such return shared, and allocation no longer calls `memset` for every object. An http4s hello-world server answers about 15% more requests per second under `wrk`.
+
+As with boxed integers, two `Some(x)` of the same `x` are now the same reference (`eq`), and `synchronized` on one of these objects throws.
+
+### Fixes
+
+- Ctrl+C on `scalino run` no longer gives the prompt back while the program is still shutting down. scalino waits for it to exit and exits with its code, so a server's port is free for the next `scalino run`. A second Ctrl+C kills the program.
+- `classOf[Integer].isInstance(42)` crashed with a segfault, also through a `ClassTag` pattern like `case _: T`, and so did a failed cast of a boxed `Int` (`(1: Any).asInstanceOf[String]`). `getClass` on a boxed `Ptr` returned the wrong class, and `synchronized` on one wrote into the memory it points to.
+
 ## v0.0.36 (2026-12-04)
 
 ### New targets from Scala Native 0.5.13
