@@ -16,7 +16,9 @@ source ./00-env.sh
 # LinkDriver is compiled (below) against the *native*-targeted tools classpath
 # (NATIVE_DRIVER_CP) but runs here on a plain JVM against DRIVER_CP, so the two
 # must agree on NativeConfig's shape (both come from the same local build).
-DRIVER_CP="$(cat "$WORK/compiler.cp")$CP_SEP$(cat "$WORK/tools.cp")$CP_SEP$(to_native_path "$WORK/driver-classes")"
+# SCALINO_TOOLS_OVERLAY=<classes dir>: tools classes compiled from vendor/ (e.g. a changed
+# codegen/Lower.scala), ahead of tools.cp, for the JVM link (no SCALINO_BOOTSTRAP_LINKDRIVER).
+DRIVER_CP="${SCALINO_TOOLS_OVERLAY:+$SCALINO_TOOLS_OVERLAY$CP_SEP}$(cat "$WORK/compiler.cp")$CP_SEP$(cat "$WORK/tools.cp")$CP_SEP$(to_native_path "$WORK/driver-classes")"
 
 # Substitute the locally-built javalib jar (patches/scala-native-0009, ZipFileSystemProvider; see
 # 01a). It becomes the javalib baked into the linked scalino-linkdriver, so jar classpath
@@ -39,7 +41,9 @@ fi
 LOCAL_NATIVELIB_JAR="${SCALINO_NATIVELIB_JAR:-$HOME/.ivy2/local/org.scala-native/nativelib_native0.5_3/${SCALA_NATIVE_VERSION}/jars/nativelib_native0.5_3.jar}"
 if [[ -f "$LOCAL_NATIVELIB_JAR" ]]; then
   TMP_NATIVELIB_SWAP="$(mktemp)"
-  { tr "$CP_SEP" '\n' < "$TOOLS_PATCHED_JAVALIB_CP" | grep -Fxv "$LOCAL_NATIVELIB_JAR"; echo "$LOCAL_NATIVELIB_JAR"; } | paste -sd"$CP_SEP" - > "$TMP_NATIVELIB_SWAP"
+  # Drop every nativelib jar, not just this path: an override (e.g. the profiling jar of
+  # build/escape-analysis) has another name, and two nativelibs give duplicate C symbols.
+  { tr "$CP_SEP" '\n' < "$TOOLS_PATCHED_JAVALIB_CP" | grep -v '[/\\]nativelib_native0\.5_3[^/\\]*\.jar$'; echo "$LOCAL_NATIVELIB_JAR"; } | paste -sd"$CP_SEP" - > "$TMP_NATIVELIB_SWAP"
   mv "$TMP_NATIVELIB_SWAP" "$TOOLS_PATCHED_JAVALIB_CP"
   echo "  using locally-built, patched nativelib jar: $LOCAL_NATIVELIB_JAR"
 else
