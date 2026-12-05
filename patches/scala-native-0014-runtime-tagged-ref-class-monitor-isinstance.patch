@@ -1,0 +1,147 @@
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Class.scala b/nativelib/src/main/scala/scala/scalanative/runtime/Class.scala
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/Class.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/Class.scala
+@@ -100,12 +100,17 @@
+     else _Class.classIs(Intrinsics.castObjectToRawPtr(left), this)
+   }
+ 
+-  // The class of an object is never an interface: no check on its side
++  // The class of an object is never an interface: no check on its side.
++  // `obj` may be a tagged immediate (e.g. a boxed Int), which has no header.
+   @inline def isInstance(obj: Object): scala.Boolean =
+-    obj != null && _Class.classIs(
+-      loadHeaderRtti(Intrinsics.castObjectToRawPtr(obj)),
+-      this
+-    )
++    obj != null && {
++      val ptr = Intrinsics.castObjectToRawPtr(obj)
++      val rtti =
++        if (TaggedRef.isTagged(ptr))
++          Intrinsics.castObjectToRawPtr(TaggedRef.classOf(ptr))
++        else loadHeaderRtti(ptr)
++      _Class.classIs(rtti, this)
++    }
+ 
+   @inline override def equals(other: Any): scala.Boolean =
+     other match {
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Object.scala b/nativelib/src/main/scala/scala/scalanative/runtime/Object.scala
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/Object.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/Object.scala
+@@ -25,25 +25,10 @@
+ 
+   @inline def __getClass(): _Class[_] = {
+     val ptr = castObjectToRawPtr(this)
+-    if (SmiBox.isTagged(ptr)) {
+-      // SMI-tagged immediate (see nir.Type.Smi; tag in bit 63, discriminant
+-      // in bits 58-62): no header to load an RTTI pointer from - the
+-      // discriminant alone determines the boxed class.
+-      (SmiBox.discriminant(ptr) match {
+-        case 0 => classOf[java.lang.Boolean]
+-        case 1 => classOf[java.lang.Byte]
+-        case 2 => classOf[java.lang.Short]
+-        case 3 => classOf[java.lang.Character]
+-        case 4 => classOf[java.lang.Integer]
+-        case 5 => classOf[java.lang.Float]
+-        case 6 => classOf[scala.scalanative.unsigned.UByte]
+-        case 7 => classOf[scala.scalanative.unsigned.UShort]
+-        case 8 => classOf[scala.scalanative.unsigned.UInt]
+-        case other =>
+-          throw new IllegalStateException(
+-            s"Unknown SMI discriminant $other in tagged pointer"
+-          )
+-      }).asInstanceOf[_Class[_]]
++    if (TaggedRef.isTagged(ptr)) {
++      // Tagged immediate (nir.Type.Smi or nir.Type.PtrTag): no header to
++      // load an RTTI pointer from, the tag alone determines the class.
++      TaggedRef.classOf(ptr)
+     } else {
+       val rtti = loadHeaderRtti(ptr)
+       castRawPtrToObject(rtti).asInstanceOf[_Class[_]]
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/SmiBox.scala b/nativelib/src/main/scala/scala/scalanative/runtime/SmiBox.scala
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/SmiBox.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/SmiBox.scala
+@@ -133,3 +133,46 @@
+   @inline def encode(rawptr: RawPtr): AnyRef =
+     castRawPtrToObject(castLongToRawPtr(castRawPtrToLong(rawptr) | PtrDiscriminant))
+ }
++
++/** Helpers for code that may receive any `AnyRef`, tagged immediates of
++ *  either scheme (`SmiBox`, `PtrBox`) included. A tagged reference has no
++ *  header: its class comes from the tag, and it has no lock word.
++ */
++object TaggedRef {
++  // Bit 63 (Smi) or any of the low 3 bits (PtrTag), see nir.Type.Smi/PtrTag.
++  private final val AnyTagMask = (1L << 63) | 0x7L
++
++  /** Is `obj` a tagged immediate of either scheme? Always false on 32-bit,
++   *  where codegen never tags.
++   */
++  @inline def isTagged(obj: RawPtr): Boolean =
++    !scala.scalanative.meta.LinktimeInfo.is32BitPlatform &&
++      (castRawPtrToLong(obj) & AnyTagMask) != 0L
++
++  /** The class of a tagged immediate (requires `isTagged(obj)`). */
++  @noinline def classOf(obj: RawPtr): _Class[_] = {
++    val cls =
++      if (SmiBox.isTagged(obj)) SmiBox.discriminant(obj) match {
++        case 0 => scala.Predef.classOf[java.lang.Boolean]
++        case 1 => scala.Predef.classOf[java.lang.Byte]
++        case 2 => scala.Predef.classOf[java.lang.Short]
++        case 3 => scala.Predef.classOf[java.lang.Character]
++        case 4 => scala.Predef.classOf[java.lang.Integer]
++        case 5 => scala.Predef.classOf[java.lang.Float]
++        case 6 => scala.Predef.classOf[scala.scalanative.unsigned.UByte]
++        case 7 => scala.Predef.classOf[scala.scalanative.unsigned.UShort]
++        case 8 => scala.Predef.classOf[scala.scalanative.unsigned.UInt]
++        case other =>
++          throw new IllegalStateException(
++            s"Unknown SMI discriminant $other in tagged pointer"
++          )
++      }
++      else if (PtrBox.isTagged(obj))
++        scala.Predef.classOf[scala.scalanative.unsafe.Ptr[_]]
++      else
++        throw new IllegalStateException(
++          "Unknown pointer tag " + (castRawPtrToLong(obj) & 0x7L)
++        )
++    cls.asInstanceOf[_Class[_]]
++  }
++}
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/package.scala b/nativelib/src/main/scala/scala/scalanative/runtime/package.scala
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/package.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/package.scala
+@@ -41,26 +41,19 @@
+       getMonitor(obj).exit(obj)
+     }
+ 
+-  /** Is `obj`'s bit pattern a tagged immediate (bit 63 set, see
+-   *  `nir.Type.Smi`) rather than a real heap pointer? Trivially `false` for
+-   *  every ordinary object and on 32-bit (where tagging never happens).
+-   */
+-  @alwaysinline
+-  private def isSmiTagged(obj: _Object): Boolean =
+-    SmiBox.isTagged(castObjectToRawPtr(obj))
+-
+   /** Get monitor for given object. */
+   @alwaysinline
+   def getMonitor(obj: _Object) = {
+-    if (isSmiTagged(obj))
+-      // A tagged immediate (Boolean/Byte/Short/Char/Int/Float/UByte/UShort/
+-      // UInt boxed via tagged-pointer boxing, see nir.Type.Smi) has no
+-      // header and no lock word of its own - `synchronized(taggedValue)` /
+-      // `.wait()`/`.notify()` on one is unsupported, not silently
+-      // coarsened onto a shared sentinel monitor.
++    if (TaggedRef.isTagged(castObjectToRawPtr(obj)))
++      // A tagged immediate (a primitive box, see nir.Type.Smi, or a Ptr box,
++      // see nir.Type.PtrTag) has no header and no lock word of its own -
++      // `synchronized(taggedValue)` / `.wait()`/`.notify()` on one is
++      // unsupported, not silently coarsened onto a shared sentinel monitor.
++      // For a Ptr box the word points into the pointee: taking the lock
++      // would write lock bits into whatever memory that is.
+       throw new RuntimeException(
+         "Monitor operations (synchronized/wait/notify) are not supported " +
+-          "on SMI-tagged boxed primitives"
++          "on tagged boxed values (primitives and Ptr)"
+       )
+     else if (isMultithreadingEnabled && isCompactHeaders) {
+       // The lock is stored in the header word itself
