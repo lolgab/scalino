@@ -19,6 +19,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 source build/00-env.sh >/dev/null 2>&1
+source build/repl-deps.sh # REPL_NATIVE_CP: pprint & co, which dotc's REPL links against
 TAG=${1:?usage: dev-link.sh <tag>}
 EA_WORK=${EA_WORK:-$WORK/ea-dev}
 V=vendor/scala-native/tools/src/main/scala/scala/scalanative
@@ -41,7 +42,7 @@ fi
 LW=$EA_WORK/$TAG; rm -rf "$LW"; mkdir -p "$LW"
 "$JAVA" -Xss64m -XX:MaxRAMPercentage=80 \
   -cp "$OV$CP_SEP$(cat "$WORK/compiler.cp")$CP_SEP$(cat "$WORK/tools.cp")$CP_SEP$WORK/driver-classes" LinkDriver \
-  "$WORK/selfhost/nir-out$CP_SEP$NLCP" "$LW" dotty.tools.dotc.Main "$CLANG" "$CLANGPP" info \
+  "$WORK/selfhost/nir-out$CP_SEP$NLCP$CP_SEP$REPL_NATIVE_CP" "$LW" dotty.tools.dotc.Main "$CLANG" "$CLANGPP" info \
   --mode release-fast --multithreading --embed-resources 2>&1 | tee "$LW.log"
 # the native/ build dir is several GB: keep only the binary
 rm -rf "$LW/native" "$LW"/*.dSYM
