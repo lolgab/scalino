@@ -492,7 +492,12 @@ object LinkDriver:
         System.err.println("scalino-linkdriver: SCALINO_LOWER_CACHE ignored, several main classes share this process")
       System.setProperty("scalino.lowerCache", "0")
 
+    // The configs share parsed NIR (linker.Link.keepParsedNir)
+    if configs.size > 1 then System.setProperty("scalino.severalLinks", "true")
     if opts.longRunning then
+      // Keep what makes the next relink incremental (linker.Link.keepForRelink): a one-shot
+      // link drops it right after use instead.
+      System.setProperty("scalino.longRunning", "true")
       // Same protocol as scala-js-cli's `--longRunning` (scala-js-cli#64): one Scope and process
       // across relinks, so the NIR parse cache (patches/scala-native-0047) survives and jar
       // FileSystems aren't reopened on every build.

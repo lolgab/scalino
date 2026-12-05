@@ -1,0 +1,81 @@
+diff --git a/tools/src/main/scala/scala/scalanative/linker/Link.scala b/tools/src/main/scala/scala/scalanative/linker/Link.scala
+--- a/tools/src/main/scala/scala/scalanative/linker/Link.scala
++++ b/tools/src/main/scala/scala/scalanative/linker/Link.scala
+@@ -20,6 +20,24 @@
+   private val previousReach =
+     scala.collection.mutable.HashMap.empty[java.nio.file.Path, Reach]
+ 
++  /** Does this process link again after this build (scalino's
++   *  `--long-running` LinkDriver sets the system property
++   *  `scalino.longRunning`)? Only then is the state that makes a relink
++   *  incremental worth keeping: the previous `Reach` and `Interflow`, the
++   *  asker edges Interflow records, and the parsed NIR in `ClassPath`. A
++   *  one-shot link drops it as soon as it is used, which lowers its peak
++   *  memory (Lower and codegen run after Interflow).
++   */
++  private[scalanative] def keepForRelink: Boolean =
++    java.lang.Boolean.getBoolean("scalino.longRunning")
++
++  /** Keep parsed NIR in `ClassPath` for the next link in this process: a
++   *  relink, or the next config of a link of several main classes or
++   *  targets (system property `scalino.severalLinks`).
++   */
++  private[scalanative] def keepParsedNir: Boolean =
++    keepForRelink || java.lang.Boolean.getBoolean("scalino.severalLinks")
++
+   /** Load all clases and methods reachable from the entry points. */
+   def apply(config: build.Config, entries: collection.Seq[nir.Global])(implicit
+       scope: Scope
+@@ -33,7 +51,7 @@
+         val reach = new Reach(config, entries, loader)
+         reach.process()
+         reach.processDelayed()
+-        previousReach(config.workDir) = reach
++        if (keepForRelink) previousReach(config.workDir) = reach
+         val result = reach.result()
+         if (result.isSuccessful) ReachHint.save(config, reach.rawLoaded.keys)
+         result
+diff --git a/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala b/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala
+--- a/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala
++++ b/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala
+@@ -80,7 +80,10 @@
+     finally currentAskerTl.set(prev)
+   }
+ 
+-  private def recordAsk(callee: nir.Global.Member): Unit = {
++  // Only read by incrementalReprocess, i.e. by a relink of this instance
++  private val recordAsks = linker.Link.keepForRelink
++
++  private def recordAsk(callee: nir.Global.Member): Unit = if (recordAsks) {
+     val asker = currentAskerTl.get()
+     if (asker != null && asker != callee) {
+       askers
+@@ -403,7 +406,7 @@
+       .getOrElse {
+         val interflow = new Interflow(config)(analysis)
+         interflow.visitEntries()
+-        previousInterflow(config.workDir) = interflow
++        if (linker.Link.keepForRelink) previousInterflow(config.workDir) = interflow
+         interflow
+           .visitLoop()
+           .map(_ => interflow.result())
+diff --git a/tools/src/main/scala/scala/scalanative/linker/ClassPath.scala b/tools/src/main/scala/scala/scalanative/linker/ClassPath.scala
+--- a/tools/src/main/scala/scala/scalanative/linker/ClassPath.scala
++++ b/tools/src/main/scala/scala/scalanative/linker/ClassPath.scala
+@@ -173,6 +173,16 @@
+       nirFiles.contains(name.top)
+ 
+     def load(name: nir.Global.Top): Option[Seq[nir.Defn]] =
++      if (Link.keepParsedNir) loadCached(name)
++      else {
++        // One-shot link: a class is loaded once, keep its NIR no longer than
++        // the caller does (preload may have parsed it ahead of time)
++        val result = loadCached(name)
++        cache.synchronized(cache.remove(name))
++        result
++      }
++
++    private def loadCached(name: nir.Global.Top): Option[Seq[nir.Defn]] =
+       nirFiles.get(name.top) match {
+         case None => None
+         case Some(file) =>
