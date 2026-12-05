@@ -1,0 +1,87 @@
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Allocator.c b/nativelib/src/main/resources/scala-native/gc/immix/Allocator.c
+--- a/nativelib/src/main/resources/scala-native/gc/immix/Allocator.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/Allocator.c
+@@ -174,6 +174,7 @@
+                 allocator->block = NULL;
+                 allocator->cursor = cursor;
+                 allocator->limit = limit;
++                Allocator_zeroRun(cursor, limit);
+             }
+             return true;
+         }
+@@ -257,6 +258,7 @@
+     BlockMeta_SetFirstFreeLine(block, lineMeta->next);
+     allocator->limit = line + (size * WORDS_IN_LINE);
+     assert(allocator->limit <= Block_GetBlockEnd(blockStart));
++    Allocator_zeroRun(allocator->cursor, allocator->limit);
+ 
+     return true;
+ }
+@@ -295,6 +297,7 @@
+         allocator->cursor = line;
+         allocator->limit = line + (size * WORDS_IN_LINE);
+         assert(allocator->limit <= Block_GetBlockEnd(blockStart));
++        Allocator_zeroRun(allocator->cursor, allocator->limit);
+     } else {
+         block = BlockAllocator_GetFreeBlockForSmallAllocation(
+             allocator->blockAllocator, allocator->canUseReserve);
+@@ -307,6 +310,7 @@
+ 
+         allocator->cursor = blockStart;
+         allocator->limit = Block_GetBlockEnd(blockStart);
++        Allocator_zeroRun(allocator->cursor, allocator->limit);
+         BlockMeta_SetFirstFreeLine(block, LAST_HOLE);
+     }
+ 
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Allocator.h b/nativelib/src/main/resources/scala-native/gc/immix/Allocator.h
+--- a/nativelib/src/main/resources/scala-native/gc/immix/Allocator.h
++++ b/nativelib/src/main/resources/scala-native/gc/immix/Allocator.h
+@@ -7,6 +7,7 @@
+ #include "BlockAllocator.h"
+ #include "Heap.h"
+ #include <stdatomic.h>
++#include <string.h>
+ #include <assert.h>
+ 
+ typedef struct {
+@@ -65,6 +66,18 @@
+ word_t *Allocator_Alloc(Heap *heap, uint32_t size);
+ 
+ // Keep the dedicated small-object entry point inlineable without LTO.
++/* The run [cursor, limit) the allocation fast path bumps through is zeroed
++ * once, in bulk, when the allocator takes it, instead of one memset call per
++ * object: objects are small (16-64 bytes) and their size is only known at run
++ * time, so each was a call into libc (12% of an http4s server's CPU), while a
++ * run is lines or a whole block, zeroed with wide stores (DC ZVA on arm64).
++ * Every assignment of cursor/limit to a new run must call this; overflow runs
++ * (medium objects) are only used by Allocator_allocSlow, which zeroes each
++ * object. Called after the free-line header at the start of a hole is read. */
++static inline void Allocator_zeroRun(word_t *start, word_t *limit) {
++    memset(start, 0, (size_t)((uint8_t *)limit - (uint8_t *)start));
++}
++
+ static INLINE word_t *Allocator_AllocInline(Allocator *allocator, Heap *heap,
+                                             uint32_t size) {
+     assert(size % ALLOCATION_ALIGNMENT == 0);
+@@ -79,9 +92,8 @@
+     }
+ 
+     allocator->cursor = end;
++    // Zeroed with its run, see Allocator_zeroRun
+ 
+-    memset(start, 0, size);
+-
+     word_t *object = start;
+     ObjectMeta *objectMeta = Bytemap_Get(heap->bytemap, object);
+ #ifdef GC_ASSERTIONS
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Heap.c b/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
+--- a/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
+@@ -175,6 +175,7 @@
+     allocator->blockStart = blockStart;
+     allocator->cursor = blockStart;
+     allocator->limit = Block_GetBlockEnd(blockStart);
++    Allocator_zeroRun(allocator->cursor, allocator->limit);
+     atomic_thread_fence(memory_order_release);
+     return true;
+ }

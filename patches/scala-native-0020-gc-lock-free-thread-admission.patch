@@ -1,0 +1,60 @@
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/MutatorThread.c b/nativelib/src/main/resources/scala-native/gc/immix/MutatorThread.c
+--- a/nativelib/src/main/resources/scala-native/gc/immix/MutatorThread.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/MutatorThread.c
+@@ -38,6 +38,28 @@
+     if (atomic_load_explicit(&self->state, memory_order_acquire) ==
+         GC_MutatorThreadState_Managed)
+         return;
++#ifdef SCALANATIVE_MULTITHREADING_ENABLED
++    /* Without the lock when no collection is stopping the threads: every
++     * return from a blocking extern call (read, write, kevent) comes here, and
++     * taking the lock each time made the worker threads of an http4s server
++     * queue on it (~10% of its CPU). Announce the admission, then check for a
++     * stop request. The collector sets Synchronizer_stopThreads, then reads
++     * `admitting` (MutatorThread_isAtSafepoint), with a seq_cst fence between
++     * the store and the load on both sides: either it sees `admitting` and
++     * waits for this thread's next safepoint, or this thread sees the request
++     * and takes the lock like before. The published snapshot (stackTop) stays
++     * until the admission commits, so it is always intact for a collector that
++     * counted this thread as stopped. */
++    atomic_store_explicit(&self->admitting, true, memory_order_relaxed);
++    atomic_thread_fence(memory_order_seq_cst);
++    if (!atomic_load_explicit(&Synchronizer_stopThreads,
++                              memory_order_relaxed)) {
++        MutatorThread_switchState(self, GC_MutatorThreadState_Managed);
++        atomic_store_explicit(&self->admitting, false, memory_order_release);
++        return;
++    }
++    atomic_store_explicit(&self->admitting, false, memory_order_release);
++#endif
+     /* GC holds this lifecycle lock while it stops and scans mutators. Wait
+      * while still unmanaged, then publish admission before unlocking. */
+     MutatorThreads_lock();
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c
+@@ -226,7 +226,10 @@
+ bool MutatorThread_isAtSafepoint(MutatorThread *thread) {
+     // A thread is at safepoint when stackTop is non-NULL
+     // This means it has switched to Unmanaged state and saved its
+-    // stack/registers
++    // stack/registers. One being admitted is about to run managed code (see
++    // MutatorThread_admit): read after the caller's fence, like stackTop.
++    if (atomic_load_explicit(&thread->admitting, memory_order_acquire))
++        return false;
+     return atomic_load_explicit(&thread->stackTop, memory_order_acquire) != 0;
+ }
+ 
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.h
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.h
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.h
+@@ -28,6 +28,9 @@
+     _Atomic(GC_MutatorThreadState) state;
+     atomic_intptr_t stackTop;
+     atomic_bool isWaiting;
++    // Set while MutatorThread_admit (immix) turns the thread Managed without
++    // the thread list lock: the collector must not count it as stopped
++    atomic_bool admitting;
+     // Unmanaged external thread in host code, its stack is not scanned
+     atomic_bool inHost;
+     RegistersBuffer registersBuffer;
