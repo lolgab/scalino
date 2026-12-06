@@ -24,7 +24,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, Paths}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
-import ScalinoCli.{BuildFailed, Color, die, fail, readFile}
+import ScalinoCli.{BuildFailed, Color, die, fail, readFile, unknownOption}
 
 object Coverage:
 
@@ -758,7 +758,7 @@ object Coverage:
       rest(i) match
         case a if isFlag(a) => val (f, used) = parseFlag(rest, i, flags); flags = f; i += used
         case "-q" | "--quiet" => quiet = true
-        case a if a.startsWith("-") => die(s"unknown option: $a")
+        case a if a.startsWith("-") => unknownOption(a)
         case a => sources = sources :+ Paths.get(a)
       i += 1
     val srcs = if sources.isEmpty then List(Paths.get(".")) else sources

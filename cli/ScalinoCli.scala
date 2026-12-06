@@ -77,7 +77,7 @@ object ScalinoCli:
 
     /** `isatty(3)` on the given fd (1 = stdout, 2 = stderr), from posixlib (already on
      *  dist/nativelibs.cp). Any failure means no color rather than a crash. */
-    private def isTty(fd: Int): Boolean =
+    def isTty(fd: Int): Boolean =
       try scala.scalanative.posix.unistd.isatty(fd) != 0
       catch case _: Throwable => false
 
@@ -116,6 +116,7 @@ object ScalinoCli:
     def bold(s: String, stream: java.io.PrintStream = System.out): String = paint(BOLD, s, stream)
 
   def die(msg: String): Nothing =
+    Progress.clear()
     System.err.println(Color.error(s"scalino: $msg"))
     sys.exit(1)
 
@@ -130,6 +131,7 @@ object ScalinoCli:
   val CompilationFailed = "Compilation failed"
 
   def reportBuildFailure(msg: String): Unit =
+    Progress.clear()
     if msg == CompilationFailed then System.err.println(msg)
     else System.err.println(Color.error(s"scalino: $msg"))
 
@@ -461,7 +463,8 @@ object ScalinoCli:
       case existing =>
         existing.foreach(terminateLinker)
         val pb = new JProcessBuilder((argv :+ "--long-running").asJava)
-        pb.redirectError(JProcessBuilder.Redirect.INHERIT)
+        // stderr is part of the log too (Progress.Relay)
+        pb.redirectErrorStream(true)
         // A value the user already exported wins, see linkerGcEnv.
         linkerGcEnv.foreach { case (k, v) => pb.environment().putIfAbsent(k, v) }
         val proc = pb.start()
@@ -479,10 +482,13 @@ object ScalinoCli:
       driver.in.write('\n'.toInt)
       driver.in.flush()
 
+    val relay = new Progress.Relay("Linking")
     var line = driver.out.readLine()
-    while line != null && line != "SCALINO_LINKING_DONE" && line != "SCALINO_LINKING_FAILED" do
-      println(line)
-      line = driver.out.readLine()
+    try
+      while line != null && line != "SCALINO_LINKING_DONE" && line != "SCALINO_LINKING_FAILED" do
+        relay.line(line)
+        line = driver.out.readLine()
+    finally relay.done()
 
     if line == "SCALINO_LINKING_DONE" then 0
     else if line == "SCALINO_LINKING_FAILED" then
@@ -1771,7 +1777,7 @@ object ScalinoCli:
         n.compile.flatMap(v => List("--compile", v)) ++
         n.cCompile.flatMap(v => List("--c-compile", v)) ++
         n.cppCompile.flatMap(v => List("--cpp-compile", v))
-      val linkExit = runInherited(List(tool("scalino-linkdriver"), linkCp, linkDir.toString, "ScalinoCliProbeMain", clang, clangpp, logLevel) ++ probeFlags)
+      val linkExit = Progress.runTool(List(tool("scalino-linkdriver"), linkCp, linkDir.toString, "ScalinoCliProbeMain", clang, clangpp, logLevel) ++ probeFlags, "Looking for tests", phases = false)
       if linkExit != 0 then fail("linking the test-framework probe failed")
       val producedDir = probeTriple.fold(linkDir)(linkDir.resolve(_))
       val produced = List("ScalinoCliProbeMain.exe", "ScalinoCliProbeMain").map(producedDir.resolve).find(Files.exists(_)).getOrElse(producedDir.resolve("ScalinoCliProbeMain"))
@@ -2358,7 +2364,7 @@ object ScalinoCli:
 
     if toCompile.nonEmpty then
       // scalino-dotc is silent on success, so print a line like scala-cli/sbt or a long compile looks hung.
-      System.err.println(Color.gray(s"Compiling $what (${if js then jsBuildLabel else buildLabel})"))
+      Progress.begin(s"Compiling $what", s"Compiling $what (${if js then jsBuildLabel else buildLabel})")
       // classesDir on the compile classpath (harmless on a full rebuild, it's emptied above) lets
       // scalino-dotc resolve symbols of files not recompiled this round from their .tasty/.class.
       val compileCp = s"$classesDir$CP_SEP${cc.compileCp}"
@@ -2395,9 +2401,10 @@ object ScalinoCli:
         DotcDaemon.forgetGeneration(classesDir)
         runCaptureAll(tool("scalino-dotc") :: compileOptions ++ files)
       }
+      Progress.clear()
       Diagnostics.render(unwrapScriptPaths(compileOut)).foreach(System.err.println)
       if compileExit != 0 then
-        System.err.println(Color.gray(s"Error compiling $what (${if js then jsBuildLabel else buildLabel})"))
+        Progress.end(s"Error compiling $what (${if js then jsBuildLabel else buildLabel})")
         // The manifest keeps the last good state, except that this batch's outputs are gone (purged
         // above): its records lose their hash, so the next attempt recompiles them even if their
         // text is then back to what the manifest had (an upstream module's edit reverted, or a
@@ -2407,7 +2414,7 @@ object ScalinoCli:
           val batch = toCompile.map(_.toString).toSet
           saveManifest(manifestPath, m.copy(files = m.files.map { case (p, r) => p -> (if batch(p) then r.copy(hash = "") else r) }))
         fail(CompilationFailed)
-      System.err.println(Color.gray(s"Compiled $what (${if js then jsBuildLabel else buildLabel})"))
+      Progress.end(s"Compiled $what (${if js then jsBuildLabel else buildLabel})")
 
     if incremental then
       val toCompileSet = toCompile.toSet
@@ -2804,7 +2811,7 @@ object ScalinoCli:
       nativeOpts.prune.flatMap(v => List("--prune", v))
 
     val linkCmd = List(tool("scalino-linkdriver"), linkCp, linkDirArg, mainClasses.mkString(","), clang, clangpp, logLevel) ++ nativeFlags
-    val linkExit = if longRunning then linkIncremental(linkCmd) else runInherited(linkCmd, extraEnv = linkerGcEnv)
+    val linkExit = if longRunning then linkIncremental(linkCmd) else Progress.runTool(linkCmd, "Linking", extraEnv = linkerGcEnv)
     if linkExit != 0 then fail(linkFailure(linkExit))
 
     def collect(mainClass: String, dir: Path, out: Path): Unit =
@@ -3827,7 +3834,51 @@ object ScalinoCli:
         else colorizeTicks(line, out)
       }.mkString
 
+  /** `scalino --help`: the commands and the few options everybody uses. */
   def printUsage(out: java.io.PrintStream): Unit =
+    out.print(colorizeHelp(
+      s"""scalino ${BuildInfo.scalinoVersion}: a mini scala-cli, self-hosted on scalino (no JVM anywhere)
+         |
+         |${Color.bold("usage:", out)} scalino <command> [sources...] [options] [-- <program args>]
+         |
+         |${Color.bold("build and run:", out)}
+         |  scalino <sources...>     run (the default command): `scalino Hello.scala`, `scalino .`
+         |  scalino run              compile and run
+         |  scalino test             compile and run the tests
+         |  scalino repl             interactive Scala REPL
+         |  scalino compile          compile only
+         |  scalino package          link a native binary (`-o <out>`), or package it (`--format deb,rpm,docker,tar,brew`)
+         |
+         |${Color.bold("project:", out)}
+         |  scalino lock             resolve dependencies and write $LockFileName
+         |  scalino publish          publish the library to Maven Central
+         |  scalino publish-local    publish the library to ~/.ivy2/local
+         |  scalino coverage         reports from the last `--coverage` run
+         |  scalino setup-ide        set the project up for the editor (scalino-lsp)
+         |
+         |${Color.bold("toolchain:", out)}
+         |  scalino sysroot          sysroots for cross-compiling (`--native-target-triple`)
+         |  scalino daemon           list or stop the background compilers
+         |  scalino clean            delete the .scalino-build directory
+         |  scalino completions      print a bash, zsh or fish completion script
+         |  scalino upgrade          install the latest scalino
+         |  scalino version          print version info
+         |
+         |${Color.bold("common options:", out)}
+         |  -w, --watch                rebuild (and restart) on source changes
+         |  --dep <org::name:version>  add a dependency (in a source file: `//> using dep ...`)
+         |  --native-mode <mode>       debug|release-fast|release-size|release-full
+         |  --js                       build for Scala.js instead of Scala Native
+         |  --interpret                run on the interpreter, without linking
+         |  -v, --verbose              the whole build log
+         |  -q, --quiet                only warnings and errors
+         |
+         |  scalino <command> --help   the options of one command
+         |  scalino --help-full        every option and directive
+         |""".stripMargin, out))
+
+  /** `scalino --help-full`: everything. */
+  def printFullUsage(out: java.io.PrintStream): Unit =
     out.print(colorizeHelp(
       s"""scalino: a mini scala-cli, self-hosted on scalino (no JVM anywhere)
          |
@@ -3847,8 +3898,10 @@ object ScalinoCli:
          |  scalino clean                         delete the .scalino-build directory
          |  scalino daemon [status|stop [all]]    list or stop the background compilers (see --no-daemon)
          |  scalino coverage [options]             coverage reports from the last `test --coverage` / `run --coverage`
+         |  scalino upgrade [version]              install the latest scalino (or that version)
          |  scalino version                        print version info
-         |  scalino --help                         this message
+         |  scalino --help                         the commands and the common options
+         |  scalino --help-full                    this message
          |  scalino <command> --help               help for one command
          |
          |$sourcesNote
@@ -3866,7 +3919,7 @@ object ScalinoCli:
          |$completionsNote""".stripMargin, out))
 
   val HelpCommands: Set[String] =
-    Set("run", "compile", "package", "test", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "version")
+    Set("run", "compile", "package", "test", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "upgrade", "version")
 
   /** `scalino <command> --help`: usage plus only the options/notes that apply to
    *  that command. */
@@ -3954,6 +4007,16 @@ object ScalinoCli:
       case "coverage" =>
         head("scalino coverage [report] [options]", "Print and write coverage reports from the last instrumented run, without building or running.") +
           opts(oCoverage.linesIterator.drop(2).mkString("", "\n", "\n") + oQuiet) + coverageNote
+      case "upgrade" =>
+        head("scalino upgrade [version] [--check]", "Install the latest release of scalino, or the version named.") +
+          s"""|For a scalino that install.sh or install.ps1 installed: the release's own install script
+              |downloads it and checks its sha256, and the version it replaces is removed. One installed
+              |by Homebrew, apt, dnf or Nix is upgraded by them, and `upgrade` says how.
+              |
+              |  scalino upgrade           the latest release
+              |  scalino upgrade 0.0.37    that release (a downgrade too)
+              |  scalino upgrade --check   only say whether there is a newer release
+              |""".stripMargin
       case "version" =>
         head("scalino version", "Print version info.")
     out.print(colorizeHelp(text, out))
@@ -4028,6 +4091,13 @@ object ScalinoCli:
     // NativeConfig dumps), the default ("info") progress lines, -q only warnings/errors. -v wins.
     def logLevel: String = if verbose then "verbose" else if quiet then "quiet" else "info"
 
+  /** Every option of every command (the completion scripts' list). */
+  def knownOptions: List[String] = completionOptions.split(" ").toList
+
+  /** `unknown option`, naming the option it looks like a typo of. */
+  def unknownOption(f: String): Nothing =
+    die(s"unknown option: $f${Suggest.hint(f.takeWhile(_ != '='), knownOptions)}")
+
   /** No source args -> default to the current directory, scala-cli-alike. */
   def defaultToCwd(o: RunOpts): RunOpts =
     if o.sources.isEmpty then o.copy(sources = List(Paths.get("."))) else o
@@ -4052,7 +4122,7 @@ object ScalinoCli:
         case "-r" | "--repo" | "--repository" => o = o.copy(cliRepositories = o.cliRepositories :+ args(i + 1)); i += 1
         case "-S" | "--scala" | "--scala-version" => o = o.copy(cliScala = Some(args(i + 1))); i += 1
         case "-O" | "--scalac-option" | "--scalac-opt" => o = o.copy(cliOptions = o.cliOptions :+ args(i + 1)); i += 1
-        case "-v" | "--verbose" => o = o.copy(verbose = true)
+        case "-v" | "--verbose" => o = o.copy(verbose = true); Progress.verbose = true
         case "-q" | "--quiet" => o = o.copy(quiet = true)
         case "--test-framework" => o = o.copy(testFrameworkOpt = Some(args(i + 1))); i += 1
         case "--test-only" => o = o.copy(testOnly = Some(args(i + 1))); i += 1
@@ -4151,7 +4221,7 @@ object ScalinoCli:
         case f if Coverage.isFlag(f) =>
           val (flags, used) = Coverage.parseFlag(args, i, o.coverage)
           o = o.copy(coverage = flags); i += used
-        case f if f.startsWith("-") => die(s"unknown option: $f")
+        case f if f.startsWith("-") => unknownOption(f)
         case f => o = o.copy(sources = o.sources :+ Paths.get(f))
       i += 1
     o
@@ -4749,7 +4819,7 @@ object ScalinoCli:
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test repl setup-ide lock publish publish-local clean sysroot daemon coverage version completions"
+  private val completionSubcommands = "run compile package test repl setup-ide lock publish publish-local clean sysroot daemon coverage upgrade version completions"
   private val completionSysrootActions = "build list path"
   // Closed value sets of the Scala.js options (scala-cli's spellings, see resolveJsOpts/platformName)
   private val completionJsModuleKinds = "commonjs common esmodule es nomodule none"
@@ -5031,7 +5101,7 @@ object ScalinoCli:
       safe(e.printStackTrace(), ())
       sys.exit(1)
 
-  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "lock")
+  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "lock", "upgrade", "help")
 
   def run(rawArgs: Array[String]): Unit =
     val args = hoistLeadingFlags(extractColorFlag(rawArgs))
@@ -5044,11 +5114,13 @@ object ScalinoCli:
     // commands that build into ./.scalino-build
     val builds = args(0) match
       case "run" | "compile" | "package" | "test" | "repl" | "console" | "publish-local" | "publish" => true
-      case "-h" | "--help" | "--version" => false
+      case "-h" | "--help" | "--help-full" | "--full-help" | "--version" => false
       case first => first.startsWith("-") || (!KnownCommands.contains(first) && Files.exists(Paths.get(first)))
     if builds then resetBuildDirIfToolchainChanged()
     args(0) match
       case "-h" | "--help" => printUsage(System.out)
+      // scala-cli's spellings
+      case "--help-full" | "--full-help" => printFullUsage(System.out)
       case "--version" | "version" => printVersion()
       case "run" => handleRunOrCompile("run", args.drop(1))
       // `compile` only compiles (like real scala-cli's `compile .`): no link
@@ -5064,6 +5136,9 @@ object ScalinoCli:
       case "sysroot" => Sysroot.handle(args.drop(1))
       case "daemon" => DotcDaemon.handle(args.drop(1))
       case "coverage" => Coverage.handle(args.drop(1))
+      case "upgrade" => Upgrade.handle(args.drop(1))
+      case "help" if args.length > 1 && HelpCommands.contains(args(1)) => printCommandHelp(args(1), System.out)
+      case "help" => printUsage(System.out)
       case "lock" => handleLock(args.drop(1))
       case "publish-local" => Publish.handle(args.drop(1), local = true)
       // scala-cli's spelling
@@ -5072,4 +5147,4 @@ object ScalinoCli:
       case first if first.startsWith("-") || Files.exists(Paths.get(first)) =>
         handleRunOrCompile("run", args) // implicit `run`, e.g. `scalino Foo.scala`
       case other =>
-        die(s"unknown command or file '$other' -- run 'scalino --help'")
+        die(s"unknown command or file '$other'${Suggest.hint(other, completionSubcommands.split(" "))} -- run 'scalino --help'")

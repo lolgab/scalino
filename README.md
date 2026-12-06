@@ -70,6 +70,10 @@ for your OS and architecture, verifies its checksum and installs `scalino` to
 `~/.local/bin`. `$SCALINO_INSTALL_DIR`, `$SCALINO_BIN_DIR` and
 `$SCALINO_VERSION` override where it goes and which version it takes.
 
+`scalino upgrade` later replaces it with the latest release (`scalino upgrade
+0.0.37` with that one, `--check` only looks). A scalino from Homebrew, apt,
+dnf or Nix is upgraded by them.
+
 From v0.0.36 on, every release file also has a signed build provenance
 attestation, which says which commit and workflow run built it. To check a file
 you downloaded yourself, run `gh attestation verify <file> --repo lolgab/scalino`.
@@ -206,10 +210,23 @@ scalino package . --main-class Server,Worker -o bin/                        # on
 | `lock` | write `scalino.lock.json` ([Hermetic builds](#hermetic--nix-builds)) |
 | `publish-local`, `publish` | publish a library to `~/.ivy2/local` or Maven Central ([Publishing libraries](#publishing-libraries)) |
 | `sysroot build` | set up a cross-compilation sysroot ([Cross-compilation](#cross-compilation)) |
+| `upgrade` | install the latest release ([Install](#install)) |
 | `clean`, `version`, `completions` | what they say |
 
-`scalino --help` and `scalino <command> --help` list every flag and directive.
-The rest of this section is the part worth reading once.
+`scalino --help` lists the commands. `scalino <command> --help` and
+`scalino --help-full` list every flag and directive. A mistyped command or
+option gets the closest one suggested. The rest of this section is the part
+worth reading once.
+
+### Build output
+
+On a terminal a build shows one status line (`Compiling project`,
+`Optimizing`, `Linking native code`) that is erased when the step is done, so
+a build that works prints nothing but warnings. `-v` prints the whole log, and
+so does a redirected stderr, as in CI.
+
+The log goes to stderr, never to stdout: `scalino run . | jq` and
+`out="$(scalino run .)"` get only what the program printed.
 
 ### Sources
 
