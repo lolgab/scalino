@@ -109,8 +109,13 @@ jobs:
           cp -a dist/. "out/$pkg/"
           cp README.md LICENSE NOTICE "out/$pkg/"
           mkdir -p assets
+          # The same tarball twice: .tar.xz is a fifth smaller and what install.sh takes when it
+          # can; .tar.gz is what Homebrew, the AUR package and the bootstrap scripts point at.
           tar czf "assets/$pkg.tar.gz" -C out "$pkg"
-          ( cd assets && (sha256sum "$pkg.tar.gz" 2>/dev/null || shasum -a 256 "$pkg.tar.gz") > "$pkg.tar.gz.sha256" )
+          XZ_OPT=-T0 tar cJf "assets/$pkg.tar.xz" -C out "$pkg"
+          for f in "$pkg.tar.gz" "$pkg.tar.xz"; do
+            ( cd assets && (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") > "$f.sha256" )
+          done
 
       - uses: actions/upload-artifact@v4
         with:
@@ -118,6 +123,8 @@ jobs:
           path: |
             assets/*.tar.gz
             assets/*.tar.gz.sha256
+            assets/*.tar.xz
+            assets/*.tar.xz.sha256
           if-no-files-found: error
 
       - name: Cross-link the toolchain for Windows and zip it (Linux x86_64 leg only)
@@ -270,6 +277,8 @@ jobs:
           files: |
             assets/*.tar.gz
             assets/*.tar.gz.sha256
+            assets/*.tar.xz
+            assets/*.tar.xz.sha256
             assets/*.zip
             assets/*.zip.sha256
             assets/*.deb

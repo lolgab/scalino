@@ -64,22 +64,33 @@ api_get() {
   cat "$out"; rm -f "$out"
 }
 
+# A release has the same tarball as .tar.xz (a fifth smaller) and .tar.gz; releases up to v0.0.37
+# have the .tar.gz only. macOS tar reads xz by itself, GNU tar runs `xz` for it.
+if [ "$os" = Darwin ] || command -v xz >/dev/null 2>&1; then formats="tar.xz tar.gz"; else formats="tar.gz"; fi
+
+asset_urls=()
 if [ "$version" != "latest" ]; then
   # Pinned: asset names are fixed by release.yml (scalino-<tag>-<target>.tar.gz, <tag> keeps its
-  # "v"), so build the URL directly and skip api.github.com and its rate limit.
+  # "v"), so build the URLs directly and skip api.github.com and its rate limit.
   tag="$version"
   case "$tag" in v*) ;; *) tag="v$tag" ;; esac
-  asset_url="https://github.com/$repo/releases/download/$tag/scalino-${tag}-${target}.tar.gz"
+  for format in $formats; do
+    asset_urls+=("https://github.com/$repo/releases/download/$tag/scalino-${tag}-${target}.$format")
+  done
   echo "install.sh: using pinned $tag release for $target..."
 else
   api_url="https://api.github.com/repos/$repo/releases/latest"
   echo "install.sh: looking up $version release for $target..."
   release_json="$(api_get "$api_url")"
 
-  asset_url="$(printf '%s' "$release_json" | grep -o "\"browser_download_url\": *\"[^\"]*${target}\\.tar\\.gz\"" | head -1 | sed -E 's/.*"(https[^"]+)"/\1/')"
+  for format in $formats; do
+    format_re="$(printf '%s' "$format" | sed 's/\./\\./g')"
+    found="$(printf '%s' "$release_json" | grep -o "\"browser_download_url\": *\"[^\"]*${target}\\.${format_re}\"" | head -1 | sed -E 's/.*"(https[^"]+)"/\1/' || true)"
+    [ -z "$found" ] || asset_urls+=("$found")
+  done
   tag="$(printf '%s' "$release_json" | grep -o '"tag_name": *"[^"]*"' | head -1 | sed -E 's/.*"([^"]+)"$/\1/')"
 
-  [ -n "$asset_url" ] || die "no release asset found for target '$target' in $version -- check https://github.com/$repo/releases"
+  [ "${#asset_urls[@]}" -gt 0 ] || die "no release asset found for target '$target' in $version -- check https://github.com/$repo/releases"
 fi
 
 dest_dir="$install_dir/$tag"
@@ -88,10 +99,18 @@ if [ -d "$dest_dir" ]; then
 else
   work="$(mktemp -d)"
   trap 'rm -rf "$work"' EXIT
-  tarball="$work/scalino.tar.gz"
+  tarball="$work/scalino.tar"
 
-  echo "install.sh: downloading $asset_url"
-  curl -fsSL -o "$tarball" "$asset_url"
+  # The first URL the release has; only the last one tried reports why it failed.
+  asset_url=""
+  last=$(( ${#asset_urls[@]} - 1 ))
+  for i in "${!asset_urls[@]}"; do
+    url="${asset_urls[$i]}"
+    if [ "$i" -lt "$last" ]; then quiet=(-fsL); else quiet=(-fsSL); echo "install.sh: downloading $url"; fi
+    if curl "${quiet[@]}" -o "$tarball" "$url"; then asset_url="$url"; break; fi
+  done
+  [ -n "$asset_url" ] || die "could not download ${asset_urls[$last]}"
+  [ "$asset_url" = "${asset_urls[$last]}" ] || echo "install.sh: downloaded $asset_url"
 
   # Every release has a .sha256 next to each tarball: a missing one is an error, not a reason to skip the check.
   checksum_url="${asset_url}.sha256"
@@ -104,7 +123,7 @@ else
   mkdir -p "$install_dir"
   extract_dir="$work/extracted"
   mkdir -p "$extract_dir"
-  tar xzf "$tarball" -C "$extract_dir"
+  tar xf "$tarball" -C "$extract_dir"
   # The tarball's top-level dir is named after the release (scalino-<version>-<target>); move it
   # under the tag instead so re-running with a different $SCALINO_VERSION doesn't collide.
   inner="$(find "$extract_dir" -mindepth 1 -maxdepth 1 -type d)"
