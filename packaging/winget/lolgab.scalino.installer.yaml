@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: lolgab.scalino
+PackageVersion: 0.0.37
+InstallerType: zip
+NestedInstallerType: portable
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/lolgab/scalino/releases/download/v0.0.37/scalino-v0.0.37-windows-x86_64.zip
+  InstallerSha256: D9EA9E45E8D42562DBF83FF2A6E601FA648008C0190429BFEDBC89F2E305127A
+  NestedInstallerFiles:
+  - RelativeFilePath: scalino-v0.0.37-windows-x86_64\scalino.exe
+    PortableCommandAlias: scalino
+  - RelativeFilePath: scalino-v0.0.37-windows-x86_64\scalino-lsp.exe
+    PortableCommandAlias: scalino-lsp
+  - RelativeFilePath: scalino-v0.0.37-windows-x86_64\scalino-cs.exe
+    PortableCommandAlias: scalino-cs
+- Architecture: arm64
+  InstallerUrl: https://github.com/lolgab/scalino/releases/download/v0.0.37/scalino-v0.0.37-windows-arm64.zip
+  InstallerSha256: 3AC792C70CDA4F6DC2F89AB30A0D499E8898EC6148CB1DA7A6D2C53A47EF94E2
+  NestedInstallerFiles:
+  - RelativeFilePath: scalino-v0.0.37-windows-arm64\scalino.exe
+    PortableCommandAlias: scalino
+  - RelativeFilePath: scalino-v0.0.37-windows-arm64\scalino-lsp.exe
+    PortableCommandAlias: scalino-lsp
+  - RelativeFilePath: scalino-v0.0.37-windows-arm64\scalino-cs.exe
+    PortableCommandAlias: scalino-cs
+ManifestType: installer
+ManifestVersion: 1.6.0

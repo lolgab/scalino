@@ -1,0 +1,63 @@
+name: Docker image
+
+# ghcr.io/lolgab/scalino: Debian with scalino and the clang it links through, for linux/amd64 and
+# linux/arm64 (packaging/docker/Dockerfile). Built from the .deb files of a published release, so
+# release.yml calls it after the release exists, and it can be run by hand for an older tag.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v0.0.37'
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v0.0.37'
+        type: string
+        required: true
+      latest:
+        description: 'Also move the `latest` tag to it'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the release's .deb files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir debs
+          gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" --pattern '*.deb' --dir debs
+          ls -l debs
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        run: |
+          version="${{ inputs.tag }}"; version="${version#v}"
+          image="ghcr.io/${{ github.repository }}"
+          tags=(--tag "$image:$version")
+          # a release moves `latest`; a manual run for an older tag can leave it alone
+          if [[ "${{ github.event_name }}" != workflow_dispatch || "${{ inputs.latest }}" == true ]]; then
+            tags+=(--tag "$image:latest")
+          fi
+          docker buildx build --platform linux/amd64,linux/arm64 --push "${tags[@]}" \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --label "org.opencontainers.image.version=$version" \
+            --label "org.opencontainers.image.licenses=Apache-2.0" \
+            -f packaging/docker/Dockerfile debs

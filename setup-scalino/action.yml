@@ -1,0 +1,51 @@
+name: Setup scalino
+description: Install scalino (Scala 3 to native binaries and JavaScript, no JVM) and cache what it downloads
+branding:
+  icon: package
+  color: red
+inputs:
+  version:
+    description: The release to install, e.g. 0.0.37. The latest one by default.
+    default: latest
+  cache:
+    description: Cache the dependencies and the cross-compilation sysroots scalino downloads.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    # The install scripts of the ref this action is used at. A token, or `latest` runs into the
+    # GitHub API's rate limit for the runner's shared address.
+    - name: Install scalino
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        SCALINO_VERSION: ${{ inputs.version }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        bash "$GITHUB_ACTION_PATH/../install.sh"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+    - name: Install scalino
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        SCALINO_VERSION: ${{ inputs.version == 'latest' && '' || inputs.version }}
+      run: |
+        & "$env:GITHUB_ACTION_PATH\..\install.ps1"
+        Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\scalino\current"
+
+    # The key changes with the lock files, so a project that has scalino.lock.json gets a new cache
+    # when its dependencies change; one without keeps the first cache it saved.
+    - name: Cache scalino's downloads
+      if: inputs.cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/coursier
+          ~/Library/Caches/Coursier
+          ~/AppData/Local/Coursier/Cache
+          ~/.cache/scalino/sysroots
+          ~/AppData/Local/scalino/sysroots
+        key: scalino-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/scalino.lock.json') }}
+        restore-keys: |
+          scalino-${{ runner.os }}-${{ runner.arch }}-

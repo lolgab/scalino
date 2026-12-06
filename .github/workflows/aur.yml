@@ -1,0 +1,49 @@
+name: AUR package
+
+# Pushes packaging/arch/{PKGBUILD,.SRCINFO} from main to the AUR package scalino-bin. The AUR is one git
+# repository per package, and a push is accepted from the SSH key stored in the maintainer's AUR account:
+# its private half is the secret AUR_SSH_PRIVATE_KEY. The first push creates the package.
+# release.yml calls this once build/10-update-package-metadata.sh has updated the two files; run it
+# by hand to publish what main has.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Push to aur.archlinux.org
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "::warning::no AUR_SSH_PRIVATE_KEY secret -- nothing published"
+            exit 0
+          fi
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          # the host key https://aur.archlinux.org lists (SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4)
+          echo "aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN" >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes"
+          git clone ssh://aur@aur.archlinux.org/scalino-bin.git "$RUNNER_TEMP/aur"
+          cp packaging/arch/PKGBUILD packaging/arch/.SRCINFO "$RUNNER_TEMP/aur/"
+          cd "$RUNNER_TEMP/aur"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "The AUR already has this version"
+            exit 0
+          fi
+          git commit -m "scalino $(sed -n 's/^pkgver=//p' PKGBUILD)"
+          # the AUR only takes the master branch
+          git push origin HEAD:master

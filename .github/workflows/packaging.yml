@@ -1,0 +1,151 @@
+name: Packaging
+
+# Installs scalino the way each packaging recipe does, on a machine of the kind it is for, and runs it.
+# The recipes point at the latest release, so this checks the recipes, not the toolchain.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packaging/arch/**"
+      - "packaging/docker/**"
+      - "packaging/scoop/**"
+      - "packaging/winget/**"
+      - "setup-scalino/**"
+      - "install.sh"
+      - "install.ps1"
+      - ".github/workflows/packaging.yml"
+  pull_request:
+    paths:
+      - "packaging/arch/**"
+      - "packaging/docker/**"
+      - "packaging/scoop/**"
+      - "packaging/winget/**"
+      - "setup-scalino/**"
+      - "install.sh"
+      - "install.ps1"
+      - ".github/workflows/packaging.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaging-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arch:
+    name: Arch (PKGBUILD)
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: Install makepkg's tools and clang
+        run: pacman -Syu --noconfirm base-devel git clang
+
+      - uses: actions/checkout@v4
+
+      # makepkg refuses to run as root
+      - name: .SRCINFO is what makepkg prints, and the package builds
+        run: |
+          useradd -m builder
+          cp -r packaging/arch /tmp/pkg
+          chown -R builder /tmp/pkg
+          su builder -c 'cd /tmp/pkg && makepkg --printsrcinfo > /tmp/srcinfo && diff -u .SRCINFO /tmp/srcinfo && makepkg'
+          pacman -U --noconfirm /tmp/pkg/*.pkg.tar.*
+
+      - name: Hello world
+        run: |
+          su builder -c 'mkdir ~/hello && cd ~/hello && echo "@main def hello() = println(\"hello from arch\")" > Hello.scala && scalino version && scalino run Hello.scala' | tee /tmp/out
+          grep -q "hello from arch" /tmp/out
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image from the latest release's .deb
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir debs
+          gh release download --repo "${{ github.repository }}" --pattern '*_amd64.deb' --dir debs
+          docker build -t scalino -f packaging/docker/Dockerfile debs
+
+      - name: Hello world, and a static binary in a `FROM scratch` image
+        run: |
+          mkdir hello && cd hello
+          echo '@main def hello() = println("hello from docker")' > Hello.scala
+          docker run --rm -v "$PWD:/work" scalino scalino run Hello.scala | tee /tmp/out
+          grep -q "hello from docker" /tmp/out
+          docker run --rm -v "$PWD:/work" scalino scalino package Hello.scala -o app --native-target-triple x86_64-unknown-linux-musl
+          printf 'FROM scratch\nCOPY app /app\nCMD ["/app"]\n' > Dockerfile
+          docker build -t hello-scratch .
+          docker run --rm hello-scratch | grep -q "hello from docker"
+
+  scoop:
+    name: Scoop manifest
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Scoop, then scalino from the manifest
+        shell: pwsh
+        run: |
+          Invoke-RestMethod get.scoop.sh -OutFile install-scoop.ps1
+          .\install-scoop.ps1 -RunAsAdmin
+          $env:PATH = "$env:USERPROFILE\scoop\shims;$env:PATH"
+          scoop install .\packaging\scoop\scalino.json
+          scalino version
+          if ($LASTEXITCODE -ne 0) { throw "scalino version failed" }
+          scalino --help | Select-Object -First 3
+
+  winget:
+    name: winget manifest
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate and install the manifest
+        shell: pwsh
+        run: |
+          winget --version
+          winget validate --manifest packaging\winget
+          if ($LASTEXITCODE -ne 0) { throw "winget validate failed" }
+          winget settings --enable LocalManifestFiles
+          winget install --manifest packaging\winget --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw "winget install failed" }
+
+      # a new shell: winget changed the user's PATH
+      - name: scalino runs from where winget put it
+        shell: pwsh
+        run: |
+          $env:PATH = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          Get-Command scalino | Format-List Source
+          scalino version
+          if ($LASTEXITCODE -ne 0) { throw "scalino version failed" }
+
+  setup-action:
+    name: setup-scalino (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./setup-scalino
+
+      - name: scalino is on the PATH
+        shell: bash
+        run: scalino version
+
+      # not on Windows: v0.0.37's Windows linker fails in its first link
+      - name: Hello world
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir hello && cd hello
+          echo '@main def hello() = println("hello from the action")' > Hello.scala
+          scalino run Hello.scala | grep -q "hello from the action"

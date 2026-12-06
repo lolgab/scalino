@@ -21,6 +21,8 @@ object Upgrade:
     val s = dist.replace('\\', '/')
     val name = d.getFileName.toString
     if s.contains("/Cellar/") || s.contains("/homebrew/") || s.contains("/linuxbrew/") then Install.Managed("Homebrew", "brew upgrade scalino")
+    else if s.contains("/scoop/apps/") then Install.Managed("Scoop", "scoop update scalino")
+    else if s.contains("/WinGet/Packages/") then Install.Managed("winget", "winget upgrade lolgab.scalino")
     else if s.startsWith("/nix/store/") then Install.Managed("Nix", "nix flake update (or nix profile upgrade)")
     else if s == "/usr/lib/scalino" then
       if Files.exists(Paths.get("/etc/apt/sources.list.d/scalino.sources")) then Install.Managed("apt", "sudo apt update && sudo apt install --only-upgrade scalino")

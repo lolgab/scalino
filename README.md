@@ -87,6 +87,29 @@ irm https://raw.githubusercontent.com/lolgab/scalino/main/install.ps1 | iex
 This installs into `%LOCALAPPDATA%\scalino` and adds it to your `PATH`. It
 needs no administrator rights. More in [Windows](#windows).
 
+With [Scoop](https://scoop.sh), install from the manifest that every release
+updates:
+
+```powershell
+scoop install https://raw.githubusercontent.com/lolgab/scalino/main/packaging/scoop/scalino.json
+```
+
+### GitHub Actions
+
+On any runner (Linux, macOS, Windows):
+
+```yaml
+- uses: lolgab/scalino/setup-scalino@main
+- run: scalino test
+```
+
+It installs the latest release, or the one `with: version: 0.0.37` names, puts
+`scalino` on the `PATH`, and caches the dependencies and cross-compilation
+sysroots scalino downloads (`with: cache: false` turns that off). The cache key
+follows `scalino.lock.json`, so commit one ([Hermetic builds](#hermetic--nix-builds))
+to get a new cache when the dependencies change. Linux and macOS runners
+already have clang.
+
 ### apt and dnf
 
 On Debian and Ubuntu, add the apt repository and install from it:

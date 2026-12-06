@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: lolgab.scalino
+PackageVersion: 0.0.37
+PackageLocale: en-US
+Publisher: Lorenzo Gabriele
+PublisherUrl: https://github.com/lolgab
+PublisherSupportUrl: https://github.com/lolgab/scalino/issues
+PackageName: scalino
+PackageUrl: https://github.com/lolgab/scalino
+License: Apache-2.0
+LicenseUrl: https://github.com/lolgab/scalino/blob/main/LICENSE
+ShortDescription: Scala 3 toolchain that compiles straight to native binaries, no JVM at any step
+Description: |-
+  scalino compiles, links, runs, tests and packages Scala 3 programs as native binaries (Scala Native)
+  or JavaScript (Scala.js). The compiler, the linker and the language server are native programs
+  themselves, so no JDK is installed. The first build downloads the C toolchain it links with
+  (llvm-mingw's clang and lld, about 190 MB).
+Moniker: scalino
+Tags:
+- scala
+- scala-native
+- scala-js
+- compiler
+- build-tool
+ReleaseNotesUrl: https://github.com/lolgab/scalino/releases/tag/v0.0.37
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

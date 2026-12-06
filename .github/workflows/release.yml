@@ -278,7 +278,7 @@ jobs:
             assets/*.rpm.sha256
 
   update-package-metadata:
-    name: Update packaging metadata (homebrew/arch/nix)
+    name: Update packaging metadata (homebrew/arch/nix/scoop/winget)
     needs: publish
     runs-on: ubuntu-24.04
     # Best-effort: build/10-update-package-metadata.sh downloads all 4 platform tarballs, so it
@@ -289,7 +289,7 @@ jobs:
         with:
           ref: main
 
-      - name: Update version+sha256 in PKGBUILD/sources.json/homebrew formula
+      - name: Update version+sha256 in PKGBUILD/sources.json/homebrew formula/scoop and winget manifests
         run: ./build/10-update-package-metadata.sh "${{ inputs.tag || github.ref_name }}"
 
       # Hashes of the archives `scalino sysroot build` downloads, for the
@@ -310,7 +310,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add packaging/arch/PKGBUILD packaging/nix/sources.json packaging/nix/sysroot-sources.json packaging/homebrew/scalino.rb
+          git add packaging/arch/PKGBUILD packaging/arch/.SRCINFO packaging/nix/sources.json packaging/nix/sysroot-sources.json packaging/homebrew/scalino.rb packaging/scoop/scalino.json packaging/winget
           if git diff --cached --quiet; then
             echo "No packaging metadata changes -- skipping commit"
             exit 0
@@ -335,6 +335,23 @@ jobs:
           fi
           git commit -m "scalino ${{ inputs.tag || github.ref_name }}"
           git push origin HEAD:main
+
+  # after update-package-metadata, which pushes the PKGBUILD and .SRCINFO this publishes
+  aur:
+    name: Publish the AUR package
+    needs: update-package-metadata
+    uses: ./.github/workflows/aur.yml
+    secrets: inherit
+
+  docker:
+    name: Publish the Docker image
+    needs: publish
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
 
   vscode-extension:
     name: Publish VS Code extension
