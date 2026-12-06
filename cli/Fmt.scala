@@ -91,6 +91,8 @@ object Fmt:
           if log.contains("Resolution error") || log.contains("not found:") then
             s" -- scalafmt has a Scala Native build from 3.8.4 on; $version comes from the `version` in .scalafmt.conf"
           else ""
+        // `die` ends the process: the `finally` below is not run
+        deleteRecursively(work)
         die(s"fmt: could not build scalafmt $version$hint")
       Files.createDirectories(bin.getParent)
       Files.move(built.get, bin, StandardCopyOption.REPLACE_EXISTING)

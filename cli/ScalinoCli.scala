@@ -3022,8 +3022,10 @@ object ScalinoCli:
 
   /** Runs scalino-jslink over `classpath` (entry point `mainClass`) into a fresh `outDir`; returns the JavaScript file. */
   /** What a Scala.js link is a function of: the linker's arguments, the toolchain, and the class path --
-   *  a directory by the content of its files (a rebuilt class file can keep its size and, on a file
-   *  system that counts in seconds, its time), a jar by its size and time. */
+   *  a directory by the content of its `.sjsir` files (a rebuilt one can keep its size and, on a file
+   *  system that counts in seconds, its time), a jar by its size and time. Nothing else in a
+   *  directory is read by the linker, so nothing else is read here (a resource directory can hold
+   *  large files, or a link to nothing). */
   private def jsLinkStamp(cmd: List[String], classpath: List[String]): String =
     val sb = new StringBuilder
     cmd.foreach(a => sb.append(a).append('\n'))
@@ -3038,7 +3040,8 @@ object ScalinoCli:
     def walk(dir: java.io.File, prefix: String): Unit =
       Option(dir.listFiles()).toList.flatMap(_.toList).sortBy(_.getName).foreach { f =>
         if f.isDirectory then walk(f, prefix + f.getName + "/")
-        else sb.append(prefix).append(f.getName).append(' ').append(java.lang.Long.toHexString(fnv(Files.readAllBytes(f.toPath)))).append('\n')
+        else if f.getName.endsWith(".sjsir") && f.isFile then
+          sb.append(prefix).append(f.getName).append(' ').append(java.lang.Long.toHexString(fnv(Files.readAllBytes(f.toPath)))).append('\n')
       }
     for e <- classpath do
       val f = new java.io.File(e)
@@ -3061,27 +3064,35 @@ object ScalinoCli:
       (if js.avoidLetsAndConsts then List("--avoid-lets-and-consts") else Nil) ++
       (if js.bigIntsForLongs then List("--bigints-for-longs") else Nil) ++
       classpath
-    // Nothing changed since the last link into `outDir` and its files are still there: they are the
-    // result (what "Build skipped" is for a native link). Not under -w, where the linker stays warm.
+    // Nothing changed since the last link into `outDir`, and the files in it are the ones that link
+    // wrote (same size and time: not another project's with the same output directory, not restored
+    // or rewritten since): they are the result, what "Build skipped" is for a native link. Not under
+    // -w, where the linker stays warm; a -w link also forgets the stamp, as it writes into `outDir`.
     val stampFile = Paths.get(".scalino-build", "js-link-stamps", hashKey(outDir.toAbsolutePath.normalize.toString))
     val stamp = if watch then "" else jsLinkStamp(cmd, classpath)
     def names(out: String, kind: String): List[String] =
       out.linesIterator.map(_.trim).filter(_.startsWith(kind)).map(_.stripPrefix(kind)).toList
+    def outputs(out: String): String =
+      hashKey((names(out, "module: ") ++ names(out, "file: ")).distinct.sorted.map { n =>
+        val f = outDir.resolve(n).toFile
+        if f.isFile then s"$n ${f.length()} ${f.lastModified()}" else s"$n missing"
+      }.mkString("\n"))
     val reused: Option[String] =
       if watch || !Files.isRegularFile(stampFile) then None
       else
-        readFile(stampFile).split("\n", 2) match
-          case Array(`stamp`, out) if names(out, "module: ").nonEmpty &&
-              (names(out, "module: ") ++ names(out, "file: ")).forall(n => Files.isRegularFile(outDir.resolve(n))) => Some(out)
+        readFile(stampFile).split("\n", 3) match
+          case Array(`stamp`, written, out) if names(out, "module: ").nonEmpty && written == outputs(out) &&
+              names(out, "module: ").forall(n => Files.isRegularFile(outDir.resolve(n))) => Some(out)
           case _ => None
     val linkOut = reused.getOrElse {
+      Files.deleteIfExists(stampFile)
       if wipe then deleteRecursively(outDir)
       Files.createDirectories(outDir)
       val (linkExit, out) = if watch then linkJsIncremental(cmd) else runCaptureStdoutWithStatus(cmd, "Linking")
       if linkExit != 0 then fail("linking failed")
       if !watch then
         Files.createDirectories(stampFile.getParent)
-        Files.write(stampFile, s"$stamp\n$out".getBytes("UTF-8"))
+        Files.write(stampFile, s"$stamp\n${outputs(out)}\n$out".getBytes("UTF-8"))
       out
     }
     val modules = linkOut.linesIterator.map(_.trim).filter(_.startsWith("module: ")).map(_.stripPrefix("module: ")).toList
@@ -3235,11 +3246,16 @@ object ScalinoCli:
         if Files.isRegularFile(cacheFile) then readFile(cacheFile)
         else
           val out = scan(jars)
+          // whole or not at all: a cut-off table would name no test framework until `scalino clean`
           Files.createDirectories(cacheFile.getParent)
-          Files.write(cacheFile, out.getBytes("UTF-8"))
+          val tmp = Files.createTempFile(cacheFile.getParent, "js-classes-", ".tmp")
+          Files.write(tmp, out.getBytes("UTF-8"))
+          Files.move(tmp, cacheFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
           out
-    // as one scan of `entries` in their order: a later entry's class wins
-    val out = if rest.isEmpty then fromJars else if jars.isEmpty then scan(rest) else scan(rest) + "\n" + fromJars
+    // The directories win over the jars, as in one scan of `entries` (the project's classes come
+    // first there, and scalino-jslink keeps the first definition of a class): the map below keeps
+    // the last line of a name, so the jars' lines go first.
+    val out = if rest.isEmpty then fromJars else if jars.isEmpty then scan(rest) else fromJars + "\n" + scan(rest)
     out.linesIterator.flatMap { line =>
       line.split("\t", -1) match
         case Array(name, kind, sup, ifaces, flags) =>
@@ -5234,8 +5250,9 @@ object ScalinoCli:
       .mkString("\n")
     def ownOptions(cmd: String, options: String): String =
       options.split(" ").filter(_.startsWith("--")).map { o =>
+        // a short form only where the command's own list has it (`fmt --test` has no -t)
         val short = o match
-          case "--template" | "--test" => "-s t "
+          case "--template" | "--test" if options.split(" ").contains("-t") => "-s t "
           case "--yes" => "-s y "
           case "--config" => "-s c "
           case "--help" => "-s h "
