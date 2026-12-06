@@ -524,9 +524,16 @@ object LinkDriver:
           continue = stdin.readLine() != null
       }
     else
-      Scope.apply[Unit] { (s: Scope) =>
-        given Scope = s
-        for c <- configs do
-          val outPath = Build.buildCachedAwait(c)
-          logger.debug(s"LINKED: $outPath")
-      }
+      try
+        Scope.apply[Unit] { (s: Scope) =>
+          given Scope = s
+          for c <- configs do
+            val outPath = Build.buildCachedAwait(c)
+            logger.debug(s"LINKED: $outPath")
+        }
+      catch
+        // A build that cannot link (a dependency with no Scala Native artifact, a C symbol nobody
+        // defines): the log above says what and where, the linker's own stack trace adds nothing.
+        case e: (BuildException | scala.scalanative.linker.LinkingException) =>
+          System.err.println(s"scalino-linkdriver: ${e.getMessage}")
+          sys.exit(1)
