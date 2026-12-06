@@ -48,11 +48,32 @@ object Completions:
   def installed(shell: String): Option[Path] =
     (userFile(shell) :: otherFiles(shell)).find(Files.isRegularFile(_))
 
+  private def stateDir: Path = cacheHome.resolve("scalino")
+
+  /** What `install` wrote, per shell: `<hash of the script> <version that wrote it>`. A script is
+   *  rewritten on an upgrade only while it is still that one: not after an edit, not a link into a
+   *  dotfiles repository, and not by an older scalino used next to a newer one. */
+  private def record(shell: String): Path = stateDir.resolve(s"completions-written-$shell")
+
   private def write(shell: String): Path =
     val file = userFile(shell)
+    val script = completionScript(shell).get
     Files.createDirectories(file.getParent)
-    Files.write(file, completionScript(shell).get.getBytes("UTF-8"))
+    Files.write(file, script.getBytes("UTF-8"))
+    try
+      Files.createDirectories(stateDir)
+      Files.write(record(shell), s"${hashKey(script)} ${BuildInfo.scalinoVersion}".getBytes("UTF-8"))
+    catch case _: java.io.IOException => ()
     file
+
+  /** True when the script at `file` is the one an older scalino's `install` wrote, untouched. */
+  private def ownAndOlder(shell: String, file: Path): Boolean =
+    val rec = record(shell)
+    !Files.isSymbolicLink(file) && Files.isRegularFile(rec) && {
+      readFile(rec).trim.split(' ') match
+        case Array(hash, version) => hash == hashKey(readFile(file)) && Upgrade.isNewerThan(BuildInfo.scalinoVersion, version)
+        case _ => false
+    }
 
   private def tilde(p: Path): String =
     val h = home.toString
@@ -90,16 +111,17 @@ object Completions:
     if !isWindows && command != "completions" && env("CI").isEmpty && Color.isTty(2) && System.getenv("TERM") != "dumb" then
       userShell.foreach { shell =>
         try
-          val stamp = cacheHome.resolve("scalino").resolve("completions-check")
+          val stamp = stateDir.resolve("completions-check")
           val seen = if Files.isRegularFile(stamp) then Some(readFile(stamp).trim) else None
           if !seen.contains(BuildInfo.scalinoVersion) then
+            // the stamp first: where it cannot be written, the note would come back at every run
+            Files.createDirectories(stamp.getParent)
+            Files.write(stamp, BuildInfo.scalinoVersion.getBytes("UTF-8"))
             installed(shell) match
               case None =>
                 if seen.isEmpty then
                   System.err.println(Color.gray(s"scalino: no $shell completions on this machine -- `scalino completions install` adds them"))
               case Some(file) =>
-                if file == userFile(shell) && readFile(file) != completionScript(shell).get then write(shell)
-            Files.createDirectories(stamp.getParent)
-            Files.write(stamp, BuildInfo.scalinoVersion.getBytes("UTF-8"))
+                if file == userFile(shell) && ownAndOlder(shell, file) then write(shell)
         catch case _: java.io.IOException => ()
       }

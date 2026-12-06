@@ -5326,6 +5326,11 @@ object ScalinoCli:
 
   private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "lock", "upgrade", "help", "init", "add", "remove", "outdated", "update", "doctor", "fmt")
 
+  /** A command that is not a build: what the shared code reports with `fail` (a directive it cannot
+   *  read, a tool missing from the PATH) is this command's error message, not an unexpected one. */
+  private def plain(body: => Unit): Unit =
+    try body catch case BuildFailed(msg) => die(msg)
+
   def run(rawArgs: Array[String]): Unit =
     val args = hoistLeadingFlags(extractColorFlag(rawArgs))
     if args.isEmpty then { printUsage(System.err); sys.exit(1) }
@@ -5360,14 +5365,14 @@ object ScalinoCli:
       case "sysroot" => Sysroot.handle(args.drop(1))
       case "daemon" => DotcDaemon.handle(args.drop(1))
       case "coverage" => Coverage.handle(args.drop(1))
-      case "upgrade" => Upgrade.handle(args.drop(1))
-      case "init" => Init.handle(args.drop(1))
-      case "add" => Deps.add(args.drop(1))
-      case "remove" => Deps.remove(args.drop(1))
-      case "outdated" => Deps.outdated(args.drop(1))
-      case "update" => Deps.update(args.drop(1))
-      case "doctor" => Doctor.handle(args.drop(1))
-      case "fmt" => Fmt.handle(args.drop(1))
+      case "upgrade" => plain(Upgrade.handle(args.drop(1)))
+      case "init" => plain(Init.handle(args.drop(1)))
+      case "add" => plain(Deps.add(args.drop(1)))
+      case "remove" => plain(Deps.remove(args.drop(1)))
+      case "outdated" => plain(Deps.outdated(args.drop(1)))
+      case "update" => plain(Deps.update(args.drop(1)))
+      case "doctor" => plain(Doctor.handle(args.drop(1)))
+      case "fmt" => plain(Fmt.handle(args.drop(1)))
       case "help" if args.length > 1 && HelpCommands.contains(args(1)) => printCommandHelp(args(1), System.out)
       case "help" => printUsage(System.out)
       case "lock" => handleLock(args.drop(1))

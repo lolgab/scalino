@@ -29,8 +29,9 @@ object Upgrade:
       else if Files.exists(Paths.get("/etc/yum.repos.d/scalino.repo")) then Install.Managed("dnf", "sudo dnf upgrade scalino")
       else if Files.exists(Paths.get("/etc/zypp/repos.d/scalino.repo")) then Install.Managed("zypper", "sudo zypper update scalino")
       else Install.Managed("the system's package manager", "upgrade the scalino package with it")
-    // install.sh: <dir>/v0.0.37; install.ps1: <dir>\scalino-v0.0.37-windows-x86_64
-    else if name.matches("v\\d+\\.\\d+\\.\\d+.*") || name.matches("scalino-v\\d+\\.\\d+\\.\\d+-.*") then Install.Script(d.getParent)
+    // install.sh: <dir>/v0.0.37; install.ps1: <dir>\scalino-v0.0.37-windows-x86_64. That second name is
+    // also the top directory of every release tarball: on Linux and macOS it is one unpacked by hand.
+    else if name.matches("v\\d+\\.\\d+\\.\\d+.*") || (isWindows && name.matches("scalino-v\\d+\\.\\d+\\.\\d+-.*")) then Install.Script(d.getParent)
     else Install.Unknown
 
   /** For `scalino doctor`: who installed this scalino. */
@@ -48,6 +49,9 @@ object Upgrade:
     }
 
   def isNewerRelease(release: String): Boolean = newer(s"v$release", s"v${BuildInfo.scalinoVersion}")
+
+  /** `a` is a later release than `b` (two builds from source of the same release are not). */
+  def isNewerThan(a: String, b: String): Boolean = newer(a, b)
 
   private def curl: String = findOnPathOpt("curl").getOrElse(die("upgrade needs curl on the PATH"))
 
@@ -106,6 +110,8 @@ object Upgrade:
       case Install.Script(dir) =>
         System.err.println(Color.action(s"scalino: upgrading ${BuildInfo.scalinoVersion} -> ${target.stripPrefix("v")}"))
         val env = Map("SCALINO_VERSION" -> target, "SCALINO_INSTALL_DIR" -> dir.toString)
+        // the directory on the PATH through which this scalino is reached, before anything changes
+        val link = binDir()
         val exit =
           if isWindows then
             val ps = findOnPathOpt("powershell").orElse(findOnPathOpt("pwsh")).getOrElse(die("upgrade needs powershell on the PATH"))
@@ -115,16 +121,24 @@ object Upgrade:
             try
               if runInherited(List(curl, "-fsSL", "-o", script.toString, s"https://raw.githubusercontent.com/$Repo/$target/install.sh")) != 0 then -1
               else
-                val bin = if sys.env.contains("SCALINO_BIN_DIR") then Map.empty[String, String] else binDir().map(b => "SCALINO_BIN_DIR" -> b.toString).toMap
-                runInherited(List(findOnPath("bash"), script.toString), extraEnv = env ++ bin)
+                val bin = if sys.env.contains("SCALINO_BIN_DIR") then Map.empty[String, String] else link.map(b => "SCALINO_BIN_DIR" -> b.toString).toMap
+                val bash = findOnPathOpt("bash").getOrElse(die("upgrade needs bash on the PATH"))
+                runInherited(List(bash, script.toString), extraEnv = env ++ bin)
             finally Files.deleteIfExists(script)
         if exit == -1 then die(s"could not download install.sh of $target -- is there such a release? https://github.com/$Repo/releases")
         if exit != 0 then die(s"the upgrade to ${target.stripPrefix("v")} failed, scalino ${BuildInfo.scalinoVersion} is still installed")
         // The version this process runs from goes away, or every upgrade leaves a whole toolchain behind.
         // On Windows its files are in use, so it stays.
+        // Only when the PATH now leads to the new one: a scalino reached some other way (its directory
+        // on the PATH, a copy, an alias) would be gone with nothing in its place.
         val old = Paths.get(dist)
         val installed = dir.resolve(target)
+        def reachesNew(l: Path): Boolean =
+          try Files.isSameFile(l.resolve("scalino"), installed.resolve("scalino")) catch case _: Exception => false
         if !isWindows && Files.isDirectory(installed) && !Files.isSameFile(installed, old) then
-          deleteRecursively(old)
-          println(s"removed ${BuildInfo.scalinoVersion} ($old)")
+          if link.exists(reachesNew) then
+            deleteRecursively(old)
+            println(s"removed ${BuildInfo.scalinoVersion} ($old)")
+          else
+            println(s"kept ${BuildInfo.scalinoVersion} ($old): the PATH does not reach it through install.sh's link, so it may still be the one you run")
         println(s"what changed: https://github.com/$Repo/releases/tag/$target")

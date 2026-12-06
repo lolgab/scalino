@@ -10,6 +10,10 @@ on:
         description: 'Release tag, e.g. v0.0.37'
         type: string
         required: true
+      latest:
+        description: 'Also move the `latest` tag to it'
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       tag:
@@ -52,8 +56,10 @@ jobs:
           version="${{ inputs.tag }}"; version="${version#v}"
           image="ghcr.io/${{ github.repository }}"
           tags=(--tag "$image:$version")
-          # a release moves `latest`; a manual run for an older tag can leave it alone
-          if [[ "${{ github.event_name }}" != workflow_dispatch || "${{ inputs.latest }}" == true ]]; then
+          # A release moves `latest`; a manual run for an older tag can leave it alone. Not
+          # github.event_name: in a called workflow it is the caller's, and a release started by
+          # hand is a workflow_dispatch too.
+          if [[ "${{ inputs.latest }}" == true ]]; then
             tags+=(--tag "$image:latest")
           fi
           docker buildx build --platform linux/amd64,linux/arm64 --push "${tags[@]}" \

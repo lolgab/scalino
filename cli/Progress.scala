@@ -77,13 +77,25 @@ object Progress:
     extraEnv.foreach { case (k, v) => pb.environment().put(k, v) }
     val proc = pb.start()
     val relay = new Relay(label, phases)
-    try
+    // The log is read on a thread of its own: this one waits for the tool with the signal handlers
+    // in place from the start, so that a Ctrl+C or a SIGTERM during the link is forwarded and the
+    // status line erased, as with `runInherited`.
+    val reader = new Thread(() => {
       val out = new java.io.BufferedReader(new java.io.InputStreamReader(proc.getInputStream, java.nio.charset.StandardCharsets.UTF_8))
-      var l = out.readLine()
-      while l != null do
-        relay.line(l)
-        l = out.readLine()
-    finally relay.done()
-    val (code, sig) = Signals.waitThrough(proc)
+      try
+        var l = out.readLine()
+        while l != null do
+          relay.line(l)
+          l = out.readLine()
+      catch case _: java.io.IOException => ()
+    }, "scalino-tool-log")
+    reader.setDaemon(true)
+    reader.start()
+    val (code, sig) =
+      try Signals.waitThrough(proc)
+      finally
+        // a process the tool started (clang) may hold the pipe a little longer: don't wait for it forever
+        reader.join(5000)
+        relay.done()
     if sig != 0 then sys.exit(if code != 0 then code else 128 + (if sig > 0 then sig else 15))
     code

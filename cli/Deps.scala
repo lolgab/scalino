@@ -8,16 +8,18 @@ import ScalinoCli.*
 object Deps:
   /** `org::name::version` in its parts: `sep` is `:`, `::` or `:::`, `vsep` is `:` or `::`
    *  (both empty with no version). */
-  final case class Coord(org: String, sep: String, name: String, vsep: String, version: String):
+  final case class Coord(org: String, sep: String, name: String, vsep: String, version: String, attrs: String = ""):
     def module: String = s"$org$sep$name"
-    def render: String = if version.isEmpty then module else s"$module$vsep$version"
+    def render: String = if version.isEmpty then module + attrs else s"$module$vsep$version$attrs"
     /** `org::name` with no version means the artifact for the platform (`org::name::version`). */
     def withVersion(v: String): Coord = copy(version = v, vsep = if vsep.nonEmpty then vsep else if sep == "::" then "::" else ":")
 
-  private val CoordRe = """^([^:\s]+)(:{1,3})([^:\s]+?)(?:(:{1,2})([^:\s]+))?$""".r
+  // `attrs`: what follows the version from its first comma (`,classifier=tests`, `,exclude=org%name`)
+  private val CoordRe = """^([^:\s,]+)(:{1,3})([^:\s,]+?)(?:(:{1,2})([^:\s,]+))?(,[^\s]*)?$""".r
 
   def parse(s: String): Option[Coord] = s match
-    case CoordRe(org, sep, name, vsep, version) => Some(Coord(org, sep, name, Option(vsep).getOrElse(""), Option(version).getOrElse("")))
+    case CoordRe(org, sep, name, vsep, version, attrs) =>
+      Some(Coord(org, sep, name, Option(vsep).getOrElse(""), Option(version).getOrElse(""), Option(attrs).getOrElse("")))
     case _ => None
 
   enum Scope(val key: String, val aliases: List[String]):
@@ -41,7 +43,8 @@ object Deps:
   private def uses(files: List[Path]): List[Use] =
     for
       file <- files
-      (text, i) <- readFile(file).linesIterator.zipWithIndex.toList
+      (raw, i) <- lines(file).zipWithIndex.toList
+      text = raw.stripSuffix("\r")
       (key, rest) <- text match
         case UsingRe(key, rest) => List((key, rest))
         case _ => Nil
@@ -65,7 +68,7 @@ object Deps:
 
   /** The latest stable version of `c`, from the repositories. */
   def latest(c: Coord, repositories: List[String]): Option[String] =
-    val asked = toCoursierCoord(c.withVersion("latest.stable").render)
+    val asked = toCoursierCoord(c.copy(attrs = "").withVersion("latest.stable").render)
     val prefix = asked.stripSuffix("latest.stable")
     val (_, out) = runCaptureAll(tool("scalino-cs") :: "resolve" :: asked :: repositories.flatMap(r => List("-r", r)))
     out.linesIterator.map(_.trim).find(_.startsWith(prefix)).map(_.substring(prefix.length).takeWhile(_ != ':')).filter(_.nonEmpty)
@@ -74,7 +77,7 @@ object Deps:
     Progress.status(s"Looking up ${c.module}")
     val found = try latest(c, repositories) finally Progress.clear()
     found.getOrElse {
-      val artifact = toCoursierCoord(c.withVersion("x").render).split(':').take(2).mkString(":")
+      val artifact = toCoursierCoord(c.copy(attrs = "").withVersion("x").render).split(':').take(2).mkString(":")
       die(s"no version of ${c.module} found (looked for $artifact)")
     }
 
@@ -94,8 +97,10 @@ object Deps:
       val ls = lines(file)
       val last = ls.lastIndexWhere(_.trim.startsWith("//> using"))
       val at = if last >= 0 then last + 1 else if ls.headOption.exists(_.startsWith("#!")) then 1 else 0
-      val blank = if last < 0 && ls.lift(at).exists(_.trim.nonEmpty) then Vector("") else Vector.empty
-      write(file, ls.take(at) ++ Vector(directive) ++ blank ++ ls.drop(at))
+      // a file with CRLF line ends keeps them
+      val cr = if ls.exists(_.endsWith("\r")) then "\r" else ""
+      val blank = if last < 0 && ls.lift(at).exists(_.trim.nonEmpty) then Vector(cr) else Vector.empty
+      write(file, ls.take(at) ++ Vector(directive + cr) ++ blank ++ ls.drop(at))
 
   private def replaceToken(u: Use, to: String): Unit =
     val ls = lines(u.file)
@@ -141,25 +146,43 @@ object Deps:
       val hits = all.filter(u => parse(spec).fold(u.coord.name == spec)(_.module == u.coord.module))
       if hits.isEmpty then
         die(s"remove: no dependency '$spec' in this project${Suggest.hint(spec, all.flatMap(u => List(u.coord.module, u.coord.name)).distinct)}")
-      // bottom up, so the line numbers of the ones still to remove stay right
-      for u <- hits.sortBy(u => (u.file.toString, -u.line)) do
-        val ls = lines(u.file)
-        val left = uses(List(u.file)).filter(o => o.line == u.line && o.token != u.token)
-        val edited =
-          if left.isEmpty then ls.patch(u.line, Nil, 1)
-          else ls.updated(u.line, s"//> using ${u.scope.key} ${left.map(_.token).mkString(" ")}")
-        write(u.file, edited)
-        println(s"removed ${u.coord.render} from ${shown(u.file)}")
+      // Line by line (a line can name the dependency twice), bottom up so that the numbers of the
+      // lines still to edit stay right.
+      val byLine = hits.groupBy(u => (u.file, u.line)).toList.sortBy { case ((file, line), _) => (file.toString, -line) }
+      for ((file, line), gone) <- byLine do
+        val ls = lines(file)
+        val cr = if ls(line).endsWith("\r") then "\r" else ""
+        val edited = ls(line).stripSuffix("\r") match
+          case UsingRe(key, rest) =>
+            // every other value of the line stays as it is written, a dependency or not
+            val left = values(rest).filterNot(gone.map(_.token).contains)
+            if left.isEmpty then ls.patch(line, Nil, 1)
+            else
+              val quote = if rest.contains('"') then "\"" else ""
+              ls.updated(line, s"//> using $key ${left.map(v => s"$quote$v$quote").mkString(" ")}$cr")
+          case _ => ls
+        write(file, edited)
+        gone.map(_.coord.render).distinct.foreach(c => println(s"removed $c from ${shown(file)}"))
     noteLock()
 
   /** Numbers first (`4.10.0` is after `4.9.1`); with the same numbers, a version with a qualifier
    *  (`-RC1`, `-M2`) is before the one without. */
   def isNewer(a: String, b: String): Boolean =
     def nums(v: String) = v.takeWhile(c => c.isDigit || c == '.').split('.').toList.filter(_.nonEmpty).map(s => BigInt(s))
-    def qualified(v: String) = v.dropWhile(c => c.isDigit || c == '.').nonEmpty
+    def qualifier(v: String) = v.dropWhile(c => c.isDigit || c == '.')
     val (na, nb) = (nums(a), nums(b))
     val byNumbers = na.zipAll(nb, BigInt(0), BigInt(0)).collectFirst { case (x, y) if x != y => x > y }
-    byNumbers.getOrElse(!qualified(a) && qualified(b))
+    byNumbers.getOrElse {
+      val (qa, qb) = (qualifier(a), qualifier(b))
+      if qa.isEmpty || qb.isEmpty then qa.isEmpty && qb.nonEmpty
+      else
+        // two qualifiers (`-1` and `-2`, `+0.5.12` and `+0.5.13`): their parts in order, numbers as numbers
+        def parts(q: String) = q.split("[^0-9A-Za-z]+").toList.filter(_.nonEmpty)
+        def cmp(x: String, y: String): Int =
+          if x.forall(_.isDigit) && y.forall(_.isDigit) then BigInt(x).compare(BigInt(y)) else x.compareTo(y)
+        val (pa, pb) = (parts(qa), parts(qb))
+        pa.zip(pb).map(cmp).find(_ != 0).map(_ > 0).getOrElse(pa.length > pb.length)
+    }
 
   /** Every dependency with a version and a newer stable one. */
   private def stale(files: List[Path], only: List[String]): List[(Use, String)] =

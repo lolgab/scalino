@@ -168,6 +168,7 @@ BUILT="$LINK_WORK/dotty.tools.languageserver.Main"
 [[ -f "$BUILT" ]] || { echo "link did not produce $BUILT" >&2; exit 1; }
 rm -f "$DIST/scalino-lsp" # new inode, see 04-build-scalino-linkdriver.sh
 cp "$BUILT" "$DIST/scalino-lsp"
+chmod +x "$DIST/scalino-lsp"
 # macOS/arm64: the linker's ad-hoc signature is sometimes rejected at exec time (silent SIGKILL,
 # AMFI, not a runtime crash). Re-signing after the copy fixes it. No-op on Linux (guarded).
 if command -v codesign >/dev/null 2>&1; then
