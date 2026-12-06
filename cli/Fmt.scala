@@ -26,9 +26,15 @@ object Fmt:
 
   private val VersionRe = """(?m)^\s*"?version"?\s*[=:]\s*"?([^"\s,#]+)"?""".r
 
+  // The version names a directory of the cache and a Maven artifact: nothing but a version gets there.
+  private val SafeVersionRe = """[0-9][0-9A-Za-z.+_-]*""".r
+
   /** The `version` setting of a scalafmt configuration. */
   def versionIn(conf: String): Option[String] =
-    VersionRe.findFirstMatchIn(conf.replace(',', '\n')).map(_.group(1))
+    VersionRe.findFirstMatchIn(conf.replace(',', '\n')).map(_.group(1)).map { v =>
+      if !SafeVersionRe.matches(v) || v.contains("..") then die(s"fmt: version = $v in the scalafmt configuration is not a scalafmt version (expected one like 3.11.5)")
+      v
+    }
 
   /** `.scalafmt.conf` where scalafmt looks for it: here, else at the root of the git repository. */
   private def findConf(): Option[Path] =
@@ -57,37 +63,51 @@ object Fmt:
     val found = try Deps.latest(Deps.Coord(Org, ":", Name, ":", ""), Nil) finally Progress.clear()
     found.getOrElse(die("fmt: could not look up the latest scalafmt -- name one in .scalafmt.conf (version = \"3.11.5\")"))
 
-  /** Links scalafmt `version` from its Scala Native artifacts, as `scalino package` links any program. */
+  /** Links scalafmt `version` from its Scala Native artifacts, as `scalino package` links any program.
+   *  In a directory of its own, so that two first uses at the same time each build theirs; the
+   *  binary is moved into place when it is whole. */
   private def build(version: String, bin: Path): Unit =
-    val work = bin.getParent.resolve("build")
-    deleteRecursively(work)
-    Files.createDirectories(work)
-    Files.write(work.resolve("project.scala"), s"//> using dep $Org:$Name:$version\n//> using mainClass $MainClass\n".getBytes("UTF-8"))
-    // --native-optimize=false: with the optimizer on, the link stops at a call it made direct to
-    // ClassLoader.getResources (sconfig, reading a configuration from the class path), a method
-    // Scala Native's javalib does not have.
-    val cmd = List(tool("scalino"), "package", ".", "-o", "scalafmt", "--native-optimize=false")
-    val label = s"Building scalafmt $version (once, about a minute)"
-    Progress.begin(label, label)
-    val pb = new JProcessBuilder(cmd.asJava)
-    pb.directory(work.toFile)
-    pb.redirectErrorStream(true)
-    val proc = pb.start()
-    val log = readAll(proc.getInputStream)
-    val code = proc.waitFor()
-    Progress.clear()
-    val built = List("scalafmt.exe", "scalafmt").map(work.resolve).find(Files.isRegularFile(_))
-    if code != 0 || built.isEmpty then
-      deleteRecursively(bin.getParent)
-      // coursier's per-file log is not what went wrong
-      System.err.println(log.linesIterator.filterNot(l => l.startsWith("Downloading ") || l.startsWith("Downloaded ") || l.startsWith("Failed to download ")).mkString("\n").trim)
-      val hint =
-        if log.contains("Resolution error") || log.contains("not found:") then
-          s" -- scalafmt has a Scala Native build from 3.8.4 on; $version comes from the `version` in .scalafmt.conf"
-        else ""
-      die(s"fmt: could not build scalafmt $version$hint")
-    Files.move(built.get, bin, StandardCopyOption.REPLACE_EXISTING)
-    deleteRecursively(work)
+    val root = cacheRoot
+    Files.createDirectories(root)
+    clearAbandonedBuilds(root)
+    val work = Files.createTempDirectory(root, BuildPrefix)
+    try
+      Files.write(work.resolve("project.scala"), s"//> using dep $Org:$Name:$version\n//> using mainClass $MainClass\n".getBytes("UTF-8"))
+      val cmd = List(tool("scalino"), "package", ".", "-o", "scalafmt")
+      val label = s"Building scalafmt $version (once, about a minute)"
+      Progress.begin(label, label)
+      val pb = new JProcessBuilder(cmd.asJava)
+      pb.directory(work.toFile)
+      pb.redirectErrorStream(true)
+      val proc = pb.start()
+      val log = readAll(proc.getInputStream)
+      val code = proc.waitFor()
+      Progress.clear()
+      val built = List("scalafmt.exe", "scalafmt").map(work.resolve).find(Files.isRegularFile(_))
+      if code != 0 || built.isEmpty then
+        // coursier's per-file log is not what went wrong
+        System.err.println(log.linesIterator.filterNot(l => l.startsWith("Downloading ") || l.startsWith("Downloaded ") || l.startsWith("Failed to download ")).mkString("\n").trim)
+        val hint =
+          if log.contains("Resolution error") || log.contains("not found:") then
+            s" -- scalafmt has a Scala Native build from 3.8.4 on; $version comes from the `version` in .scalafmt.conf"
+          else ""
+        die(s"fmt: could not build scalafmt $version$hint")
+      Files.createDirectories(bin.getParent)
+      Files.move(built.get, bin, StandardCopyOption.REPLACE_EXISTING)
+    finally deleteRecursively(work)
+
+  private val BuildPrefix = "building-"
+
+  /** What a build that was interrupted left behind (they are hundreds of MB), a day later. */
+  private def clearAbandonedBuilds(root: Path): Unit =
+    val stream = Files.list(root)
+    val old =
+      try stream.iterator().asScala.filter { p =>
+        p.getFileName.toString.startsWith(BuildPrefix) && Files.isDirectory(p) &&
+          System.currentTimeMillis() - Files.getLastModifiedTime(p).toMillis > 24L * 60 * 60 * 1000
+      }.toList
+      finally stream.close()
+    old.foreach(deleteRecursively)
 
   private def valueOf(args: List[String], names: Set[String]): Option[String] =
     args.sliding(2).collectFirst { case List(n, v) if names(n) => v }
@@ -102,13 +122,12 @@ object Fmt:
     val bin = binary(version)
     if !Files.isExecutable(bin) then build(version, bin)
     // No configuration anywhere: scalafmt refuses to format without one. This is Scala 3 with the
-    // defaults, kept out of the project.
+    // defaults, kept next to the binary and not in the project.
     val defaults =
       if conf.nonEmpty || confStr.nonEmpty then Nil
       else
-        val file = Paths.get(".scalino-build", ".scalafmt.conf")
+        val file = bin.resolveSibling("scalafmt.conf")
         val text = s"version = \"$version\"\nrunner.dialect = scala3\n"
-        Files.createDirectories(file.getParent)
         if !Files.isRegularFile(file) || readFile(file) != text then Files.write(file, text.getBytes("UTF-8"))
         List("--config", file.toString)
     // the generated sources under .scalino-build are not the project's
