@@ -2086,7 +2086,8 @@ object ScalinoCli:
     paths.flatMap(p => if Files.isDirectory(p) then collectAll(p) else List(p))
 
   // Compilation scopes, scala-cli-style: a source is "main" unless it has a path segment named
-  // "test" (a top-level `test/` folder or sbt-style `src/test/scala/...`). `run`/`compile` build
+  // "test" (a top-level `test/` folder or sbt-style `src/test/scala/...`) or is called
+  // `<name>.test.scala`, wherever it is. `run`/`compile` build
   // only main: test sources use frameworks declared via `//> using test.dep`, which aren't on its
   // classpath. `scalino test` (handleTest) compiles both scopes together.
 
@@ -2095,7 +2096,7 @@ object ScalinoCli:
   def isTestSource(p: Path): Boolean =
     val segments = p.iterator().asScala.map(_.toString).toList
     val underSrcMain = segments.zip(segments.drop(1)).contains(("src", "main"))
-    !underSrcMain && segments.contains("test")
+    p.getFileName.toString.endsWith(".test.scala") || (!underSrcMain && segments.contains("test"))
 
   def partitionSources(sources: List[Path]): (List[Path], List[Path]) =
     sources.partition(s => !isTestSource(s))
@@ -3011,9 +3012,33 @@ object ScalinoCli:
   private var lastLinkedJsFiles: List[String] = Nil
 
   /** Runs scalino-jslink over `classpath` (entry point `mainClass`) into a fresh `outDir`; returns the JavaScript file. */
+  /** What a Scala.js link is a function of: the linker's arguments, the toolchain, and the class path --
+   *  a directory by the content of its files (a rebuilt class file can keep its size and, on a file
+   *  system that counts in seconds, its time), a jar by its size and time. */
+  private def jsLinkStamp(cmd: List[String], classpath: List[String]): String =
+    val sb = new StringBuilder
+    cmd.foreach(a => sb.append(a).append('\n'))
+    sb.append(toolchainStamp).append('\n')
+    def fnv(bytes: Array[Byte]): Long =
+      var hash = 0xcbf29ce484222325L
+      var i = 0
+      while i < bytes.length do
+        hash = (hash ^ (bytes(i) & 0xffL)) * 0x100000001b3L
+        i += 1
+      hash
+    def walk(dir: java.io.File, prefix: String): Unit =
+      Option(dir.listFiles()).toList.flatMap(_.toList).sortBy(_.getName).foreach { f =>
+        if f.isDirectory then walk(f, prefix + f.getName + "/")
+        else sb.append(prefix).append(f.getName).append(' ').append(java.lang.Long.toHexString(fnv(Files.readAllBytes(f.toPath)))).append('\n')
+      }
+    for e <- classpath do
+      val f = new java.io.File(e)
+      sb.append(e).append('\n')
+      if f.isDirectory then walk(f, "  ")
+      else if f.isFile then sb.append("  ").append(f.length()).append(' ').append(f.lastModified()).append('\n')
+    hashKey(sb.toString)
+
   def linkJs(mainClass: String, outDir: Path, classpath: List[String], progArgs: List[String], logLevel: String, js: JsOpts, watch: Boolean = false, wipe: Boolean = true): Path =
-    if wipe then deleteRecursively(outDir)
-    Files.createDirectories(outDir)
     val cmd =
       List(tool("scalino-jslink"), "--out", outDir.toString, "--main", mainClass, "--module-kind", js.moduleKind, "--mode", js.mode, "--log", logLevel) ++
       progArgs.flatMap(a => List("--main-arg", a)) ++
@@ -3027,8 +3052,29 @@ object ScalinoCli:
       (if js.avoidLetsAndConsts then List("--avoid-lets-and-consts") else Nil) ++
       (if js.bigIntsForLongs then List("--bigints-for-longs") else Nil) ++
       classpath
-    val (linkExit, linkOut) = if watch then linkJsIncremental(cmd) else runCaptureStdoutWithStatus(cmd, "Linking")
-    if linkExit != 0 then fail("linking failed")
+    // Nothing changed since the last link into `outDir` and its files are still there: they are the
+    // result (what "Build skipped" is for a native link). Not under -w, where the linker stays warm.
+    val stampFile = Paths.get(".scalino-build", "js-link-stamps", hashKey(outDir.toAbsolutePath.normalize.toString))
+    val stamp = if watch then "" else jsLinkStamp(cmd, classpath)
+    def names(out: String, kind: String): List[String] =
+      out.linesIterator.map(_.trim).filter(_.startsWith(kind)).map(_.stripPrefix(kind)).toList
+    val reused: Option[String] =
+      if watch || !Files.isRegularFile(stampFile) then None
+      else
+        readFile(stampFile).split("\n", 2) match
+          case Array(`stamp`, out) if names(out, "module: ").nonEmpty &&
+              (names(out, "module: ") ++ names(out, "file: ")).forall(n => Files.isRegularFile(outDir.resolve(n))) => Some(out)
+          case _ => None
+    val linkOut = reused.getOrElse {
+      if wipe then deleteRecursively(outDir)
+      Files.createDirectories(outDir)
+      val (linkExit, out) = if watch then linkJsIncremental(cmd) else runCaptureStdoutWithStatus(cmd, "Linking")
+      if linkExit != 0 then fail("linking failed")
+      if !watch then
+        Files.createDirectories(stampFile.getParent)
+        Files.write(stampFile, s"$stamp\n$out".getBytes("UTF-8"))
+      out
+    }
     val modules = linkOut.linesIterator.map(_.trim).filter(_.startsWith("module: ")).map(_.stripPrefix("module: ")).toList
     lastLinkedJsFiles = linkOut.linesIterator.map(_.trim).filter(_.startsWith("file: ")).map(_.stripPrefix("file: ")).toList
     modules match
@@ -3163,8 +3209,28 @@ object ScalinoCli:
   /** Class name -> `ClassInfo` for every class in `entries` (directories and jars). The IR has no access
    *  flags: everything is public, and `abstract` means "declares a method without a body". */
   def jsClassTable(entries: List[String]): Map[String, ClassInfo] =
-    val (code, out) = runCaptureStdout(List(tool("scalino-jslink"), "--class-table") ++ entries)
-    if code != 0 then fail("could not read the class hierarchy of the test class path")
+    // Reading every jar of a test class path takes a second or two and a jar does not change in
+    // place: their part of the table is kept, keyed by each jar's path, size and time.
+    val (jars, rest) = entries.partition(e => Files.isRegularFile(Paths.get(e)))
+    def scan(es: List[String]): String =
+      if es.isEmpty then ""
+      else
+        val (code, out) = runCaptureStdout(List(tool("scalino-jslink"), "--class-table") ++ es)
+        if code != 0 then fail("could not read the class hierarchy of the test class path")
+        out
+    val fromJars =
+      if jars.isEmpty then ""
+      else
+        val key = hashKey(jars.map { j => val f = new java.io.File(j); s"$j ${f.length()} ${f.lastModified()}" }.mkString("\n"))
+        val cacheFile = Paths.get(".scalino-build", "test-framework-cache", s"js-classes-$key.tsv")
+        if Files.isRegularFile(cacheFile) then readFile(cacheFile)
+        else
+          val out = scan(jars)
+          Files.createDirectories(cacheFile.getParent)
+          Files.write(cacheFile, out.getBytes("UTF-8"))
+          out
+    // as one scan of `entries` in their order: a later entry's class wins
+    val out = if rest.isEmpty then fromJars else if jars.isEmpty then scan(rest) else scan(rest) + "\n" + fromJars
     out.linesIterator.flatMap { line =>
       line.split("\t", -1) match
         case Array(name, kind, sup, ifaces, flags) =>
@@ -3800,7 +3866,8 @@ object ScalinoCli:
   private def sourcesNote: String =
     s"""|a source argument may be a directory: every .scala file under it is
        |included (skipping hidden and build-output directories). files under
-       |a `test/` directory (or sbt-style `src/test/scala/`) are test scope
+       |a `test/` directory (or sbt-style `src/test/scala/`) and files called
+       |`<name>.test.scala` are test scope
        |and excluded from `run`/`compile` -- scala-cli's convention. `test`
        |compiles both scopes together (test sources depend on main scope).
        |""".stripMargin
@@ -4351,7 +4418,7 @@ object ScalinoCli:
 
   /** A test source as far as coverage goes: `isTestSource`, or scala-cli's `*.test.scala`. */
   def isCoverageTestSource(p: Path): Boolean =
-    isTestSource(p) || p.getFileName.toString.endsWith(".test.scala")
+    isTestSource(p)
 
   /** `--coverage` (cli/Coverage.scala): checks it applies, then starts the instrumented build. */
   def startCoverage(o: RunOpts, sources: List[Path], mode: String): Option[Coverage.Config] =

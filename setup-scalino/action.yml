@@ -8,7 +8,7 @@ inputs:
     description: The release to install, e.g. 0.0.37. The latest one by default.
     default: latest
   cache:
-    description: Cache the dependencies and the cross-compilation sysroots scalino downloads.
+    description: Cache the dependencies and the cross-compilation sysroots scalino downloads, and the scalafmt `scalino fmt` builds.
     default: 'true'
 runs:
   using: composite
@@ -35,7 +35,8 @@ runs:
         Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\scalino\current"
 
     # The key changes with the lock files, so a project that has scalino.lock.json gets a new cache
-    # when its dependencies change; one without keeps the first cache it saved.
+    # when its dependencies change; one without keeps the first cache it saved. .scalafmt.conf is in
+    # the key for its `version`: `scalino fmt` links that scalafmt once (a minute) and keeps it in tools.
     - name: Cache scalino's downloads
       if: inputs.cache == 'true'
       uses: actions/cache@v4
@@ -46,6 +47,8 @@ runs:
           ~/AppData/Local/Coursier/Cache
           ~/.cache/scalino/sysroots
           ~/AppData/Local/scalino/sysroots
-        key: scalino-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/scalino.lock.json') }}
+          ~/.cache/scalino/tools
+          ~/AppData/Local/scalino/tools
+        key: scalino-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/scalino.lock.json', '.scalafmt.conf') }}
         restore-keys: |
           scalino-${{ runner.os }}-${{ runner.arch }}-

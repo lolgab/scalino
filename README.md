@@ -295,7 +295,8 @@ The log goes to stderr, never to stdout: `scalino run . | jq` and
 
 Pass files or directories, in any order. scalino finds the entry point by
 itself, whether it is an `@main`, an `extends App` or a `def main`. Files under
-`test/` or `src/test/scala/` are test scope, as in scala-cli.
+`test/` or `src/test/scala/`, and files called `<name>.test.scala`, are test
+scope, as in scala-cli.
 
 A directory brings in every `.scala` file below it. To leave some out, put
 `exclude` in a source, usually `project.scala`:
