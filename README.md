@@ -83,6 +83,58 @@ irm https://raw.githubusercontent.com/lolgab/scalino/main/install.ps1 | iex
 This installs into `%LOCALAPPDATA%\scalino` and adds it to your `PATH`. It
 needs no administrator rights. More in [Windows](#windows).
 
+### apt and dnf
+
+On Debian and Ubuntu, add the apt repository and install from it:
+
+```sh
+sudo curl -fsSLo /etc/apt/sources.list.d/scalino.sources https://lolgab.github.io/scalino/apt/scalino.sources
+sudo apt update && sudo apt install scalino
+```
+
+On Fedora and RHEL, the same with dnf:
+
+```sh
+sudo curl -fsSLo /etc/yum.repos.d/scalino.repo https://lolgab.github.io/scalino/dnf/scalino.repo
+sudo dnf install scalino
+```
+
+On openSUSE it is `sudo zypper addrepo https://lolgab.github.io/scalino/dnf/scalino.repo`
+and then `sudo zypper install scalino`.
+
+The package depends on `clang`, so there is nothing else to install. It goes
+to `/usr/lib/scalino/` with symlinks in `/usr/bin/`, for x86_64 and arm64, and
+`apt upgrade` or `dnf upgrade` picks up new releases. Packages and metadata are
+signed with [this key](https://lolgab.github.io/scalino/scalino-signing-key.pub.asc).
+The `.sources` file has the key inside it, which needs apt 2.4 or newer
+(Debian 12, Ubuntu 22.04).
+
+This is the install to use in CI on a Debian or Ubuntu image. On a GitHub
+Actions `ubuntu` runner:
+
+```yaml
+- name: Install scalino
+  run: |
+    sudo curl -fsSLo /etc/apt/sources.list.d/scalino.sources https://lolgab.github.io/scalino/apt/scalino.sources
+    sudo apt-get update
+    sudo apt-get install -y scalino
+```
+
+In a `debian` Docker image, which has neither `curl` nor CA certificates:
+
+```dockerfile
+FROM debian:stable-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl ca-certificates \
+ && curl -fsSLo /etc/apt/sources.list.d/scalino.sources https://lolgab.github.io/scalino/apt/scalino.sources \
+ && apt-get update \
+ && apt-get install -y scalino
+```
+
+The repositories keep the latest two releases, so `scalino=X.Y.Z` pins a
+version only for a while. To stay on one version for longer, use `install.sh`
+with `$SCALINO_VERSION`.
+
 ### What else you need
 
 Every Scala Native build links through clang, so Linux and macOS need
@@ -104,15 +156,8 @@ arm64) and a `.zip` for Windows (x86_64 and arm64). It holds the compiler, the
 linker, the Scala.js linker, `scalino` and `scalino-lsp`. Extract it and run
 `dist/scalino`.
 
-There are `.deb` and `.rpm` packages as well, with `clang` declared as a
-dependency. Both install to `/usr/lib/scalino/` with symlinks in `/usr/bin/`:
-
-```sh
-curl -fsSLO https://github.com/lolgab/scalino/releases/download/vX.Y.Z/scalino_X.Y.Z_amd64.deb
-sudo apt install ./scalino_X.Y.Z_amd64.deb
-
-sudo dnf install https://github.com/lolgab/scalino/releases/download/vX.Y.Z/scalino-X.Y.Z-1.x86_64.rpm
-```
+The `.deb` and `.rpm` files that the apt and dnf repositories serve are on
+the release page too, if you would rather install one by hand.
 
 With Homebrew, on macOS or Linux:
 

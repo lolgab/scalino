@@ -354,6 +354,7 @@ jobs:
       version: ${{ inputs.tag || github.ref_name }}
     secrets: inherit
 
+  # Same steps as pages.yml (a docs change redeploys the same tree): keep the two in sync.
   publish-repo:
     name: Publish apt/dnf repo
     needs: publish

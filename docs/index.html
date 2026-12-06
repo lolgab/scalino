@@ -333,8 +333,8 @@ Hello from native Scala!
       <button class="tab" role="tab" id="t-sh" aria-controls="p-sh" aria-selected="true">Linux and macOS</button>
       <button class="tab" role="tab" id="t-win" aria-controls="p-win" aria-selected="false" tabindex="-1">Windows</button>
       <button class="tab" role="tab" id="t-brew" aria-controls="p-brew" aria-selected="false" tabindex="-1">Homebrew</button>
-      <button class="tab" role="tab" id="t-deb" aria-controls="p-deb" aria-selected="false" tabindex="-1">deb</button>
-      <button class="tab" role="tab" id="t-rpm" aria-controls="p-rpm" aria-selected="false" tabindex="-1">rpm</button>
+      <button class="tab" role="tab" id="t-deb" aria-controls="p-deb" aria-selected="false" tabindex="-1">apt</button>
+      <button class="tab" role="tab" id="t-rpm" aria-controls="p-rpm" aria-selected="false" tabindex="-1">dnf</button>
     </div>
     <div class="panel" role="tabpanel" id="p-sh" aria-labelledby="t-sh">
       <p>Linux and macOS</p>
@@ -351,12 +351,13 @@ brew install lolgab/tap/scalino</pre>
     </div>
     <div class="panel" role="tabpanel" id="p-deb" aria-labelledby="t-deb">
       <p>Debian and Ubuntu</p>
-<pre class="term">curl -fsSLO https://github.com/lolgab/scalino/releases/download/vX.Y.Z/scalino_X.Y.Z_amd64.deb
-sudo apt install ./scalino_X.Y.Z_amd64.deb</pre>
+<pre class="term">sudo curl -fsSLo /etc/apt/sources.list.d/scalino.sources https://lolgab.github.io/scalino/apt/scalino.sources
+sudo apt update &amp;&amp; sudo apt install scalino</pre>
     </div>
     <div class="panel" role="tabpanel" id="p-rpm" aria-labelledby="t-rpm">
-      <p>Fedora, RHEL and openSUSE</p>
-<pre class="term">sudo dnf install https://github.com/lolgab/scalino/releases/download/vX.Y.Z/scalino-X.Y.Z-1.x86_64.rpm</pre>
+      <p>Fedora and RHEL</p>
+<pre class="term">sudo curl -fsSLo /etc/yum.repos.d/scalino.repo https://lolgab.github.io/scalino/dnf/scalino.repo
+sudo dnf install scalino</pre>
     </div>
     <p class="after">Every <a href="https://github.com/lolgab/scalino/releases">release</a> also has a plain tarball (a zip on Windows) for x86_64 and arm64. There are an AUR PKGBUILD and a Nix flake in <a href="https://github.com/lolgab/scalino/tree/main/packaging">packaging/</a>, not published anywhere yet.</p>
   </div>

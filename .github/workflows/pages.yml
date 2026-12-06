@@ -1,10 +1,16 @@
 name: Deploy website
 
+# The site and the apt/dnf repo share one Pages tree, and a deploy replaces all of it. So a docs
+# change rebuilds the repo too (from the latest published releases), or `apt update` would 404 until
+# the next release. Run it by hand to republish the repo without cutting a release.
+# Keep the steps in sync with the publish-repo job in release.yml.
+
 on:
   push:
     branches: [main]
     paths:
       - "docs/**"
+      - "build/11-build-apt-dnf-repo.sh"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -19,15 +25,27 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install repo-building tools
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y gnupg dpkg-dev apt-utils createrepo-c rpm
+
+      - name: Build site and apt/dnf repo tree
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: ./build/11-build-apt-dnf-repo.sh site
+
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: docs
+          path: site
       - id: deployment
         uses: actions/deploy-pages@v4
