@@ -29,4 +29,22 @@ $out"
 $out"
   done
 done
+
+# The generational collector: a lock inflated on an object that is already old, then minor
+# collections, then the lock again (OldMonitor.scala). With the regular lock word the monitor is
+# only referenced from the header of the object; minor collections freed it (the Windows toolchain,
+# which has no compact headers, died in its first link). GC_VERIFY_REMSET makes the collector check
+# every reference of an old object after each minor collection, lock words included.
+cp "$ROOT/tests/object-locks/OldMonitor.scala" "$WORK/"
+for opts in "--native-compact-headers=false" "--native-compact-headers=true" "--native-mode release-fast --native-compact-headers=false"; do
+  echo "== old object's monitor, generational, $opts"
+  # shellcheck disable=SC2086
+  SCALANATIVE_GC_GENERATIONAL=1 "$SCALINO" package OldMonitor.scala -o oldmonitor -q $opts >/dev/null 2>&1 || fail "package OldMonitor $opts"
+  for i in 1 2 3; do
+    out="$(SCALANATIVE_GC_GENERATIONAL=1 GC_VERIFY_REMSET=1 ./oldmonitor 2>&1)" || fail "OldMonitor $opts exited non-zero:
+$out"
+    [[ "$out" == *"ALL OK"* ]] || fail "OldMonitor $opts:
+$out"
+  done
+done
 echo "PASS"

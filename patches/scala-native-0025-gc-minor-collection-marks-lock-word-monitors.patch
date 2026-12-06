@@ -1,0 +1,56 @@
+--- a/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
+@@ -2716,6 +2716,19 @@
+ static inline void Marker_leaveActive(void) {
+     if (atomic_fetch_sub_explicit(&markActive, 1, memory_order_seq_cst) == 1)
+         GCWorkers_IdleWake(true);
++}
++
++/* An old object found on a dirty card: scanned again, its fields by the
++ * worker it is pushed to. The monitor of an inflated lock is a reference of
++ * the object too, written into its lock word (regular headers only, compact
++ * ones keep monitors in the MonitorTable) with the barrier of the atomics, and
++ * it is not a field: Marker_scanObject does not see it, and Marker_markObject,
++ * which does, only runs when an object is first marked. Without this a monitor
++ * inflated on an old object was freed by the next minor collection, and the
++ * next lock or wait on the object found another object in its place. */
++static inline void Marker_rescanOld(MarkWorker *w, Heap *heap, Object *object) {
++    Marker_markLockWords(w, heap, object);
++    MarkWorker_push(w, (word_t *)object);
+ }
+ 
+ /* The old objects on the dirty cards [first, last): every reference stored
+@@ -2736,7 +2749,7 @@
+         if (spanning != NULL && spanning != previous &&
+             ObjectMeta_IsMarked(
+                 Bytemap_Get(heap->bytemap, (word_t *)spanning))) {
+-            MarkWorker_push(w, (word_t *)spanning);
++            Marker_rescanOld(w, heap, spanning);
+             previous = spanning;
+         }
+         // The objects that start in the line
+@@ -2747,7 +2760,7 @@
+                 Object *object =
+                     (Object *)(line + g * ALLOCATION_ALIGNMENT_WORDS);
+                 if (object != previous) {
+-                    MarkWorker_push(w, (word_t *)object);
++                    Marker_rescanOld(w, heap, object);
+                     previous = object;
+                 }
+             }
+@@ -2949,6 +2962,15 @@
+                             ALLOCATION_ALIGNMENT_WORDS;
+         Object *object = (Object *)start;
+         const Rtti *rtti = Object_Rtti(object);
++#ifdef USES_LOCKWORD
++        // The monitor of an inflated lock is a reference of the object too,
++        // one that is not among its fields
++        if (Field_isInflatedLock(object->lockWord))
++            Marker_verifyReference(
++                heap, object,
++                (size_t)((int8_t *)&object->lockWord - (int8_t *)object),
++                (word_t)Field_allignedLockRef(object->lockWord));
++#endif
+         if (Object_IsArray(object)) {
+             if (Rtti_ArrayScan(rtti) != RTTI_ARRAY_SCAN_REFERENCES)
+                 continue;
