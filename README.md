@@ -196,9 +196,15 @@ brew install lolgab/tap/scalino
 The formula lives in [lolgab/homebrew-tap](https://github.com/lolgab/homebrew-tap)
 and every release updates it.
 
-For Arch and Nix there are recipes that are not published to their communities
-yet: an [AUR PKGBUILD](packaging/arch/PKGBUILD) and a
-[Nix flake](packaging/nix/flake.nix). Each file says what is still manual.
+On Arch, [`scalino-bin`](https://aur.archlinux.org/packages/scalino-bin) is on
+the AUR, and every release updates it:
+
+```sh
+yay -S scalino-bin    # or paru, or makepkg -si in a clone of the package
+```
+
+For Nix there is a [flake](packaging/nix/flake.nix) that is not in nixpkgs. The
+file says what is still manual.
 
 The brew, apt, dnf, Arch and Nix packages install bash, zsh and fish
 completions. With `install.sh` or a tarball, source the scripts in
