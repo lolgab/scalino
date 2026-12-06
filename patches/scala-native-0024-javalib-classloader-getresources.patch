@@ -1,0 +1,20 @@
+diff --git a/javalib/src/main/scala/java/lang/ClassLoader.scala b/javalib/src/main/scala/java/lang/ClassLoader.scala
+index 2253fecc7..cd234d770 100644
+--- a/javalib/src/main/scala/java/lang/ClassLoader.scala
++++ b/javalib/src/main/scala/java/lang/ClassLoader.scala
+@@ -5,6 +5,15 @@ class ClassLoader protected (parent: ClassLoader) {
+   def getResourceAsStream(name: String): java.io.InputStream =
+     if (name.startsWith("/")) null
+     else this.getClass().getResourceAsStream("/" + name)
++
++  // A resource has no URL here: the embedded ones are read with getResourceAsStream, and there is
++  // no java.net.URL. So the enumeration is empty, as for a name the class path does not have. The
++  // method is there for libraries compiled against the JDK that ask before falling back
++  // (sconfig's ConfigFactory.parseResources): without it a program that reaches the call does not
++  // link.
++  def getResources(name: String): java.util.Enumeration[AnyRef] =
++    java.util.Collections.emptyEnumeration[AnyRef]()
++
+   def getUnnamedModule(): Module = new Module(null, this)
+ }
+ 
