@@ -135,6 +135,7 @@
   .panel > p{font-size:var(--step-small);font-weight:500;margin:22px 0 8px}
   .panel:first-of-type > p{margin-top:0}
   .js .panel > p{display:none}
+  .panel > p.or,.js .panel > p.or{display:block;font-weight:400;color:var(--muted);margin:14px 0 8px}
   .js .panel[hidden]{display:none}
   .pick .after{margin-top:18px;font-size:var(--step-small);color:var(--muted);max-width:60ch}
 
@@ -335,6 +336,8 @@ Hello from native Scala!
       <button class="tab" role="tab" id="t-brew" aria-controls="p-brew" aria-selected="false" tabindex="-1">Homebrew</button>
       <button class="tab" role="tab" id="t-deb" aria-controls="p-deb" aria-selected="false" tabindex="-1">apt</button>
       <button class="tab" role="tab" id="t-rpm" aria-controls="p-rpm" aria-selected="false" tabindex="-1">dnf</button>
+      <button class="tab" role="tab" id="t-arch" aria-controls="p-arch" aria-selected="false" tabindex="-1">Arch</button>
+      <button class="tab" role="tab" id="t-nix" aria-controls="p-nix" aria-selected="false" tabindex="-1">Nix</button>
     </div>
     <div class="panel" role="tabpanel" id="p-sh" aria-labelledby="t-sh">
       <p>Linux and macOS</p>
@@ -343,6 +346,8 @@ Hello from native Scala!
     <div class="panel" role="tabpanel" id="p-win" aria-labelledby="t-win">
       <p>Windows, from PowerShell</p>
 <pre class="term">irm https://raw.githubusercontent.com/lolgab/scalino/main/install.ps1 | iex</pre>
+      <p class="or">or with <a href="https://scoop.sh">Scoop</a></p>
+<pre class="term">scoop install https://raw.githubusercontent.com/lolgab/scalino/main/packaging/scoop/scalino.json</pre>
     </div>
     <div class="panel" role="tabpanel" id="p-brew" aria-labelledby="t-brew">
       <p>Homebrew</p>
@@ -359,7 +364,16 @@ sudo apt update &amp;&amp; sudo apt install scalino</pre>
 <pre class="term">sudo curl -fsSLo /etc/yum.repos.d/scalino.repo https://lolgab.github.io/scalino/dnf/scalino.repo
 sudo dnf install scalino</pre>
     </div>
-    <p class="after">Every <a href="https://github.com/lolgab/scalino/releases">release</a> also has a plain tarball (a zip on Windows) for x86_64 and arm64. There are an AUR PKGBUILD and a Nix flake in <a href="https://github.com/lolgab/scalino/tree/main/packaging">packaging/</a>, not published anywhere yet.</p>
+    <div class="panel" role="tabpanel" id="p-arch" aria-labelledby="t-arch">
+      <p>Arch, from the AUR</p>
+<pre class="term">yay -S scalino-bin</pre>
+    </div>
+    <div class="panel" role="tabpanel" id="p-nix" aria-labelledby="t-nix">
+      <p>Nix, from the flake</p>
+<pre class="term">nix run 'github:lolgab/scalino?dir=packaging/nix' -- run Hello.scala
+nix profile install 'github:lolgab/scalino?dir=packaging/nix'</pre>
+    </div>
+    <p class="after">Every <a href="https://github.com/lolgab/scalino/releases">release</a> also has a plain tarball (a zip on Windows) for x86_64 and arm64. For CI there are a <a href="https://github.com/lolgab/scalino#github-actions">GitHub action</a> and a <a href="https://github.com/lolgab/scalino#docker">Docker image</a>, <code>ghcr.io/lolgab/scalino</code>.</p>
   </div>
 </section>
 
@@ -638,7 +652,7 @@ hello-x86_64-pc-windows-gnu.exe:  PE32+ executable (console) x86-64, for MS Wind
     <ul class="rows">
       <li><span>JUnit-style <code>@Test</code> discovery</span><span>frameworks need <code>SubclassFingerprint</code></span></li>
       <li><span><code>package --format</code> for Scala.js builds</span><span>Native only</span></li>
-      <li><span>AUR and nixpkgs packages</span><span>recipes exist, unpublished</span></li>
+      <li><span>A package in nixpkgs</span><span>the flake is the way for now</span></li>
       <li><span>A JVM target</span><span>never, by design</span></li>
       <li><span>Choosing the Scala version per project</span><span>one per release</span></li>
     </ul>

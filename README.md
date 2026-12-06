@@ -221,8 +221,13 @@ the AUR, and every release updates it:
 yay -S scalino-bin    # or paru, or makepkg -si in a clone of the package
 ```
 
-For Nix there is a [flake](packaging/nix/flake.nix) that is not in nixpkgs. The
-file says what is still manual.
+For Nix there is a [flake](packaging/nix/flake.nix). scalino is not in nixpkgs,
+so name the flake:
+
+```sh
+nix run 'github:lolgab/scalino?dir=packaging/nix' -- run Hello.scala
+nix profile install 'github:lolgab/scalino?dir=packaging/nix'
+```
 
 The brew, apt, dnf, Arch and Nix packages install bash, zsh and fish
 completions. With `install.sh` or a tarball, `scalino completions install`
