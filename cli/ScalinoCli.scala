@@ -193,6 +193,15 @@ object ScalinoCli:
       try (scala.scalanative.libc.signal.signal(SIGINT, hInt), scala.scalanative.libc.signal.signal(SIGTERM, hTerm))
       catch case _: Throwable => null
 
+    /** Runs `body` with the recording handler in place (unless `run -w` has it already): `body` polls
+     *  `pending`. For a wait that is not for a child, such as a question asked on a raw terminal. */
+    def recording[A](body: => A): A =
+      val temporary = !installed
+      val prev = if temporary then setHandlers(handler, handler) else null
+      if temporary then pending = 0
+      try body
+      finally if temporary && prev != null then setHandlers(prev._1, prev._2)
+
     def install(): Unit =
       if !installed then
         installed = true
