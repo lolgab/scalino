@@ -428,6 +428,33 @@ object ScalinoCli:
     val out = readAll(proc.getInputStream)
     (proc.waitFor(), out.trim)
 
+  /** `runCaptureStdout` for a step worth a status line (`label`). What the tool prints on stderr goes
+   *  through the status line too, so that a warning never lands in the middle of it. */
+  def runCaptureStdoutWithStatus(cmd: List[String], label: String): (Int, String) =
+    if !Progress.live then runCaptureStdout(cmd)
+    else
+      val pb = new JProcessBuilder(cmd.asJava)
+      envOpt("SCALINO_CACHE").foreach(c => pb.environment().put("COURSIER_CACHE", c))
+      if offlineMode then pb.environment().put("COURSIER_MODE", "offline")
+      val proc = pb.start()
+      val relay = new Progress.Relay(label, phases = false)
+      val errors = new Thread(() => {
+        val err = new java.io.BufferedReader(new java.io.InputStreamReader(proc.getErrorStream, java.nio.charset.StandardCharsets.UTF_8))
+        var l = err.readLine()
+        while l != null do
+          // coursier, away from a terminal, logs each file: here that is the status
+          if l.startsWith("Downloading ") then Progress.status(s"Downloading ${l.substring(l.lastIndexOf('/') + 1)}")
+          else if !l.startsWith("Downloaded ") && !l.startsWith("Failed to download ") then relay.line(l)
+          l = err.readLine()
+      }, "scalino-tool-stderr")
+      errors.start()
+      try
+        val out = readAll(proc.getInputStream)
+        val code = proc.waitFor()
+        errors.join()
+        (code, out.trim)
+      finally relay.done()
+
   /** A running `dist/scalino-linkdriver --long-running` process, reused across `-w` rebuilds
    *  (LinkDriver.scala's stdin/stdout protocol, as in scala-js-cli#64) so its in-memory NIR parse
    *  cache (patches/scala-native-0049) survives. One-shot builds use `runInherited` instead. */
@@ -935,7 +962,7 @@ object ScalinoCli:
         val cacheFile = cacheDir.resolve(s"deps-$key.cp")
         val cached = Option.when(Files.exists(cacheFile))(readFile(cacheFile)).filter(cachedClasspathStillValid)
         cached.getOrElse {
-          System.err.println(Color.action(s"scalino: resolving ${deps.mkString(", ")}"))
+          if !Progress.live then System.err.println(Color.action(s"scalino: resolving ${deps.mkString(", ")}"))
           val cp = csFetchClasspath(deps, repositories)
           Files.write(cacheFile, cp.getBytes("UTF-8"))
           cp
@@ -950,7 +977,7 @@ object ScalinoCli:
     // The native runtime libraries are scalino's own; a Scala.js build takes what its dependencies say.
     val excludeFlags = if jsPlatform then Nil else excludedArtifacts.flatMap(a => List("-E", a))
     val repoFlags = repositories.flatMap(r => List("-r", r))
-    val (code, cp) = runCaptureStdout(cs :: "fetch" :: coords ::: excludeFlags ::: repoFlags ::: List("--classpath"))
+    val (code, cp) = runCaptureStdoutWithStatus(cs :: "fetch" :: coords ::: excludeFlags ::: repoFlags ::: List("--classpath"), s"Resolving ${deps.mkString(", ")}")
     if code != 0 then
       val hint = if offlineMode then " (offline mode: every artifact must already be in the cache -- see `scalino lock`)" else ""
       fail(s"dependency resolution failed for: ${deps.mkString(", ")}$hint")
@@ -2931,7 +2958,8 @@ object ScalinoCli:
         case many => fail(s"multiple possible entry points found (${many.sorted.mkString(", ")}) -- pass --main-class to pick one")
     }
     val outDir = outDirOverride.getOrElse(Paths.get(".scalino-build").resolve(mainClass).resolve("js"))
-    System.err.println(Color.gray(s"Linking project (Scala.js ${BuildInfo.scalaJsVersion}, ${if js.mode == "full" then "release" else "dev"})"))
+    if !Progress.live then
+      System.err.println(Color.gray(s"Linking project (Scala.js ${BuildInfo.scalaJsVersion}, ${if js.mode == "full" then "release" else "dev"})"))
     // a directory the user named may hold other files: never wipe it
     (mainClass, linkJs(mainClass, outDir, compiledDir.toString :: extraClasspath.split(CP_SEP).filter(_.nonEmpty).toList, progArgs, logLevel, js, watch, wipe = outDirOverride.isEmpty))
 
@@ -2986,7 +3014,7 @@ object ScalinoCli:
       (if js.avoidLetsAndConsts then List("--avoid-lets-and-consts") else Nil) ++
       (if js.bigIntsForLongs then List("--bigints-for-longs") else Nil) ++
       classpath
-    val (linkExit, linkOut) = if watch then linkJsIncremental(cmd) else runCaptureStdout(cmd)
+    val (linkExit, linkOut) = if watch then linkJsIncremental(cmd) else runCaptureStdoutWithStatus(cmd, "Linking")
     if linkExit != 0 then fail("linking failed")
     val modules = linkOut.linesIterator.map(_.trim).filter(_.startsWith("module: ")).map(_.stripPrefix("module: ")).toList
     lastLinkedJsFiles = linkOut.linesIterator.map(_.trim).filter(_.startsWith("file: ")).map(_.stripPrefix("file: ")).toList
