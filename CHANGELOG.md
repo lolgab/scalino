@@ -2,6 +2,49 @@
 
 What changed in each scalino release. The section for a version is the body of its GitHub release.
 
+## v0.0.38 (2026-12-06)
+
+### Windows links again
+
+v0.0.37 on Windows failed in its first link with "... cannot be cast to ObjectMonitor", a segfault or a hang. The toolchain runs on the generational collector since v0.0.37, and a minor collection freed the monitor of an inflated lock (one that was contended, or used with `wait` and `notify`) when the locked object had already survived a collection. Only the regular object header is affected, which Windows targets use by default. Your own programs were affected only when linked with `SCALANATIVE_GC_GENERATIONAL=1` for Windows or with `--native-compact-headers=false`. `GC_VERIFY_REMSET=1` checks lock words now too.
+
+### New commands
+
+- `scalino init [dir]` writes a new project and says what to run next. There are two templates: `app` (a program and a munit test) and `fullstack` (a Scala Native server with a Scala.js client embedded in it). On a terminal it asks which one; `-t` names it and `-y` takes the first.
+- `scalino add com.lihaoyi::upickle` looks up the latest stable version and writes the `//> using dep` line, into `project.scala` if there is one. `--test` and `--compile-only` write `test.dep` and `compileOnly.dep`. `remove` takes the dependency out, `outdated` lists the ones with a newer stable version and `update` rewrites them, all or the ones you name.
+- `scalino fmt` runs scalafmt without a JVM. scalafmt publishes itself for Scala Native (from 3.8.4 on), so scalino links the version your `.scalafmt.conf` names like any other program and keeps the binary in `~/.cache/scalino/tools`. The first use of a version takes about a minute, later ones start at once. The arguments go to scalafmt as they are (`scalino fmt --test`). Without a `.scalafmt.conf` it formats with the latest scalafmt and its defaults for Scala 3.
+- `scalino upgrade` replaces an installation made by `install.sh` or `install.ps1` with the latest release, or with the version you name. `--check` only looks. For a scalino from Homebrew, apt, dnf, Scoop or Nix it says which command upgrades it.
+- `scalino doctor` prints the version and how it was installed, checks the tools of the installation, clang and a JavaScript runtime, and shows where the dependency cache and the sysroots are and how big they are. It exits with 1 when something a build needs is missing.
+- `scalino completions install` writes the completion script of your shell into your home and says what `~/.zshrc` or `~/.bashrc` still needs. This is for `install.sh` and tarballs; the packages already install the scripts. On a terminal, the first run tells you once when your shell has none. The scripts now complete each command's own options instead of every build option after every command.
+- `scalino --help` is the commands and the common options on one screen. `--help-full` is the full text, and `scalino help <command>` works too. A mistyped command or option names the closest one: `rnu` gives `run`, `--wach` gives `--watch`.
+
+`upgrade`, `fmt` and the template question of `init` have not been run on Windows yet.
+
+### Build output
+
+- On a terminal a build is one status line (Compiling, Linking, Optimizing and so on) that is erased when the step is done, where a hello world used to print fourteen lines before its own output. Warnings and errors stay. `-v`, or a stderr that is not a terminal, prints every line as before. Resolving and downloading dependencies and the Scala.js link use the same line.
+- The linker's log goes to stderr, so `scalino run . | jq` and `out="$(scalino run .)"` get only what the program prints.
+- A build that cannot link (a dependency with no Scala Native artifact, an undefined C symbol) ends with the message and no longer with the linker's stack trace.
+
+### Faster when nothing changed
+
+- A second `scalino test` with nothing changed linked the whole program again. On a project with one suite it took 5.7 seconds and now takes 0.3.
+- A Scala.js link always ran. It is now skipped when the class path, the linker's options and the files it wrote are what they were, as a native link already was: the same `scalino test` on Scala.js went from 3.7 seconds to 0.2.
+
+### Installing
+
+- Arch: [`scalino-bin`](https://aur.archlinux.org/packages/scalino-bin) is on the AUR (`yay -S scalino-bin`).
+- Windows: `scoop install https://raw.githubusercontent.com/lolgab/scalino/main/packaging/scoop/scalino.json`.
+- Docker: `ghcr.io/lolgab/scalino` is Debian with scalino and clang, for amd64 and arm64.
+- GitHub Actions: `uses: lolgab/scalino/setup-scalino@main` installs scalino on Linux, macOS and Windows runners and caches the dependencies and sysroots.
+- apt and dnf: adding the repository is one download (`apt/scalino.sources` with the signing key inline, `dnf/scalino.repo`), shown in the README. The repositories now hold the latest release only, so `apt install scalino=<older version>` no longer finds one; `install.sh` with `$SCALINO_VERSION` does.
+- Every release has a `.tar.xz` next to each `.tar.gz` (143 MB against 181 MB). `install.sh` takes it when the machine has `xz`.
+
+### Fixes
+
+- A file called `<name>.test.scala` outside a `test` directory was main scope, so `scalino run .` next to one failed to compile it. It is test scope wherever it is, as in scala-cli, and the language server typechecks it with the test dependencies.
+- A program that reaches `ClassLoader.getResources` did not link ("Unknown method java.lang.ClassLoader.getResources"). sconfig's `ConfigFactory.parseResources` calls it. It returns no resources; embedded resources are still read with `getResourceAsStream`.
+
 ## v0.0.37 (2026-12-05)
 
 ### Linking uses less memory
