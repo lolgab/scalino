@@ -110,6 +110,24 @@ follows `scalino.lock.json`, so commit one ([Hermetic builds](#hermetic--nix-bui
 to get a new cache when the dependencies change. Linux and macOS runners
 already have clang.
 
+### Docker
+
+`ghcr.io/lolgab/scalino` is Debian with scalino and clang, for `linux/amd64`
+and `linux/arm64`. Tags are the release versions and `latest`. A static binary
+needs nothing around it, so the image you ship can be empty:
+
+```dockerfile
+FROM ghcr.io/lolgab/scalino AS build
+COPY . .
+RUN scalino package . -o /app --native-target-triple "$(uname -m)-unknown-linux-musl"
+
+FROM scratch
+COPY --from=build /app /app
+ENTRYPOINT ["/app"]
+```
+
+For the `app` template of `scalino init` that is a 4 MB image.
+
 ### apt and dnf
 
 On Debian and Ubuntu, add the apt repository and install from it:
