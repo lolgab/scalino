@@ -176,9 +176,8 @@ RUN apt-get update \
  && apt-get install -y scalino
 ```
 
-The repositories keep the latest two releases, so `scalino=X.Y.Z` pins a
-version only for a while. To stay on one version for longer, use `install.sh`
-with `$SCALINO_VERSION`.
+The repositories hold the latest release only, so they cannot pin an older
+version. To stay on one version, use `install.sh` with `$SCALINO_VERSION`.
 
 ### What else you need
 

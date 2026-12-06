@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Builds a static apt repo (dists/+pool/) and dnf repo (per-arch repodata/)
-# from the .deb/.rpm of the latest 2 GitHub Releases (Pages caps site size), signed
+# from the .deb/.rpm of the latest GitHub Release, signed
 # with the GPG key in $APT_GPG_PRIVATE_KEY. Output goes to $1 (default:
 # ./site), ready to hand to actions/upload-pages-artifact.
 #
 # Rebuilds the whole tree every run (via `gh release download` across the latest $keep_releases
 # tags): a Pages deploy replaces the full tree, so there is no durable partial state anyway.
+#
+# One release only: GitHub Pages caps a site at 1 GB, and a release is about 790 MB of packages
+# (a .deb and an .rpm for each of two architectures). With two releases the tree was 1.53 GB.
 #
 # Requires on PATH: gh (authenticated), gpg, dpkg-scanpackages (dpkg-dev),
 # apt-ftparchive (apt-utils), createrepo_c, gzip.
@@ -15,7 +18,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 repo="lolgab/scalino"
 url="https://lolgab.github.io/scalino"
 site="${1:-site}"
-keep_releases=2
+keep_releases=1
 : "${APT_GPG_PRIVATE_KEY:?APT_GPG_PRIVATE_KEY env var (armored private key) must be set}"
 
 work="$(mktemp -d)"
@@ -40,7 +43,7 @@ EOF
 rm -rf "$site"
 mkdir -p "$site/apt/pool/main/s/scalino" "$site/dnf/x86_64" "$site/dnf/aarch64" "$work/raw"
 
-echo "Fetching .deb/.rpm assets from the latest $keep_releases published releases of $repo..."
+echo "Fetching .deb/.rpm assets from the latest $keep_releases published release(s) of $repo..."
 tags="$(gh release list --repo "$repo" --exclude-drafts --limit "$keep_releases" --json tagName -q '.[].tagName' || true)"
 if [ -z "$tags" ]; then
   echo "No published releases yet -- publishing an EMPTY apt/dnf repo (valid, just has nothing installable)."
