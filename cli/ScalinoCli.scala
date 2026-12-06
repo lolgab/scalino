@@ -3898,6 +3898,7 @@ object ScalinoCli:
          |  scalino remove           remove a dependency
          |  scalino outdated         the dependencies that have a newer version
          |  scalino update           move them to it
+         |  scalino fmt              format the sources (scalafmt)
          |  scalino lock             resolve dependencies and write $LockFileName
          |  scalino publish          publish the library to Maven Central
          |  scalino publish-local    publish the library to ~/.ivy2/local
@@ -3952,6 +3953,7 @@ object ScalinoCli:
          |  scalino remove <dep>...                remove them
          |  scalino outdated [dep...]              the dependencies that have a newer stable version
          |  scalino update [dep...]                move them to it
+         |  scalino fmt [scalafmt options] [path...]  format the sources with scalafmt (the version in .scalafmt.conf)
          |  scalino doctor                         check the installation and what it needs from this machine
          |  scalino upgrade [version]              install the latest scalino (or that version)
          |  scalino version                        print version info
@@ -3974,7 +3976,7 @@ object ScalinoCli:
          |$completionsNote""".stripMargin, out))
 
   val HelpCommands: Set[String] =
-    Set("run", "compile", "package", "test", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version")
+    Set("run", "compile", "package", "test", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version", "fmt")
 
   /** `scalino <command> --help`: usage plus only the options/notes that apply to
    *  that command. */
@@ -4100,6 +4102,23 @@ object ScalinoCli:
               |
               |  scalino update
               |  scalino update upickle
+              |""".stripMargin
+      case "fmt" =>
+        head("scalino fmt [scalafmt options] [files or directories...]", "Format Scala sources with scalafmt.") +
+          s"""|Runs scalafmt on the current directory, or on what is named. The scalafmt is the version
+              |.scalafmt.conf asks for (`version = "3.11.5"`), linked from its Scala Native artifacts the
+              |first time that version is used (about a minute) and kept in ${Fmt.cacheRoot}.
+              |With no .scalafmt.conf, the latest scalafmt formats with its defaults for Scala 3.
+              |
+              |Every option is scalafmt's own:
+              |  --test       report the files that are not formatted, change nothing, exit with 1
+              |  --list       print their names only
+              |  --stdin      format standard input to standard output
+              |  --mode changed   only the files `git status` lists
+              |
+              |  scalino fmt
+              |  scalino fmt --test
+              |  scalino fmt src/Main.scala
               |""".stripMargin
       case "doctor" =>
         head("scalino doctor", "Check the installation and what it needs from this machine.") +
@@ -4920,7 +4939,7 @@ object ScalinoCli:
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test repl setup-ide lock publish publish-local clean sysroot daemon coverage init add remove outdated update doctor upgrade version completions"
+  private val completionSubcommands = "run compile package test repl setup-ide lock publish publish-local clean sysroot daemon coverage init add remove outdated update fmt doctor upgrade version completions"
   private val completionSysrootActions = "build list path"
   // Closed value sets of the Scala.js options (scala-cli's spellings, see resolveJsOpts/platformName)
   private val completionJsModuleKinds = "commonjs common esmodule es nomodule none"
@@ -5202,7 +5221,7 @@ object ScalinoCli:
       safe(e.printStackTrace(), ())
       sys.exit(1)
 
-  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "lock", "upgrade", "help", "init", "add", "remove", "outdated", "update", "doctor")
+  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "lock", "upgrade", "help", "init", "add", "remove", "outdated", "update", "doctor", "fmt")
 
   def run(rawArgs: Array[String]): Unit =
     val args = hoistLeadingFlags(extractColorFlag(rawArgs))
@@ -5244,6 +5263,7 @@ object ScalinoCli:
       case "outdated" => Deps.outdated(args.drop(1))
       case "update" => Deps.update(args.drop(1))
       case "doctor" => Doctor.handle(args.drop(1))
+      case "fmt" => Fmt.handle(args.drop(1))
       case "help" if args.length > 1 && HelpCommands.contains(args(1)) => printCommandHelp(args(1), System.out)
       case "help" => printUsage(System.out)
       case "lock" => handleLock(args.drop(1))

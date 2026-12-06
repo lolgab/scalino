@@ -68,6 +68,7 @@ object Doctor:
     val installed = Option(sysroots.toFile.listFiles()).fold(0)(_.count(f => f.isDirectory && !f.getName.startsWith(".")))
     if Files.isDirectory(sysroots) then note("sysroots", s"$sysroots ($installed installed, ${human(size(sysroots))})")
     else note("sysroots", s"$sysroots (none: `--native-target-triple` installs them)")
+    if Files.isDirectory(Fmt.cacheRoot) then dirLine("scalafmt", Fmt.cacheRoot)
 
     val build = Paths.get(".scalino-build")
     if Files.isDirectory(build) then

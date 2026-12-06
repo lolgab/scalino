@@ -256,6 +256,7 @@ scalino package . --main-class Server,Worker -o bin/                        # on
 | `setup-ide` | write the LSP config ([Editor support](#editor-support)) |
 | `init` | write the files of a new project from a template ([Starting a project](#starting-a-project)) |
 | `add`, `remove`, `outdated`, `update` | edit the `//> using dep` lines ([Dependencies](#dependencies)) |
+| `fmt` | format the sources with scalafmt ([Formatting](#formatting)) |
 | `lock` | write `scalino.lock.json` ([Hermetic builds](#hermetic--nix-builds)) |
 | `publish-local`, `publish` | publish a library to `~/.ivy2/local` or Maven Central ([Publishing libraries](#publishing-libraries)) |
 | `sysroot build` | set up a cross-compilation sysroot ([Cross-compilation](#cross-compilation)) |
@@ -368,6 +369,29 @@ changes a dependency that is already there. The line goes into `project.scala`
 if there is one, into the only source file if there is just one, and into a new
 `project.scala` otherwise. `outdated` and `update` never suggest a release
 candidate or a milestone, and leave `toolkit` lines alone.
+
+### Formatting
+
+`scalino fmt` is scalafmt. scalafmt is published for Scala Native, so scalino
+links the version your `.scalafmt.conf` names into a binary the first time you
+use it (about a minute) and keeps it in `~/.cache/scalino/tools`. After that
+there is nothing to wait for.
+
+```console
+$ cat .scalafmt.conf
+version = "3.11.5"
+runner.dialect = scala3
+$ scalino fmt --list
+Main.scala
+$ scalino fmt
+$ scalino fmt --test
+All files are formatted with scalafmt :)
+```
+
+The options are scalafmt's own: `--test` for CI, `--list`, `--stdin`,
+`--mode changed`, files and directories. Without a `.scalafmt.conf` the latest
+scalafmt formats with its defaults for Scala 3. scalafmt has a Scala Native
+build from 3.8.4 on, so an older `version` does not work here.
 
 ### Tests
 
