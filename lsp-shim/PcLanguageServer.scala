@@ -328,14 +328,18 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
   /** The project a document belongs to: the one listing the file's parent directory, else the one
    *  with the deepest source directory above it (a file created since `setup-ide`), else the one
    *  with the largest classpath (e.g. dependency sources opened from a jar: likeliest to resolve
-   *  their imports). */
+   *  their imports). A directory can be listed by both scopes of a project: `Foo.test.scala` next
+   *  to `Foo.scala` is test scope by its name (scalino's and scala-cli's rule), and belongs to the
+   *  "test" project, the one with the test dependencies; the other files there to "main". */
   private def projectFor(uri: URI): Project = {
     val ps = projects
     val parent: Option[Path] =
       if (uri.getScheme != "file") None
       else try Option(Paths.get(uri).toAbsolutePath.normalize.getParent) catch { case NonFatal(_) => None }
+    val testByName = Option(uri.getPath).exists(_.endsWith(".test.scala"))
     parent.flatMap { dir =>
-      ps.find(_.sourceDirs.contains(dir)).orElse {
+      val listing = ps.filter(_.sourceDirs.contains(dir))
+      listing.find(p => (p.id == "test") == testByName).orElse(listing.headOption).orElse {
         val above = for (p <- ps; d <- p.sourceDirs if dir.startsWith(d)) yield (p, d.getNameCount)
         above.sortBy(-_._2).headOption.map(_._1)
       }
