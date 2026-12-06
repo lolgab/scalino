@@ -33,6 +33,22 @@ object Upgrade:
     else if name.matches("v\\d+\\.\\d+\\.\\d+.*") || name.matches("scalino-v\\d+\\.\\d+\\.\\d+-.*") then Install.Script(d.getParent)
     else Install.Unknown
 
+  /** For `scalino doctor`: who installed this scalino. */
+  def installedBy: String = detect() match
+    case Install.Script(dir) => s"install script, in $dir (`scalino upgrade` upgrades it)"
+    case Install.Managed(by, command) => s"$by ($command)"
+    case Install.Unknown => "a build or an archive unpacked by hand"
+
+  /** The latest release, or None without a network. */
+  def latestRelease(): Option[String] =
+    findOnPathOpt("curl").flatMap { c =>
+      val (exit, out) = runCaptureAll(List(c, "-fsSLI", "--max-time", "5", "-o", if isWindows then "NUL" else "/dev/null", "-w", "%{url_effective}", s"https://github.com/$Repo/releases/latest"))
+      val tag = out.trim.substring(out.trim.lastIndexOf('/') + 1)
+      Option.when(exit == 0 && tag.startsWith("v"))(tag.stripPrefix("v"))
+    }
+
+  def isNewerRelease(release: String): Boolean = newer(s"v$release", s"v${BuildInfo.scalinoVersion}")
+
   private def curl: String = findOnPathOpt("curl").getOrElse(die("upgrade needs curl on the PATH"))
 
   /** The latest release's tag. github.com/<repo>/releases/latest redirects to .../releases/tag/<tag>:

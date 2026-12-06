@@ -236,10 +236,12 @@ scalino package . --main-class Server,Worker -o bin/                        # on
 | `coverage` | the coverage reports again from the last `--coverage` run |
 | `repl` | interactive Scala REPL, interpreted ([REPL and the interpreter](#repl-and-the-interpreter)) |
 | `setup-ide` | write the LSP config ([Editor support](#editor-support)) |
+| `add`, `remove`, `outdated`, `update` | edit the `//> using dep` lines ([Dependencies](#dependencies)) |
 | `lock` | write `scalino.lock.json` ([Hermetic builds](#hermetic--nix-builds)) |
 | `publish-local`, `publish` | publish a library to `~/.ivy2/local` or Maven Central ([Publishing libraries](#publishing-libraries)) |
 | `sysroot build` | set up a cross-compilation sysroot ([Cross-compilation](#cross-compilation)) |
 | `upgrade` | install the latest release ([Install](#install)) |
+| `doctor` | check the installation, clang and the caches; its output belongs in a bug report |
 | `clean`, `version`, `completions` | what they say |
 
 `scalino --help` lists the commands. `scalino <command> --help` and
@@ -293,6 +295,37 @@ quotes are still accepted:
 
 `//> using dependsOn ../core` splits a project into modules, each compiled on
 its own with its own dependencies. See [Modules](#modules).
+
+### Dependencies
+
+A dependency is a `//> using dep` line. You can write it, or let scalino look
+the version up:
+
+```console
+$ scalino add com.lihaoyi::upickle
+added com.lihaoyi::upickle::4.4.3 to project.scala
+$ scalino add --test org.scalameta::munit
+added org.scalameta::munit::1.3.6 to project.scala
+$ scalino add com.lihaoyi::os-lib::0.10.0
+added com.lihaoyi::os-lib::0.10.0 to project.scala
+$ scalino outdated
+dependency           current  latest   in
+com.lihaoyi::os-lib  0.10.0   0.11.10  project.scala
+
+`scalino update` moves them to the latest version
+$ scalino update
+com.lihaoyi::os-lib 0.10.0 -> 0.11.10 in project.scala
+$ scalino remove os-lib
+removed com.lihaoyi::os-lib::0.11.10 from project.scala
+```
+
+`org::name` is a Scala library for the platform the project builds for (Scala
+Native, or Scala.js with `//> using platform js`), and `org:name` a Java one.
+Without a version, `add` takes the latest stable one; with a version it also
+changes a dependency that is already there. The line goes into `project.scala`
+if there is one, into the only source file if there is just one, and into a new
+`project.scala` otherwise. `outdated` and `update` never suggest a release
+candidate or a milestone, and leave `toolkit` lines alone.
 
 ### Tests
 

@@ -3850,6 +3850,10 @@ object ScalinoCli:
          |  scalino package          link a native binary (`-o <out>`), or package it (`--format deb,rpm,docker,tar,brew`)
          |
          |${Color.bold("project:", out)}
+         |  scalino add              add a dependency at its latest version: `scalino add com.lihaoyi::upickle`
+         |  scalino remove           remove a dependency
+         |  scalino outdated         the dependencies that have a newer version
+         |  scalino update           move them to it
          |  scalino lock             resolve dependencies and write $LockFileName
          |  scalino publish          publish the library to Maven Central
          |  scalino publish-local    publish the library to ~/.ivy2/local
@@ -3861,6 +3865,7 @@ object ScalinoCli:
          |  scalino daemon           list or stop the background compilers
          |  scalino clean            delete the .scalino-build directory
          |  scalino completions      print a bash, zsh or fish completion script
+         |  scalino doctor           check the installation and what it needs from this machine
          |  scalino upgrade          install the latest scalino
          |  scalino version          print version info
          |
@@ -3898,6 +3903,11 @@ object ScalinoCli:
          |  scalino clean                         delete the .scalino-build directory
          |  scalino daemon [status|stop [all]]    list or stop the background compilers (see --no-daemon)
          |  scalino coverage [options]             coverage reports from the last `test --coverage` / `run --coverage`
+         |  scalino add <dep>... [--test]          add `//> using dep` lines, at the latest stable version when none is given
+         |  scalino remove <dep>...                remove them
+         |  scalino outdated [dep...]              the dependencies that have a newer stable version
+         |  scalino update [dep...]                move them to it
+         |  scalino doctor                         check the installation and what it needs from this machine
          |  scalino upgrade [version]              install the latest scalino (or that version)
          |  scalino version                        print version info
          |  scalino --help                         the commands and the common options
@@ -3919,7 +3929,7 @@ object ScalinoCli:
          |$completionsNote""".stripMargin, out))
 
   val HelpCommands: Set[String] =
-    Set("run", "compile", "package", "test", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "upgrade", "version")
+    Set("run", "compile", "package", "test", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "add", "remove", "outdated", "update", "doctor", "upgrade", "version")
 
   /** `scalino <command> --help`: usage plus only the options/notes that apply to
    *  that command. */
@@ -4007,6 +4017,44 @@ object ScalinoCli:
       case "coverage" =>
         head("scalino coverage [report] [options]", "Print and write coverage reports from the last instrumented run, without building or running.") +
           opts(oCoverage.linesIterator.drop(2).mkString("", "\n", "\n") + oQuiet) + coverageNote
+      case "add" =>
+        head("scalino add <dep>... [--test | --compile-only]", "Add dependencies to the project in the current directory.") +
+          s"""|A dependency is `org::name` (a Scala library, for the platform the project builds for),
+              |`org::name::version`, or `org:name:version` for a Java one. Without a version, the latest
+              |stable one is looked up and written.
+              |
+              |  scalino add com.lihaoyi::upickle             //> using dep com.lihaoyi::upickle::4.4.3
+              |  scalino add --test org.scalameta::munit      //> using test.dep org.scalameta::munit::1.2.1
+              |  scalino add com.lihaoyi::upickle::4.1.0      that version; also changes the one already there
+              |
+              |The line goes into project.scala if there is one, into the only source file if there is just
+              |one, else into a new project.scala. A dependency the project already has gets its version
+              |changed where it is.
+              |""".stripMargin
+      case "remove" =>
+        head("scalino remove <dep>...", "Remove dependencies from the project in the current directory.") +
+          s"""|  scalino remove com.lihaoyi::upickle
+              |  scalino remove upickle                the name alone is enough
+              |""".stripMargin
+      case "outdated" =>
+        head("scalino outdated [dep...]", "List the dependencies that have a newer stable version.") +
+          s"""|Looks at every `//> using dep`, `test.dep` and `compileOnly.dep` with a version, in the
+              |repositories the project uses. Release candidates and milestones are not suggested.
+              |`toolkit` lines are not looked at.
+              |""".stripMargin
+      case "update" =>
+        head("scalino update [dep...]", "Move dependencies to their latest stable version.") +
+          s"""|Rewrites the versions `scalino outdated` lists, all of them or the ones named.
+              |
+              |  scalino update
+              |  scalino update upickle
+              |""".stripMargin
+      case "doctor" =>
+        head("scalino doctor", "Check the installation and what it needs from this machine.") +
+          s"""|Prints the version and how it was installed, whether clang and a JavaScript runtime are
+              |there, and where the downloaded dependencies and sysroots are and how big. Exits with 1
+              |when something a build needs is missing. Paste its output into a bug report.
+              |""".stripMargin
       case "upgrade" =>
         head("scalino upgrade [version] [--check]", "Install the latest release of scalino, or the version named.") +
           s"""|For a scalino that install.sh or install.ps1 installed: the release's own install script
@@ -4819,7 +4867,7 @@ object ScalinoCli:
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test repl setup-ide lock publish publish-local clean sysroot daemon coverage upgrade version completions"
+  private val completionSubcommands = "run compile package test repl setup-ide lock publish publish-local clean sysroot daemon coverage add remove outdated update doctor upgrade version completions"
   private val completionSysrootActions = "build list path"
   // Closed value sets of the Scala.js options (scala-cli's spellings, see resolveJsOpts/platformName)
   private val completionJsModuleKinds = "commonjs common esmodule es nomodule none"
@@ -5101,7 +5149,7 @@ object ScalinoCli:
       safe(e.printStackTrace(), ())
       sys.exit(1)
 
-  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "lock", "upgrade", "help")
+  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "lock", "upgrade", "help", "add", "remove", "outdated", "update", "doctor")
 
   def run(rawArgs: Array[String]): Unit =
     val args = hoistLeadingFlags(extractColorFlag(rawArgs))
@@ -5137,6 +5185,11 @@ object ScalinoCli:
       case "daemon" => DotcDaemon.handle(args.drop(1))
       case "coverage" => Coverage.handle(args.drop(1))
       case "upgrade" => Upgrade.handle(args.drop(1))
+      case "add" => Deps.add(args.drop(1))
+      case "remove" => Deps.remove(args.drop(1))
+      case "outdated" => Deps.outdated(args.drop(1))
+      case "update" => Deps.update(args.drop(1))
+      case "doctor" => Doctor.handle(args.drop(1))
       case "help" if args.length > 1 && HelpCommands.contains(args(1)) => printCommandHelp(args(1), System.out)
       case "help" => printUsage(System.out)
       case "lock" => handleLock(args.drop(1))
