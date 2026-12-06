@@ -3850,6 +3850,7 @@ object ScalinoCli:
          |  scalino package          link a native binary (`-o <out>`), or package it (`--format deb,rpm,docker,tar,brew`)
          |
          |${Color.bold("project:", out)}
+         |  scalino init             start a project from a template
          |  scalino add              add a dependency at its latest version: `scalino add com.lihaoyi::upickle`
          |  scalino remove           remove a dependency
          |  scalino outdated         the dependencies that have a newer version
@@ -3903,6 +3904,7 @@ object ScalinoCli:
          |  scalino clean                         delete the .scalino-build directory
          |  scalino daemon [status|stop [all]]    list or stop the background compilers (see --no-daemon)
          |  scalino coverage [options]             coverage reports from the last `test --coverage` / `run --coverage`
+         |  scalino init [dir] [-t <template>]     the files of a new project (templates: ${Init.templates.map(_.name).mkString(", ")})
          |  scalino add <dep>... [--test]          add `//> using dep` lines, at the latest stable version when none is given
          |  scalino remove <dep>...                remove them
          |  scalino outdated [dep...]              the dependencies that have a newer stable version
@@ -3929,7 +3931,7 @@ object ScalinoCli:
          |$completionsNote""".stripMargin, out))
 
   val HelpCommands: Set[String] =
-    Set("run", "compile", "package", "test", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "add", "remove", "outdated", "update", "doctor", "upgrade", "version")
+    Set("run", "compile", "package", "test", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version")
 
   /** `scalino <command> --help`: usage plus only the options/notes that apply to
    *  that command. */
@@ -4017,6 +4019,13 @@ object ScalinoCli:
       case "coverage" =>
         head("scalino coverage [report] [options]", "Print and write coverage reports from the last instrumented run, without building or running.") +
           opts(oCoverage.linesIterator.drop(2).mkString("", "\n", "\n") + oQuiet) + coverageNote
+      case "init" =>
+        head("scalino init [dir] [-t <template>] [-y]", "Write the files of a new project, here or in a new directory.") +
+          s"""|On a terminal it asks which template; -t names one, and -y takes the first.
+              |Files that already exist are left alone.
+              |
+              |${Init.templates.map(t => s"  ${t.name.padTo(10, ' ')} ${t.description}").mkString("\n")}
+              |""".stripMargin
       case "add" =>
         head("scalino add <dep>... [--test | --compile-only]", "Add dependencies to the project in the current directory.") +
           s"""|A dependency is `org::name` (a Scala library, for the platform the project builds for),
@@ -4867,7 +4876,7 @@ object ScalinoCli:
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test repl setup-ide lock publish publish-local clean sysroot daemon coverage add remove outdated update doctor upgrade version completions"
+  private val completionSubcommands = "run compile package test repl setup-ide lock publish publish-local clean sysroot daemon coverage init add remove outdated update doctor upgrade version completions"
   private val completionSysrootActions = "build list path"
   // Closed value sets of the Scala.js options (scala-cli's spellings, see resolveJsOpts/platformName)
   private val completionJsModuleKinds = "commonjs common esmodule es nomodule none"
@@ -5149,7 +5158,7 @@ object ScalinoCli:
       safe(e.printStackTrace(), ())
       sys.exit(1)
 
-  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "lock", "upgrade", "help", "add", "remove", "outdated", "update", "doctor")
+  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "lock", "upgrade", "help", "init", "add", "remove", "outdated", "update", "doctor")
 
   def run(rawArgs: Array[String]): Unit =
     val args = hoistLeadingFlags(extractColorFlag(rawArgs))
@@ -5185,6 +5194,7 @@ object ScalinoCli:
       case "daemon" => DotcDaemon.handle(args.drop(1))
       case "coverage" => Coverage.handle(args.drop(1))
       case "upgrade" => Upgrade.handle(args.drop(1))
+      case "init" => Init.handle(args.drop(1))
       case "add" => Deps.add(args.drop(1))
       case "remove" => Deps.remove(args.drop(1))
       case "outdated" => Deps.outdated(args.drop(1))

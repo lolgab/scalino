@@ -236,6 +236,7 @@ scalino package . --main-class Server,Worker -o bin/                        # on
 | `coverage` | the coverage reports again from the last `--coverage` run |
 | `repl` | interactive Scala REPL, interpreted ([REPL and the interpreter](#repl-and-the-interpreter)) |
 | `setup-ide` | write the LSP config ([Editor support](#editor-support)) |
+| `init` | write the files of a new project from a template ([Starting a project](#starting-a-project)) |
 | `add`, `remove`, `outdated`, `update` | edit the `//> using dep` lines ([Dependencies](#dependencies)) |
 | `lock` | write `scalino.lock.json` ([Hermetic builds](#hermetic--nix-builds)) |
 | `publish-local`, `publish` | publish a library to `~/.ivy2/local` or Maven Central ([Publishing libraries](#publishing-libraries)) |
@@ -295,6 +296,29 @@ quotes are still accepted:
 
 `//> using dependsOn ../core` splits a project into modules, each compiled on
 its own with its own dependencies. See [Modules](#modules).
+
+### Starting a project
+
+```console
+$ scalino init hello
+created Main.scala, test/MainTest.scala, .gitignore in hello
+
+  cd hello
+  scalino run .
+  scalino test
+  scalino package . -o hello
+```
+
+On a terminal `init` asks which template, with the arrow keys. `-t` names one
+and `-y` takes the first:
+
+| template | what you get |
+|---|---|
+| `app` | a program and a munit test |
+| `fullstack` | a Scala Native server with a Scala.js client embedded in its binary ([Server and client without a JVM](#server-and-client-without-a-jvm)) |
+
+Without a directory it writes into the current one. Files that already exist
+are left alone.
 
 ### Dependencies
 
