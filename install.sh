@@ -150,9 +150,13 @@ if ! command -v clang >/dev/null 2>&1; then
   echo "install.sh: warning -- clang not found on PATH. scalino needs clang/clang++ to build anything, even a zero-dependency Hello World."
 fi
 
-# Completion scripts ship in dist/completions/ (cli/ScalinoCli.scala's `completions`). A manual
-# install has no system-wide dir to put them in, so point the user at them; the packaged
-# installs (brew/apt/dnf/arch/nix, see packaging/*) place them automatically.
-echo "install.sh: shell completions are in $dest_dir/completions/ -- e.g. source $dest_dir/completions/scalino.bash from your shell rc, or copy _scalino/scalino.fish to your zsh/fish completions dir"
+# The packaged installs (brew/apt/dnf/arch/nix, see packaging/*) put the completion scripts where
+# the shells look. Here there is no such place: `scalino completions install` writes the script of
+# the user's shell into their home. Releases up to v0.0.37 do not have it, only the scripts.
+if "$dest_dir/scalino" completions --help 2>/dev/null | grep -q 'completions install'; then
+  echo "install.sh: shell completions (bash, zsh, fish): run 'scalino completions install'"
+else
+  echo "install.sh: shell completions are in $dest_dir/completions/ -- e.g. source $dest_dir/completions/scalino.bash from your shell rc, or copy _scalino/scalino.fish to your zsh/fish completions dir"
+fi
 
 echo "install.sh: try it: echo '@main def hello(): Unit = println(\"hello\")' > Hello.scala && scalino run Hello.scala"

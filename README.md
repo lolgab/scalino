@@ -225,9 +225,21 @@ For Nix there is a [flake](packaging/nix/flake.nix) that is not in nixpkgs. The
 file says what is still manual.
 
 The brew, apt, dnf, Arch and Nix packages install bash, zsh and fish
-completions. With `install.sh` or a tarball, source the scripts in
-`dist/completions/` yourself or generate them with
-`scalino completions <bash|zsh|fish>`.
+completions. With `install.sh` or a tarball, `scalino completions install`
+writes the script of your shell into your home, and tells you what to add to
+`~/.zshrc` or `~/.bashrc` when the shell needs it:
+
+```console
+$ scalino completions install
+wrote ~/.local/share/zsh/site-functions/_scalino
+zsh loads it once ~/.zshrc has these lines (the first one before any compinit):
+  fpath=(~/.local/share/zsh/site-functions $fpath)
+  autoload -Uz compinit && compinit
+```
+
+The first time you run scalino on a terminal with no completions for your
+shell, it says so, once. `scalino completions <bash|zsh|fish>` prints a script
+to put somewhere else.
 
 ## Use
 

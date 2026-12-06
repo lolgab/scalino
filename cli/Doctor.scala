@@ -61,6 +61,14 @@ object Doctor:
       case Some((n, p)) => ok("JavaScript runtime", s"$p (${firstLine(List(p, "--version")).getOrElse("does not run")})")
       case None => note("JavaScript runtime", "no node, deno or bun on the PATH: only `run --js` and `test --js` need one")
 
+    if !isWindows then
+      Completions.userShell match
+        case Some(shell) =>
+          Completions.installed(shell) match
+            case Some(file) => ok("completions", s"$file ($shell)")
+            case None => note("completions", s"none for $shell: `scalino completions install` adds them")
+        case None => note("completions", "there are scripts for bash, zsh and fish; $SHELL is none of them")
+
     println()
     println(Color.bold("downloads", System.out))
     dirLine("dependencies", coursierCacheRoot)

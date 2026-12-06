@@ -3784,14 +3784,17 @@ object ScalinoCli:
        |""".stripMargin
 
   private def completionsNote: String =
-    s"""|`completions` prints a shell completion script to stdout, cargo/
-       |scala-cli-style. A brew/apt/dnf/arch/nix install already places
-       |these for you (pre-generated at build time -- see
-       |build/07-build-scalino.sh); this is mainly for install.sh/manual
-       |installs, e.g.:
-       |  bash:  scalino completions bash > /etc/bash_completion.d/scalino
-       |  zsh:   scalino completions zsh > "$${fpath[1]}/_scalino"
-       |  fish:  scalino completions fish > ~/.config/fish/completions/scalino.fish
+    s"""|A brew/apt/dnf/arch/nix install already has the completions of the three shells
+       |where they look for them. After install.sh or from a tarball:
+       |  scalino completions install         writes the script of your shell ($$SHELL) into your home:
+       |                                      ~/.config/fish/completions/scalino.fish,
+       |                                      ~/.local/share/zsh/site-functions/_scalino or
+       |                                      ~/.local/share/bash-completion/completions/scalino
+       |  scalino completions install zsh     the same for the shell you name
+       |`completions <bash|zsh|fish>` prints the script to stdout, to put it elsewhere:
+       |  scalino completions bash > /etc/bash_completion.d/scalino
+       |The first run on a terminal says so once when your shell has none; a script that
+       |`install` wrote is rewritten when scalino is upgraded.
        |""".stripMargin
 
   private def sourcesNote: String =
@@ -3909,7 +3912,7 @@ object ScalinoCli:
          |  scalino sysroot          sysroots for cross-compiling (`--native-target-triple`)
          |  scalino daemon           list or stop the background compilers
          |  scalino clean            delete the .scalino-build directory
-         |  scalino completions      print a bash, zsh or fish completion script
+         |  scalino completions      install shell completions (`completions install`)
          |  scalino doctor           check the installation and what it needs from this machine
          |  scalino upgrade          install the latest scalino
          |  scalino version          print version info
@@ -3943,6 +3946,7 @@ object ScalinoCli:
          |  scalino lock <sources...> [options]    resolve dependencies and write scalino.lock.json
          |  scalino publish-local [options]         publish the library to ~/.ivy2/local (`publish local` too)
          |  scalino publish [options]               publish the library to Maven Central (or -R <repository>)
+         |  scalino completions install [shell]    install the completions of your shell (bash, zsh, fish)
          |  scalino completions <bash|zsh|fish>    print a shell completion script to stdout
          |  scalino sysroot build <triple>...      set up the sysroot for cross-compiling to <triple> (see --native-target-triple)
          |  scalino clean                         delete the .scalino-build directory
@@ -4023,7 +4027,7 @@ object ScalinoCli:
           else "Publish the library to Maven Central (Sonatype Central Portal), or another repository.") +
           sourcesNote + "\n" + opts(common + publishOpts(local)) + jsHeader + "\n" + directivesBlock + "\n" + publishNote
       case "completions" =>
-        head("scalino completions <bash|zsh|fish>", "Print a shell completion script to stdout.") + completionsNote
+        head("scalino completions install [shell] | <bash|zsh|fish>", "Install the completions of your shell, or print a completion script.") + completionsNote
       case "clean" =>
         head("scalino clean", "Delete the .scalino-build directory.")
       case "daemon" =>
@@ -4934,13 +4938,28 @@ object ScalinoCli:
     // users with metals-zed also need the `file_types` override in zed-extension/README.md.
 
   // `scalino completions <bash|zsh|fish>`: hand-written static scripts covering subcommands, every
-  // option `parseRunOpts`/`main` accept, options with closed value sets (`--color`, `--native-mode`,
+  // option `parseRunOpts`/`main` accept, the options of the commands that are not builds (`init`,
+  // `add`, `upgrade`, `fmt`) after their name, options with closed value sets (`--color`, `--native-mode`,
   // `--native-gc`, `--native-lto`, `--native-target`, `--native-target-triple`, the last from
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test repl setup-ide lock publish publish-local clean sysroot daemon coverage init add remove outdated update fmt doctor upgrade version completions"
+  private val completionSubcommands = "run compile package test repl setup-ide lock publish publish-local clean sysroot daemon coverage init add remove outdated update fmt doctor upgrade version completions help"
   private val completionSysrootActions = "build list path"
+  private val completionDaemonActions = "status stop"
+  private val completionCompletionsActions = "bash zsh fish install"
+  private def completionTemplates: String = Init.templates.map(_.name).mkString(" ")
+  // The commands that are not builds have options of their own, offered after their name only.
+  // `fmt`'s are scalafmt's.
+  private val completionInitOptions = "-t --template -y --yes -h --help"
+  private val completionAddOptions = "-t --test --compile-only -h --help"
+  private val completionUpgradeOptions = "--check -h --help"
+  private val completionFmtOptions =
+    "--test --check --list --stdin --stdout --assume-filename --mode -c --config --config-str --exclude " +
+    "--respect-project-filters --reportError --quiet --debug --no-progress-bar --non-interactive --diff-config -h --help"
+  private val completionFmtModes = "changed diff diff-base any anygit"
+  // commands that take neither files nor build options
+  private val completionBareCommands = "remove outdated update doctor version clean"
   // Closed value sets of the Scala.js options (scala-cli's spellings, see resolveJsOpts/platformName)
   private val completionJsModuleKinds = "commonjs common esmodule es nomodule none"
   private val completionJsModes = "dev fast fastLinkJS release full fullLinkJS"
@@ -4963,7 +4982,7 @@ object ScalinoCli:
     "--formats --package-name --package-version " +
     "--organization --name --module-name --project-version --compute-version --url --license --vcs --description --developer " +
     "--version-scheme --publish-repository --gpg-key --gpg-option --secret-key --secret-key-password --signer --user --password " +
-    "--sources --doc --ivy2-home --m2 --m2-home --dummy --manual-release -h --help"
+    "--sources --doc --ivy2-home --m2 --m2-home --dummy --manual-release -h --help --help-full"
 
   private def bashCompletion: String =
     s"""_scalino() {
@@ -4985,6 +5004,30 @@ object ScalinoCli:
        |    esac
        |  fi
        |
+       |  case "$${COMP_WORDS[1]}" in
+       |    help) [[ $$COMP_CWORD -eq 2 ]] && COMPREPLY=($$(compgen -W "$$subcommands" -- "$$cur")); return ;;
+       |    daemon)
+       |      case $$COMP_CWORD in
+       |        2) COMPREPLY=($$(compgen -W "$completionDaemonActions" -- "$$cur")) ;;
+       |        3) [[ "$${COMP_WORDS[2]}" == stop ]] && COMPREPLY=($$(compgen -W "all" -- "$$cur")) ;;
+       |      esac
+       |      return ;;
+       |    init)
+       |      case "$$prev" in -t|--template) COMPREPLY=($$(compgen -W "$completionTemplates" -- "$$cur")); return ;; esac
+       |      if [[ "$$cur" == -* ]]; then COMPREPLY=($$(compgen -W "$completionInitOptions" -- "$$cur")); else COMPREPLY=($$(compgen -d -- "$$cur")); fi
+       |      return ;;
+       |    add) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "$completionAddOptions" -- "$$cur")); return ;;
+       |    upgrade) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "$completionUpgradeOptions" -- "$$cur")); return ;;
+       |    ${completionBareCommands.replace(' ', '|')}) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "-h --help" -- "$$cur")); return ;;
+       |    fmt)
+       |      case "$$prev" in
+       |        --mode) COMPREPLY=($$(compgen -W "$completionFmtModes" -- "$$cur")); return ;;
+       |        --config-str) return ;;
+       |      esac
+       |      if [[ "$$cur" == -* ]]; then COMPREPLY=($$(compgen -W "$completionFmtOptions" -- "$$cur")); else COMPREPLY=($$(compgen -f -- "$$cur")); fi
+       |      return ;;
+       |  esac
+       |
        |  case "$$prev" in
        |    --color) COMPREPLY=($$(compgen -W "always auto never" -- "$$cur")); return ;;
        |    --native-mode) COMPREPLY=($$(compgen -W "debug release-fast release-size release-full" -- "$$cur")); return ;;
@@ -5003,7 +5046,7 @@ object ScalinoCli:
        |    --coverage-report) COMPREPLY=($$(compgen -W "$completionCoverageFormats" -- "$$cur")); return ;;
        |    --coverage-fail-under|--coverage-fail-under-branches|--coverage-fail-under-file) return ;;
        |    --pkg-name|--pkg-version|--package-name|--package-version|--release-url) return ;;
-       |    completions) COMPREPLY=($$(compgen -W "bash zsh fish" -- "$$cur")); return ;;
+       |    completions) COMPREPLY=($$(compgen -W "$completionCompletionsActions" -- "$$cur")); return ;;
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository| \\
        |    -S|--scala|--scala-version|-O|--scalac-option|--scalac-opt|--watching|--watching-path| \\
        |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env| \\
@@ -5044,6 +5087,30 @@ object ScalinoCli:
        |    esac
        |  fi
        |
+       |  case "$${words[2]}" in
+       |    help) (( CURRENT == 3 )) && _describe 'command' subcommands; return ;;
+       |    daemon)
+       |      case $$CURRENT in
+       |        3) _values 'action' $completionDaemonActions ;;
+       |        4) [[ "$${words[3]}" == stop ]] && _values 'which' all ;;
+       |      esac
+       |      return ;;
+       |    init)
+       |      case "$${words[CURRENT-1]}" in -t|--template) _values 'template' $completionTemplates; return ;; esac
+       |      if [[ "$$words[CURRENT]" == -* ]]; then compadd -- $completionInitOptions; else _files -/; fi
+       |      return ;;
+       |    add) [[ "$$words[CURRENT]" == -* ]] && compadd -- $completionAddOptions; return ;;
+       |    upgrade) [[ "$$words[CURRENT]" == -* ]] && compadd -- $completionUpgradeOptions; return ;;
+       |    ${completionBareCommands.replace(' ', '|')}) [[ "$$words[CURRENT]" == -* ]] && compadd -- -h --help; return ;;
+       |    fmt)
+       |      case "$${words[CURRENT-1]}" in
+       |        --mode) _values 'mode' $completionFmtModes; return ;;
+       |        --config-str) return ;;
+       |      esac
+       |      if [[ "$$words[CURRENT]" == -* ]]; then compadd -- $completionFmtOptions; else _files; fi
+       |      return ;;
+       |  esac
+       |
        |  case "$${words[CURRENT-1]}" in
        |    --color) _values 'color' always auto never; return ;;
        |    --native-mode) _values 'mode' debug release-fast release-size release-full; return ;;
@@ -5062,7 +5129,7 @@ object ScalinoCli:
        |    --coverage-report) _values -s , 'report format' $completionCoverageFormats; return ;;
        |    --coverage-fail-under|--coverage-fail-under-branches|--coverage-fail-under-file) return ;;
        |    --pkg-name|--pkg-version|--package-name|--package-version|--release-url) return ;;
-       |    completions) _values 'shell' bash zsh fish; return ;;
+       |    completions) _values 'shell' $completionCompletionsActions; return ;;
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository|\\
        |    -S|--scala|--scala-version|-O|--scalac-option|--scalac-opt|--watching|--watching-path|\\
        |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env|\\
@@ -5084,11 +5151,22 @@ object ScalinoCli:
     val subFish = completionSubcommands.split(" ")
       .map(s => s"complete -c scalino -n '__fish_use_subcommand' -f -a $s")
       .mkString("\n")
+    val own = s"init add upgrade fmt help daemon $completionBareCommands"
     val optFish = completionOptions.split(" ")
       .filter(_.startsWith("--"))
       .map(o => s"complete -c scalino -l ${o.stripPrefix("--")}")
       .mkString("\n")
-    s"""function __fish_use_subcommand
+    def ownOptions(cmd: String, options: String): String =
+      options.split(" ").filter(_.startsWith("--")).map { o =>
+        val short = o match
+          case "--template" | "--test" => "-s t "
+          case "--yes" => "-s y "
+          case "--config" => "-s c "
+          case "--help" => "-s h "
+          case _ => ""
+        s"complete -c scalino -n '__fish_seen_subcommand_from $cmd' $short-l ${o.stripPrefix("--")}"
+      }.mkString("\n")
+    val script = s"""function __fish_use_subcommand
        |    set -l cmd (commandline -opc)
        |    test (count $$cmd) -eq 1
        |end
@@ -5126,16 +5204,41 @@ object ScalinoCli:
        |complete -c scalino -n '__fish_seen_subcommand_from sysroot; and not __fish_seen_subcommand_from $completionSysrootActions' -f -a "$completionSysrootActions"
        |complete -c scalino -n '__fish_seen_subcommand_from sysroot; and __fish_seen_subcommand_from build path' -f -a "$completionTriples"
        |complete -c scalino -n '__fish_seen_subcommand_from sysroot; and __fish_seen_subcommand_from build' -l force
-       |complete -c scalino -n '__fish_seen_subcommand_from completions' -f -a "bash zsh fish"
+       |complete -c scalino -n '__fish_seen_subcommand_from completions' -f -a "$completionCompletionsActions"
+       |complete -c scalino -n '__fish_seen_subcommand_from help; and test (count (commandline -opc)) -eq 2' -f -a "$completionSubcommands"
+       |complete -c scalino -n '__fish_seen_subcommand_from daemon; and not __fish_seen_subcommand_from $completionDaemonActions' -f -a "$completionDaemonActions"
+       |complete -c scalino -n '__fish_seen_subcommand_from daemon; and __fish_seen_subcommand_from stop' -f -a "all"
+       |${ownOptions("init", completionInitOptions)}
+       |complete -c scalino -n '__fish_seen_subcommand_from init' -s t -l template -x -a "$completionTemplates"
+       |${ownOptions("add", completionAddOptions)}
+       |complete -c scalino -n '__fish_seen_subcommand_from add' -f
+       |${ownOptions("upgrade", completionUpgradeOptions)}
+       |complete -c scalino -n '__fish_seen_subcommand_from upgrade' -f
+       |${ownOptions(completionBareCommands, "--help")}
+       |complete -c scalino -n '__fish_seen_subcommand_from $completionBareCommands' -f
+       |${ownOptions("fmt", completionFmtOptions)}
+       |complete -c scalino -n '__fish_seen_subcommand_from fmt' -l mode -x -a "$completionFmtModes"
+       |complete -c scalino -n '__fish_seen_subcommand_from fmt' -l config-str -x
        |""".stripMargin
+    // the build options (the lines with no condition) are not for the commands with options of their own
+    val unconditional = "complete -c scalino -l "
+    script.linesIterator.map { l =>
+      if l.startsWith(unconditional) then s"complete -c scalino -n 'not __fish_seen_subcommand_from $own' -l ${l.substring(unconditional.length)}" else l
+    }.mkString("", "\n", "\n")
+
+  /** The completion script of `shell` (bash, zsh or fish). */
+  def completionScript(shell: String): Option[String] = shell match
+    case "bash" => Some(bashCompletion)
+    case "zsh" => Some(zshCompletion)
+    case "fish" => Some(fishCompletion)
+    case _ => None
 
   def handleCompletions(args: Array[String]): Unit =
-    if args.length != 1 then die("completions: expected exactly one shell argument: bash, zsh, or fish")
-    args(0) match
-      case "bash" => print(bashCompletion)
-      case "zsh" => print(zshCompletion)
-      case "fish" => print(fishCompletion)
-      case other => die(s"completions: unsupported shell '$other' -- expected bash, zsh, or fish")
+    args.toList match
+      case "install" :: rest => Completions.install(rest)
+      case List(shell) =>
+        print(completionScript(shell).getOrElse(die(s"completions: unsupported shell '$shell' -- expected bash, zsh, or fish")))
+      case _ => die("completions: expected bash, zsh or fish (prints the script), or `install`")
 
   /** A link that ends without an error of its own was killed: say by what. 137 is SIGKILL, which is what
    *  the kernel's out-of-memory killer sends (a release link of a large program takes several GB). */
@@ -5231,6 +5334,7 @@ object ScalinoCli:
     if HelpCommands.contains(args(0)) && args.drop(1).takeWhile(_ != "--").exists(a => a == "-h" || a == "--help") then
       printCommandHelp(args(0), System.out)
       return
+    Completions.check(args(0))
     // commands that build into ./.scalino-build
     val builds = args(0) match
       case "run" | "compile" | "package" | "test" | "repl" | "console" | "publish-local" | "publish" => true
