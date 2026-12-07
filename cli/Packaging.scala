@@ -65,6 +65,8 @@ object Packaging:
       case "windows" => s"$arch-pc-windows-gnu"
       case "android" => if arch.startsWith("arm") then s"$arch-linux-androideabi" else s"$arch-linux-android"
       case "ios" | "tvos" | "watchos" => s"$arch-apple-$os${if libc.nonEmpty then "-" + libc else ""}"
+      // Cosmopolitan libc: one binary for every OS, of one architecture or both ("universal")
+      case "cosmo" => if arch == "universal" then "cosmo" else s"$arch-unknown-cosmo"
       case other => s"$arch-unknown-$other"
 
   private def uname(flag: String): String =
@@ -76,7 +78,9 @@ object Packaging:
   def hostFromTriple(t: String): Host =
     val arch = normalizeArch(t.takeWhile(_ != '-'))
     val parts = t.split('-').toList
-    if t.contains("android") then Host("android", arch, "")
+    if t == "cosmo" then Host("cosmo", "universal", "")
+    else if Sysroot.isCosmo(t) then Host("cosmo", arch, "")
+    else if t.contains("android") then Host("android", arch, "")
     else if t.contains("linux") then Host("linux", arch, parts.lastOption.filter(e => e.startsWith("gnu") || e.startsWith("musl")).getOrElse("gnu"))
     else if t.contains("darwin") || t.contains("macos") then Host("macos", arch, "")
     else if t.contains("apple") then

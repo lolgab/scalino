@@ -1,0 +1,841 @@
+diff --git a/javalib/src/main/resources/scala-native/ifaddrs.c b/javalib/src/main/resources/scala-native/ifaddrs.c
+index 760941f1b..7081f3fac 100644
+--- a/javalib/src/main/resources/scala-native/ifaddrs.c
++++ b/javalib/src/main/resources/scala-native/ifaddrs.c
+@@ -40,7 +40,13 @@ struct scalanative_ifaddrs {
+     unsigned int ifa_flags;       /* Flags from SIOCGIFFLAGS */
+     struct sockaddr *ifa_addr;    /* Address of interface */
+     struct sockaddr *ifa_netmask; /* Netmask of interface */
+-#ifndef __linux__
++#if defined(__COSMOPOLITAN__)
++    // Cosmopolitan libc: an anonymous union, no #define
++    union {
++        struct sockaddr *ifa_broadaddr;
++        struct sockaddr *ifa_dstaddr;
++    };
++#elif !defined(__linux__)
+     struct sockaddr *ifa_dstaddr; // macOS/BSD #define's ifa_broadcast to this.
+ #else
+     union {
+diff --git a/javalib/src/main/resources/scala-native/net/if_dl.c b/javalib/src/main/resources/scala-native/net/if_dl.c
+index a61fb3a56..2eb457eae 100644
+--- a/javalib/src/main/resources/scala-native/net/if_dl.c
++++ b/javalib/src/main/resources/scala-native/net/if_dl.c
+@@ -2,8 +2,8 @@
+     defined(__SCALANATIVE_JAVALIB_NET_IF_DL)
+ #ifdef _WIN32
+ // NO Windows support
+-#elif defined(__linux__) || defined(__NetBSD__)
+-// Does not exist on Linux, so no check
++#elif defined(__linux__) || defined(__NetBSD__) || defined(__COSMOPOLITAN__)
++// Does not exist on Linux nor Cosmopolitan libc, so no check
+ // Does exist on NetBSD but it has defines:
+ //   #define sdl_type        sdl_addr.dl_type
+ //   #define sdl_nlen        sdl_addr.dl_nlen
+diff --git a/javalib/src/main/resources/scala-native/z.c b/javalib/src/main/resources/scala-native/z.c
+index 6538f6cc7..7ce5143c5 100644
+--- a/javalib/src/main/resources/scala-native/z.c
++++ b/javalib/src/main/resources/scala-native/z.c
+@@ -2,6 +2,21 @@
+ 
+ #include <zlib.h>
+ 
++#if defined(__COSMOPOLITAN__)
++// Cosmopolitan libc's zlib (part of libcosmo, every name prefixed with _Cz_)
++// has no z_off_t, its gzgetc macro falls back to a __gzgetc it doesn't rename,
++// and it declares inflateBackInit as a function: what stock zlib's macros
++// expand to, gzgetc_ and inflateBackInit_, is what libcosmo has.
++typedef z_off64_t z_off_t;
++#undef gzgetc
++#define gzgetc gzgetc_
++int inflateBackInit_(z_streamp strm, int windowBits, unsigned char *window,
++                     const char *version, int stream_size);
++#define inflateBackInit(strm, windowBits, window)                              \
++    inflateBackInit_((strm), (windowBits), (window), ZLIB_VERSION,             \
++                     (int)sizeof(z_stream))
++#endif
++
+ int scalanative_z_no_flush() { return Z_NO_FLUSH; }
+ 
+ int scalanative_z_partial_flush() { return Z_PARTIAL_FLUSH; }
+diff --git a/javalib/src/main/scala/java/lang/impl/PosixThread.scala b/javalib/src/main/scala/java/lang/impl/PosixThread.scala
+index 7490847d9..990309c11 100644
+--- a/javalib/src/main/scala/java/lang/impl/PosixThread.scala
++++ b/javalib/src/main/scala/java/lang/impl/PosixThread.scala
+@@ -133,8 +133,11 @@ private[java] class PosixThread(
+     val schedParam = stackalloc[sched_param]()
+     val policy = stackalloc[CInt]()
+     if (0 == pthread_getschedparam(handle, policy, schedParam)) {
+-      schedParam.priority = priorityMapping(priority, !policy)
+-      pthread_setschedparam(handle, !policy, schedParam)
++      val mapped = priorityMapping(priority, !policy)
++      if (mapped != NoPriorityRange) {
++        schedParam.priority = mapped
++        pthread_setschedparam(handle, !policy, schedParam)
++      }
+     }
+   }
+ 
+@@ -358,6 +361,8 @@ private[java] class PosixThread(
+     fromRawPtr(classFieldRawPtr(this, "unparkGuard"))
+   )
+ 
++  private final val NoPriorityRange = Int.MinValue
++
+   @inline private def priorityMapping(
+       threadPriority: Int,
+       schedulerPolicy: CInt
+@@ -374,7 +379,9 @@ private[java] class PosixThread(
+     errno = 0
+     val minPriority = sched_get_priority_min(schedulerPolicy)
+     val maxPriority = sched_get_priority_max(schedulerPolicy)
+-    assert(errno == 0, "Failed to resolve priority range")
++    // No range to map to (Cosmopolitan libc on macOS has none): the thread
++    // keeps the priority it has.
++    if (errno != 0) return NoPriorityRange
+ 
+     val priorityRange = maxPriority - minPriority
+     val javaPriorityRange = Thread.MAX_PRIORITY - Thread.MIN_PRIORITY
+@@ -536,7 +543,9 @@ private[lang] object PosixThread extends NativeThread.Companion {
+       // musl's default thread stack is 128K, glibc's 8M. Programs written for
+       // glibc (deep recursion on pool threads, GC marking) overflow the former,
+       // so a binary linked against an unmodified musl gets glibc's size.
+-      if (isLinux) Math.max(osDefault, LinuxMinDefaultStackSize) else osDefault
++      // Cosmopolitan libc's default is small too (and is Linux's floor on every OS).
++      if (isLinux || isCosmopolitan) Math.max(osDefault, LinuxMinDefaultStackSize)
++      else osDefault
+     }
+   }
+ 
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/RegistersCapture.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/RegistersCapture.h
+index 8aa50baf7..b618d5edc 100644
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/RegistersCapture.h
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/RegistersCapture.h
+@@ -6,7 +6,8 @@
+ #include <windows.h>
+ #endif
+ 
+-#if defined(__i386__) || defined(__x86__)
++// x86_64 first: Cosmopolitan libc defines __x86__ on x86_64 too.
++#if (defined(__i386__) || defined(__x86__)) && !defined(__x86_64__)
+ #define CAPTURE_X86
+ typedef struct {
+     void *ebx;
+diff --git a/nativelib/src/main/resources/scala-native/gc/shared/MemoryMap.c b/nativelib/src/main/resources/scala-native/gc/shared/MemoryMap.c
+index 8540efee3..d46863b15 100644
+--- a/nativelib/src/main/resources/scala-native/gc/shared/MemoryMap.c
++++ b/nativelib/src/main/resources/scala-native/gc/shared/MemoryMap.c
+@@ -21,8 +21,9 @@
+ #define MAP_NORESERVE 0
+ #endif
+ 
+-// MAP_POPULATE is linux exclusive. We will use madvice.
+-#ifndef __linux__
++// MAP_POPULATE is linux exclusive (and Cosmopolitan libc's, 0 where the OS
++// has none). We will use madvice.
++#ifndef MAP_POPULATE
+ #define MAP_POPULATE 0
+ #endif
+ 
+diff --git a/nativelib/src/main/resources/scala-native/platform/platform.c b/nativelib/src/main/resources/scala-native/platform/platform.c
+index aee728e0d..2d2a0e20c 100644
+--- a/nativelib/src/main/resources/scala-native/platform/platform.c
++++ b/nativelib/src/main/resources/scala-native/platform/platform.c
+@@ -17,8 +17,16 @@
+ #include <TargetConditionals.h>
+ #endif
+ 
++#ifdef __COSMOPOLITAN__
++// One Cosmopolitan libc binary runs on several OSes: these answer for the one
++// it runs on (macOS reports as Apple and Mac).
++#include <cosmo.h>
++#endif
++
+ bool scalanative_platform_is_freebsd() {
+-#if defined(__FreeBSD__)
++#if defined(__COSMOPOLITAN__)
++    return IsFreebsd();
++#elif defined(__FreeBSD__)
+     return true;
+ #else
+     return false;
+@@ -26,7 +34,9 @@ bool scalanative_platform_is_freebsd() {
+ }
+ 
+ bool scalanative_platform_is_openbsd() {
+-#if defined(__OpenBSD__)
++#if defined(__COSMOPOLITAN__)
++    return IsOpenbsd();
++#elif defined(__OpenBSD__)
+     return true;
+ #else
+     return false;
+@@ -34,7 +44,9 @@ bool scalanative_platform_is_openbsd() {
+ }
+ 
+ bool scalanative_platform_is_netbsd() {
+-#if defined(__NetBSD__)
++#if defined(__COSMOPOLITAN__)
++    return IsNetbsd();
++#elif defined(__NetBSD__)
+     return true;
+ #else
+     return false;
+@@ -42,7 +54,9 @@ bool scalanative_platform_is_netbsd() {
+ }
+ 
+ bool scalanative_platform_is_linux() {
+-#ifdef __linux__
++#if defined(__COSMOPOLITAN__)
++    return IsLinux();
++#elif defined(__linux__)
+     return true;
+ #else
+     return false;
+@@ -51,7 +65,9 @@ bool scalanative_platform_is_linux() {
+ 
+ // macOS only, see scalanative_platform_is_apple
+ bool scalanative_platform_is_mac() {
+-#if defined(__APPLE__) && TARGET_OS_OSX
++#if defined(__COSMOPOLITAN__)
++    return IsXnu();
++#elif defined(__APPLE__) && TARGET_OS_OSX
+     return true;
+ #else
+     return false;
+@@ -60,7 +76,9 @@ bool scalanative_platform_is_mac() {
+ 
+ // Any of Apple platforms: macOS, iOS, tvOS, watchOS, visionOS
+ bool scalanative_platform_is_apple() {
+-#ifdef __APPLE__
++#if defined(__COSMOPOLITAN__)
++    return IsXnu();
++#elif defined(__APPLE__)
+     return true;
+ #else
+     return false;
+@@ -109,7 +127,9 @@ int scalanative_platform_probe_mac_x8664_is_arm64() {
+ }
+ 
+ bool scalanative_platform_is_windows() {
+-#ifdef _WIN32
++#if defined(__COSMOPOLITAN__)
++    return IsWindows();
++#elif defined(_WIN32)
+     return true;
+ #else
+     return false;
+@@ -155,6 +175,16 @@ void scalanative_set_os_props(void (*add_prop)(const char *, const char *)) {
+             add_prop("os.version", version);
+         }
+     }
++#elif defined(__COSMOPOLITAN__)
++    // The JVM's name of the OS this binary runs on: what programs test
++    // (startsWith("Mac"), startsWith("Windows")), where uname says "Darwin".
++    struct utsname name;
++    if (uname(&name) == 0) {
++        add_prop("os.name", IsXnu()       ? "Mac OS X"
++                            : IsWindows() ? "Windows"
++                                          : name.sysname);
++        add_prop("os.version", name.release);
++    }
+ #else
+     struct utsname name;
+     if (uname(&name) == 0) {
+diff --git a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/__libunwind_config.h b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/__libunwind_config.h
+index 383430550..7cc9de4da 100644
+--- a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/__libunwind_config.h
++++ b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/__libunwind_config.h
+@@ -14,6 +14,13 @@
+ 
+ #define _LIBUNWIND_VERSION 230000
+ 
++// Cosmopolitan libc: one statically linked image, whose linker script marks
++// .eh_frame/.eh_frame_hdr (__eh_frame_start...). Its dl_iterate_phdr doesn't
++// describe the image the way libunwind expects, and it has no dladdr.
++#if defined(__COSMOPOLITAN__) && !defined(_LIBUNWIND_IS_BAREMETAL)
++#define _LIBUNWIND_IS_BAREMETAL 1
++#endif
++
+ #if defined(__arm__) && !defined(__USING_SJLJ_EXCEPTIONS__) && \
+     !defined(__ARM_DWARF_EH__) && !defined(__SEH__)
+ #define _LIBUNWIND_ARM_EHABI
+diff --git a/nativelib/src/main/resources/scala-native/platform/posix/unwind.c b/nativelib/src/main/resources/scala-native/platform/posix/unwind.c
+index 9d11db3c6..72066cb4c 100644
+--- a/nativelib/src/main/resources/scala-native/platform/posix/unwind.c
++++ b/nativelib/src/main/resources/scala-native/platform/posix/unwind.c
+@@ -9,8 +9,13 @@
+ 
+ #include "../unwind.h"
+ #include "libunwind/libunwind.h"
+-#include <dlfcn.h>
+ #include <string.h>
++#if defined(__COSMOPOLITAN__)
++#include <stdint.h>
++#include <libc/runtime/symbols.internal.h>
++#else
++#include <dlfcn.h>
++#endif
+ 
+ // Set in nativelib's scala-native.properties. Without it libunwind gives up on
+ // a frame with a signed return address instead of authenticating it, which
+@@ -80,6 +85,27 @@ int scalanative_unwind_get_proc_name_by_ip(size_t ip, char *buffer,
+                                            size_t length, size_t *offset) {
+ #ifdef __NetBSD__
+     return UNW_EUNSPEC;
++#elif defined(__COSMOPOLITAN__)
++    // No dladdr: Cosmopolitan libc's own symbol table, from the executable
++    // (its embedded zip or its .dbg file next to it).
++    if (buffer == NULL || length == 0) {
++        return UNW_EINVAL;
++    }
++    struct SymbolTable *st = GetSymbolTable();
++    int i = st != NULL ? __get_symbol(st, (intptr_t)ip) : -1;
++    const char *name = i != -1 ? __get_symbol_name(st, i) : NULL;
++    if (name == NULL || name[0] == '\0') {
++        buffer[0] = '\0';
++        return UNW_ENOINFO;
++    }
++    size_t name_len = strlen(name);
++    size_t n = name_len < length ? name_len : length - 1;
++    memcpy(buffer, name, n);
++    buffer[n] = '\0';
++    if (offset != NULL) {
++        *offset = ip - (size_t)(st->addr_base + st->symbols[i].x);
++    }
++    return 0;
+ #else
+     if (buffer == NULL || length == 0) {
+         return UNW_EINVAL;
+diff --git a/nativelib/src/main/resources/scala-native/stackOverflowGuards.c b/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
+index 4244b8827..7366ad1fe 100644
+--- a/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
++++ b/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
+@@ -91,12 +91,13 @@ void scalanative_StackOverflowGuards_reset() {
+ #else // Unix
+ static struct sigaction *resolvePreviousSignalHandler(int sig) {
+     static struct sigaction previousSignalHandlers[2];
+-    switch (sig) {
+-    case SIGSEGV:
++    // if/else rather than switch: Cosmopolitan libc's signal numbers are
++    // runtime values (they differ per OS), not constant expressions.
++    if (sig == SIGSEGV)
+         return &previousSignalHandlers[0];
+-    case SIGBUS:
++    else if (sig == SIGBUS)
+         return &previousSignalHandlers[1];
+-    default:
++    else {
+         fprintf(stderr,
+                 "%s StackOverflowHandler does not define handler "
+                 "for %d signal\n",
+@@ -190,8 +191,11 @@ static void setupStackOverflowGuards() {
+     // OpenBSD makes the main thread's stack immutable (mimmutable, 7.3+), so
+     // the guard can't be set there: run without it. An overflow then hits the
+     // kernel's own guard (SIGSEGV) instead of throwing StackOverflowError.
++    // Same (ENOMEM) where the guard falls below the part of the main thread's
++    // stack the kernel has mapped so far: Linux grows it on demand, and a
++    // Cosmopolitan libc binary takes its size from RLIMIT_STACK.
+     if (mprotect(stackGuardStart(), stackGuardLength(), PROT_NONE) == -1 &&
+-        errno == EPERM) {
++        (errno == EPERM || errno == ENOMEM)) {
+         currentThreadInfo.stackGuardPage = NULL;
+         currentThreadInfo.stackGuardLow = NULL;
+         return;
+@@ -208,9 +212,7 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
+     if (!threadInfoInitialized) {
+         goto dispatchDefaultSignal;
+     }
+-    switch (sig) {
+-    case SIGSEGV:
+-    case SIGBUS:;
++    if (sig == SIGSEGV || sig == SIGBUS) {
+         void *faultAddr = info->si_addr;
+         /* Fault outside this thread's stack (e.g. in delimcc heap fragment or
+          * allocator) must not be treated as stack overflow. Otherwise we
+@@ -282,7 +284,8 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
+             StackTrace_PrintStackTrace();
+             _exit(sig);
+         }
+-    default:
++    }
++    {
+     dispatchDefaultSignal:;
+         struct sigaction *previousSignalHandler;
+         previousSignalHandler = resolvePreviousSignalHandler(sig);
+diff --git a/nativelib/src/main/resources/scala-native/stackOverflowGuards.h b/nativelib/src/main/resources/scala-native/stackOverflowGuards.h
+index 15b272c3b..3eb5d1e06 100644
+--- a/nativelib/src/main/resources/scala-native/stackOverflowGuards.h
++++ b/nativelib/src/main/resources/scala-native/stackOverflowGuards.h
+@@ -181,19 +181,18 @@ static inline bool inStackPageBound(void *pageAddr, void *addr) {
+ // handler, #4805) has no fault address; returning without chaining to
+ // previous handlers re-executes the fault.
+ static inline bool isSelfSentSignal(const siginfo_t *info) {
+-    switch (info->si_code) {
+-    case SI_USER:
+-    case SI_QUEUE:
++    // Not a switch: Cosmopolitan libc's si_code values are runtime values.
++    int c = info->si_code;
++    if (c == SI_USER || c == SI_QUEUE
+ #ifdef SI_TKILL
+-    case SI_TKILL:
++        || c == SI_TKILL
+ #endif
+ #ifdef SI_LWP
+-    case SI_LWP:
++        || c == SI_LWP
+ #endif
++    )
+         return info->si_pid == getpid();
+-    default:
+-        return false;
+-    }
++    return false;
+ }
+ #endif
+ #endif
+\ No newline at end of file
+diff --git a/nativelib/src/main/scala/scala/scalanative/meta/LinktimeInfo.scala b/nativelib/src/main/scala/scala/scalanative/meta/LinktimeInfo.scala
+index 4302e712a..9efc26699 100644
+--- a/nativelib/src/main/scala/scala/scalanative/meta/LinktimeInfo.scala
++++ b/nativelib/src/main/scala/scala/scalanative/meta/LinktimeInfo.scala
+@@ -72,6 +72,15 @@ object LinktimeInfo {
+   @resolvedAtLinktime
+   def isMusl: Boolean = target.env == "musl"
+ 
++  /** True when targeting Cosmopolitan libc: one binary for Linux, macOS,
++   *  Windows and the BSDs, which provides the same POSIX API (with Linux's
++   *  struct layouts) on all of them. None of the OS checks above is true for
++   *  it; `scala.scalanative.runtime.Platform` tells at runtime which OS the
++   *  binary runs on.
++   */
++  @resolvedAtLinktime
++  def isCosmopolitan: Boolean = target.os == "cosmo"
++
+   @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.is32BitPlatform")
+   def is32BitPlatform: Boolean = resolved
+ 
+diff --git a/posixlib/src/main/resources/scala-native/fcntl.c b/posixlib/src/main/resources/scala-native/fcntl.c
+index 6fd7c6692..65f7edf74 100644
+--- a/posixlib/src/main/resources/scala-native/fcntl.c
++++ b/posixlib/src/main/resources/scala-native/fcntl.c
+@@ -51,7 +51,8 @@ int scalanative_o_nonblock() { return O_NONBLOCK; }
+ 
+ int scalanative_o_sync() { return O_SYNC; }
+ 
+-#ifdef O_DSYNC
++// Cosmopolitan libc's O_DSYNC is a variable (its value depends on the OS), not a macro
++#if defined(O_DSYNC) || defined(__COSMOPOLITAN__)
+ int scalanative_o_dsync() { return O_DSYNC; }
+ #endif
+ 
+diff --git a/posixlib/src/main/resources/scala-native/glob.c b/posixlib/src/main/resources/scala-native/glob.c
+index de756053e..64bc5ce42 100644
+--- a/posixlib/src/main/resources/scala-native/glob.c
++++ b/posixlib/src/main/resources/scala-native/glob.c
+@@ -32,8 +32,9 @@ _Static_assert(offsetof(struct scalanative_glob_t, gl_offs) ==
+                    offsetof(glob_t, gl_offs),
+                "offset mismatch: glob_t gl_offs");
+ 
+-#if defined(__linux__) && !defined(__ANDROID__)
+-// gl_pathv is second element on glibc and musl, but not on Bionic.
++#if (defined(__linux__) || defined(__COSMOPOLITAN__)) && !defined(__ANDROID__)
++// gl_pathv is second element on glibc and musl (Cosmopolitan libc's is musl's),
++// but not on Bionic.
+ _Static_assert(sizeof(((struct scalanative_glob_t *)0)->gl_pathc) ==
+                    offsetof(glob_t, gl_pathv),
+                "offset mismatch: glob_t gl_pathv");
+diff --git a/posixlib/src/main/resources/scala-native/net/if.c b/posixlib/src/main/resources/scala-native/net/if.c
+index a2d15565c..194abbe99 100644
+--- a/posixlib/src/main/resources/scala-native/net/if.c
++++ b/posixlib/src/main/resources/scala-native/net/if.c
+@@ -21,7 +21,8 @@ struct scalanative_if_nameindex {
+ #endif
+ #else
+ 
+-// struct if_nameindex
++// struct if_nameindex: none in Cosmopolitan libc (nor if_nameindex())
++#if !defined(__COSMOPOLITAN__)
+ _Static_assert(sizeof(struct scalanative_if_nameindex) <=
+                    sizeof(struct if_nameindex),
+                "Unexpected size: struct if_nameindex");
+@@ -33,6 +34,7 @@ _Static_assert(offsetof(struct scalanative_if_nameindex, if_index) ==
+ _Static_assert(offsetof(struct scalanative_if_nameindex, if_name) ==
+                    offsetof(struct if_nameindex, if_name),
+                "Unexpected offset: scalanative_if_nameindex.if_name");
++#endif // !__COSMOPOLITAN__
+ 
+ #endif // __STDC_VERSION__
+ #endif
+diff --git a/posixlib/src/main/resources/scala-native/pthread.c b/posixlib/src/main/resources/scala-native/pthread.c
+index afa234f46..91f22dbcb 100644
+--- a/posixlib/src/main/resources/scala-native/pthread.c
++++ b/posixlib/src/main/resources/scala-native/pthread.c
+@@ -42,6 +42,14 @@ pthread_once_t scalanative_pthread_once_init() {
+     return once_block;
+ }
+ 
++// Cosmopolitan libc has no priority protocols (nor
++// pthread_mutexattr_setprotocol): Linux's values, for completeness.
++#if defined(__COSMOPOLITAN__) && !defined(PTHREAD_PRIO_NONE)
++#define PTHREAD_PRIO_NONE 0
++#define PTHREAD_PRIO_INHERIT 1
++#define PTHREAD_PRIO_PROTECT 2
++#endif
++
+ int scalanative_pthread_prio_inherit() { return PTHREAD_PRIO_INHERIT; }
+ 
+ int scalanative_pthread_prio_none() { return PTHREAD_PRIO_NONE; }
+diff --git a/posixlib/src/main/resources/scala-native/signal.c b/posixlib/src/main/resources/scala-native/signal.c
+index f56677867..5784c077e 100644
+--- a/posixlib/src/main/resources/scala-native/signal.c
++++ b/posixlib/src/main/resources/scala-native/signal.c
+@@ -39,6 +39,13 @@
+ // some missing are deprecated or not supported
+ // others missing can be found in clib
+ 
++// Cosmopolitan libc has no sigevent (nor timer_create): Linux's values.
++#if defined(__COSMOPOLITAN__) && !defined(SIGEV_SIGNAL)
++#define SIGEV_SIGNAL 0
++#define SIGEV_NONE 1
++#define SIGEV_THREAD 2
++#endif
++
+ int scalanative_sigev_none() { return SIGEV_NONE; }
+ int scalanative_sigev_signal() { return SIGEV_SIGNAL; }
+ int scalanative_sigev_thread() { return SIGEV_THREAD; }
+diff --git a/posixlib/src/main/resources/scala-native/sys/socket.c b/posixlib/src/main/resources/scala-native/sys/socket.c
+index 259e6fab9..cab34f38c 100644
+--- a/posixlib/src/main/resources/scala-native/sys/socket.c
++++ b/posixlib/src/main/resources/scala-native/sys/socket.c
+@@ -101,7 +101,7 @@ _Static_assert(sizeof(struct msghdr) == 28,
+                "Unexpected size: struct msghdr, expected 28");
+ _Static_assert(sizeof(struct msghdr) == sizeof(struct scalanative_msghdr),
+                "sizeof mismatch: OS & SN msghdr");
+-#elif defined(__linux__) // __LP64__
++#elif defined(__linux__) || defined(__COSMOPOLITAN__) // __LP64__, Linux ABI
+ // Only do a rough check, will use conversion mapping routines in C code.
+ _Static_assert(sizeof(struct msghdr) == 56,
+                "Unexpected size: struct msghdr, expected 56");
+@@ -153,7 +153,7 @@ struct scalanative_cmsghdr {
+ #if defined(__ILP32__)
+ _Static_assert(sizeof(struct cmsghdr) == 12,
+                "Unexpected size: struct cmsghdr, expected 12");
+-#elif defined(__linux__) // __LP64__
++#elif defined(__linux__) || defined(__COSMOPOLITAN__) // __LP64__, Linux ABI
+ // Only do a rough check, developer must pass OS cmsghdr in & expect same back.
+ _Static_assert(sizeof(struct cmsghdr) == 16,
+                "Unexpected size: struct msghdr, expected 16");
+@@ -337,7 +337,7 @@ long scalanative_recvmsg(int socket, void *msg, int flags) {
+ }
+ #else // unix
+ long scalanative_recvmsg(int socket, struct msghdr *msg, int flags) {
+-#if !defined(__linux__) || !defined(__LP64__)
++#if !(defined(__linux__) || defined(__COSMOPOLITAN__)) || !defined(__LP64__)
+     return recvmsg(socket, (struct msghdr *)msg, flags);
+ #else // Linux 64 bits
+     /* BEWARE: Embedded control messages are not converted!
+@@ -385,7 +385,7 @@ long scalanative_sendmsg(int socket, void *msg, int flags) {
+ }
+ #else // unix
+ long scalanative_sendmsg(int socket, struct msghdr *msg, int flags) {
+-#if !defined(__linux__) || !defined(__LP64__)
++#if !(defined(__linux__) || defined(__COSMOPOLITAN__)) || !defined(__LP64__)
+     return sendmsg(socket, (struct msghdr *)msg, flags);
+ #else // Linux 64 bits
+     /* BEWARE: Embedded control messages are not converted!
+diff --git a/posixlib/src/main/resources/scala-native/sys/stat.c b/posixlib/src/main/resources/scala-native/sys/stat.c
+index 4d48aa67d..ab2299a31 100644
+--- a/posixlib/src/main/resources/scala-native/sys/stat.c
++++ b/posixlib/src/main/resources/scala-native/sys/stat.c
+@@ -46,7 +46,8 @@ void scalanative_stat_init(struct stat *stat,
+     my_stat->st_gid = stat->st_gid;
+     my_stat->st_size = stat->st_size;
+ // see https://linux.die.net/man/2/stat
+-#if defined(__ANDROID__) || defined(_BSD_SOURCE) || defined(_SVID_SOURCE) ||   \
++#if defined(__ANDROID__) || defined(__COSMOPOLITAN__) ||                       \
++    defined(_BSD_SOURCE) || defined(_SVID_SOURCE) ||                           \
+     defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L ||                  \
+     defined(_XOPEN_SOURCE) && _XOPEN_SOURCE >= 700
+     my_stat->st_atim = stat->st_atim;
+diff --git a/posixlib/src/main/resources/scala-native/sys/wait.c b/posixlib/src/main/resources/scala-native/sys/wait.c
+index 84cdb4ffd..30bed09e0 100644
+--- a/posixlib/src/main/resources/scala-native/sys/wait.c
++++ b/posixlib/src/main/resources/scala-native/sys/wait.c
+@@ -7,6 +7,13 @@
+ 
+ // Symbolic constants, roughly in POSIX declaration order
+ 
++// Cosmopolitan libc has no waitid id types: Linux's values.
++#if defined(__COSMOPOLITAN__) && !defined(P_ALL)
++#define P_ALL 0
++#define P_PID 1
++#define P_PGID 2
++#endif
++
+ // idtype_t
+ int scalanative_c_p_all() { return P_ALL; }   // POSIX enum: idtype_t
+ int scalanative_c_p_pgid() { return P_PGID; } // POSIX enum: idtype_t
+diff --git a/posixlib/src/main/resources/scala-native/time.c b/posixlib/src/main/resources/scala-native/time.c
+index 8ec8fe81b..2b1111e5c 100644
+--- a/posixlib/src/main/resources/scala-native/time.c
++++ b/posixlib/src/main/resources/scala-native/time.c
+@@ -135,7 +135,8 @@ _Static_assert(offsetof(struct scalanative_timespec, tv_nsec) ==
+ 
+ // struct itimer
+ 
+-#if !defined(__APPLE__) // no itimer on Apple
++// no itimer on Apple nor Cosmopolitan libc
++#if !defined(__APPLE__) && !defined(__COSMOPOLITAN__)
+ _Static_assert(sizeof(struct scalanative_itimerspec) ==
+                    sizeof(struct itimerspec),
+                "Unexpected size: struct itimer");
+diff --git a/posixlib/src/main/resources/scala-native/unistd.c b/posixlib/src/main/resources/scala-native/unistd.c
+index a26711bf2..11cb8feab 100644
+--- a/posixlib/src/main/resources/scala-native/unistd.c
++++ b/posixlib/src/main/resources/scala-native/unistd.c
+@@ -86,6 +86,9 @@ int scalanative_stdout_fileno() { return STDOUT_FILENO; }
+ 
+ int scalanative_stderr_fileno() { return STDERR_FILENO; }
+ 
++#if defined(__COSMOPOLITAN__)
++#include <termios.h> // where Cosmopolitan libc declares _POSIX_VDISABLE
++#endif
+ int scalanative__posix_vdisable() { return _POSIX_VDISABLE; }
+ 
+ // confstr
+diff --git a/posixlib/src/main/resources/scala-native/wordexp.c b/posixlib/src/main/resources/scala-native/wordexp.c
+index 248794c4c..f7e1f6c08 100644
+--- a/posixlib/src/main/resources/scala-native/wordexp.c
++++ b/posixlib/src/main/resources/scala-native/wordexp.c
+@@ -1,7 +1,8 @@
+ #if defined(SCALANATIVE_COMPILE_ALWAYS) || defined(__SCALANATIVE_POSIX_WORDEXP)
+ #if defined(__unix__) || defined(__unix) || defined(unix) ||                   \
+     (defined(__APPLE__) && defined(__MACH__))
+-#ifndef __OpenBSD__
++// no wordexp on OpenBSD nor Cosmopolitan libc
++#if !defined(__OpenBSD__) && !defined(__COSMOPOLITAN__)
+ 
+ #include <stddef.h>
+ #include <wordexp.h>
+@@ -45,7 +46,7 @@ _Static_assert(offsetof(struct scalanative_wordexp_t, we_offs) ==
+ #endif // Unix or Mac OS
+ 
+ // flags
+-#if !defined(__OpenBSD__)
++#if !defined(__OpenBSD__) && !defined(__COSMOPOLITAN__)
+ int scalanative_wrde_append() { return WRDE_APPEND; };
+ 
+ int scalanative_wrde_dooffs() { return WRDE_DOOFFS; };
+diff --git a/posixlib/src/main/scala/scala/scalanative/posix/glob.scala b/posixlib/src/main/scala/scala/scalanative/posix/glob.scala
+index 250a6f5d7..6139e0522 100644
+--- a/posixlib/src/main/scala/scala/scalanative/posix/glob.scala
++++ b/posixlib/src/main/scala/scala/scalanative/posix/glob.scala
+@@ -118,7 +118,8 @@ object globOps {
+ 
+   @resolvedAtLinktime
+   private def useLinuxLayout: Boolean =
+-    LinktimeInfo.isLinux && !LinktimeInfo.isAndroid
++    (LinktimeInfo.isLinux || LinktimeInfo.isCosmopolitan) &&
++      !LinktimeInfo.isAndroid // Cosmopolitan libc's glob_t is musl's
+ 
+   implicit class glob_tOps(val ptr: Ptr[glob_t]) extends AnyVal {
+     def gl_pathc: size_t = ptr._1 // Count of paths matched by pattern.
+diff --git a/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGen.scala b/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGen.scala
+index c6bffcf48..e5647ae8e 100644
+--- a/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGen.scala
++++ b/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/DirectCodeGen.scala
+@@ -1548,6 +1548,42 @@ private[direct] final class DirectCodeGen(
+     keep.collect { case true => if (omitLeaf) "non-leaf" else "all" }
+   }
+ 
++  // What clang derives from these compile options, for the code LLVM writes
++  // here: registers kept out of allocation (`-ffixed-x18`: aarch64 target
++  // feature `+reserve-x18`), no red zone (`-mno-red-zone`: the `noredzone`
++  // function attribute) and non-PIC code (`-fno-pic`/`-fno-pie`: the static
++  // relocation model). Cosmopolitan libc's ABI asks for all of them.
++  private lazy val reservedRegisterFeatures: String =
++    config.compilerConfig.compileOptions
++      .collect {
++        case o if o.startsWith("-ffixed-x") && o.drop(9).forall(_.isDigit) =>
++          "+reserve-x" + o.drop(9)
++      }
++      .distinct
++      .mkString(",")
++  private lazy val noRedZone: Boolean =
++    config.compilerConfig.compileOptions.lastIndexOf("-mno-red-zone") >
++      config.compilerConfig.compileOptions.lastIndexOf("-mred-zone")
++  private lazy val staticRelocation: Boolean =
++    config.compilerConfig.compileOptions.exists(o =>
++      o == "-fno-pic" || o == "-fno-PIC" || o == "-fno-pie" || o == "-fno-PIE"
++    )
++
++  private def markFunctionsNoRedZone(): Unit = {
++    val ctx = C.LLVMGetModuleContext(module)
++    val attr = Zone.acquire { implicit z =>
++      val name = "noredzone"
++      val kind = C.LLVMGetEnumAttributeKindForName(toCString(name), name.length.toUSize)
++      C.LLVMCreateEnumAttribute(ctx, kind, 0.toULong)
++    }
++    var fn = C.LLVMGetFirstFunction(module)
++    while (fn != null) {
++      if (C.LLVMIsDeclaration(fn) == 0)
++        C.LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, attr)
++      fn = C.LLVMGetNextFunction(fn)
++    }
++  }
++
+   private def markFunctionsFramePointer(mode: String): Unit = {
+     val ctx = C.LLVMGetModuleContext(module)
+     val attr = Zone.acquire { implicit z =>
+@@ -1565,7 +1601,7 @@ private[direct] final class DirectCodeGen(
+   private def emitObjectFile(objPath: Path): Unit = {
+     DirectCodeGen.ensureTargetsInitialized()
+ 
+-    val triple = config.compilerConfig.targetTriple
++    val triple = config.llvmTargetTriple
+       .getOrElse(build.Discover.targetTriple(config.compilerConfig))
+ 
+     Zone.acquire { implicit z =>
+@@ -1587,9 +1623,9 @@ private[direct] final class DirectCodeGen(
+         targetOut(0),
+         tripleC,
+         toCString(""),
+-        toCString(""),
++        toCString(reservedRegisterFeatures),
+         optLevel,
+-        LLVMRelocPIC,
++        if (staticRelocation) LLVMRelocStatic else LLVMRelocPIC,
+         LLVMCodeModelDefault
+       )
+       try {
+@@ -1610,6 +1646,7 @@ private[direct] final class DirectCodeGen(
+         // that many redundant loads instead of being collapsed to one.
+         if (config.mode == build.Mode.ReleaseSize) markFunctionsForSize()
+         framePointerMode.foreach(markFunctionsFramePointer)
++        if (noRedZone) markFunctionsNoRedZone()
+         val passOptions = P.LLVMCreatePassBuilderOptions()
+         try {
+           val err = P.LLVMRunPasses(module, toCString(passPipelineFor(config.mode)), tm, passOptions)
+diff --git a/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/LLVMCApi.scala b/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/LLVMCApi.scala
+index 616b8fe74..13fe5a066 100644
+--- a/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/LLVMCApi.scala
++++ b/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/LLVMCApi.scala
+@@ -86,6 +86,7 @@ private[direct] object LLVMCApi {
+   // llvm-c/TargetMachine.h: LLVMCodeGenOptLevel / LLVMRelocMode / LLVMCodeModel
+   final val LLVMCodeGenLevelNone = 0
+   final val LLVMCodeGenLevelDefault = 2
++  final val LLVMRelocStatic = 1
+   final val LLVMRelocPIC = 2
+   final val LLVMCodeModelDefault = 0
+   // llvm-c/TargetMachine.h: LLVMCodeGenFileType
+diff --git a/tools/src/main/scala/scala/scalanative/build/Config.scala b/tools/src/main/scala/scala/scalanative/build/Config.scala
+index ea07309bd..3fa4446cf 100644
+--- a/tools/src/main/scala/scala/scalanative/build/Config.scala
++++ b/tools/src/main/scala/scala/scalanative/build/Config.scala
+@@ -195,6 +195,25 @@ sealed trait Config {
+     }
+   }
+ 
++  /** Cosmopolitan libc (`x86_64-unknown-cosmo`, `aarch64-unknown-cosmo`): a
++   *  static ELF per architecture, which cosmo's `apelink` can join into one
++   *  executable for Linux, macOS, Windows and the BSDs. Its C code is compiled
++   *  against Cosmopolitan's headers, which the compile and linking options
++   *  must point to.
++   */
++  private[scalanative] lazy val targetsCosmopolitan: Boolean =
++    compilerConfig.targetTriple.exists(
++      TargetTriple.parse(_).os == TargetTriple.OS.Cosmo
++    )
++
++  /** The triple clang and LLVM are given. Cosmopolitan libc: Linux's, the ELF
++   *  platform its headers expect (they undefine `__linux__` themselves).
++   */
++  private[scalanative] lazy val llvmTargetTriple: Option[String] =
++    compilerConfig.targetTriple.map { t =>
++      if (targetsCosmopolitan) t.takeWhile(_ != '-') + "-unknown-linux" else t
++    }
++
+   private[scalanative] lazy val targetsLinux: Boolean =
+     compilerConfig.targetTriple.fold(Platform.isLinux) { customTriple =>
+       Seq("linux").exists(customTriple.contains(_))
+diff --git a/tools/src/main/scala/scala/scalanative/build/LLVM.scala b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
+index 9be97275e..04c214fa7 100644
+--- a/tools/src/main/scala/scala/scalanative/build/LLVM.scala
++++ b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
+@@ -175,10 +175,36 @@ private[scalanative] object LLVM {
+     if (result != 0) {
+       throw new BuildException(s"Failed to compile ${inpath}")
+     }
++    if (config.targetsCosmopolitan && !isLl && !inpath.endsWith(".S"))
++      cosmoFixupObj(outpath)
+ 
+     objPath
+   }
+ 
++  /** Cosmopolitan libc's `fixupobj`, which its own compiler driver runs on
++   *  every object it compiles: among other things it rewrites thread-local
++   *  accesses for the TLS register Cosmopolitan uses on aarch64 (x28, not
++   *  tpidr_el0). Generated code has no thread-locals, so only C/C++ objects
++   *  need it. Its path comes in the `scalanative.cosmo.fixupobj` property,
++   *  set by the build driver that knows where Cosmopolitan's tools are. The
++   *  tool is an APE program: run through `sh` everywhere but on Windows.
++   */
++  private[scalanative] def cosmoFixupObj(path: String)(implicit
++      config: Config
++  ): Unit = {
++    val tool = Option(System.getProperty("scalanative.cosmo.fixupobj"))
++      .getOrElse(
++        throw new BuildException(
++          "targeting Cosmopolitan libc needs its fixupobj tool: set the scalanative.cosmo.fixupobj property"
++        )
++      )
++    val cmd =
++      if (Platform.isWindows) Seq(tool, path) else Seq("/bin/sh", tool, path)
++    config.logger.running(cmd)
++    if (runProcess(cmd, config.workDir.toFile, config.logger) != 0)
++      throw new BuildException(s"fixupobj failed on $path")
++  }
++
+   /** Links a collection of `.ll.o` files and the `.o` files from the
+    *  `nativelib`, other libaries, and the application project into the native
+    *  binary.
+@@ -298,6 +324,8 @@ private[scalanative] object LLVM {
+       val platformsLinks =
+         if (config.targetsWindows) Seq("dbghelp")
+         else if (config.targetsOpenBSD) Seq("pthread")
++        // all in Cosmopolitan's libcosmo.a, which the linking options name
++        else if (config.targetsCosmopolitan) Nil
+         else if (config.targetsNetBSD) Seq("pthread", "m")
+         else Seq("pthread", "dl", "m")
+       platformsLinks ++ srclinks ++ gclinks
+@@ -529,7 +557,7 @@ private[scalanative] object LLVM {
+     }
+ 
+   private def target(implicit config: Config): Seq[String] =
+-    config.compilerConfig.targetTriple match {
++    config.llvmTargetTriple match {
+       case Some(tt) => Seq("-target", tt)
+       case None     => Seq("-Wno-override-module")
+     }
+diff --git a/tools/src/main/scala/scala/scalanative/build/TargetTriple.scala b/tools/src/main/scala/scala/scalanative/build/TargetTriple.scala
+index 68b6a0c11..16a098bd8 100644
+--- a/tools/src/main/scala/scala/scalanative/build/TargetTriple.scala
++++ b/tools/src/main/scala/scala/scalanative/build/TargetTriple.scala
+@@ -355,6 +355,8 @@ private[scalanative] object TargetTriple {
+       case os if os.startsWith("emscripten")  => Emscripten
+       case os if os.startsWith("shadermodel") => ShaderModel
+       case os if os.startsWith("liteos")      => LiteOS
++      // Not an LLVM OS: Cosmopolitan libc, see Config.targetsCosmopolitan
++      case os if os.startsWith("cosmo")       => Cosmo
+       case _                                  => Unknown
+     }
+ 
+@@ -371,6 +373,7 @@ private[scalanative] object TargetTriple {
+     final val DriverKit = "driverkit"
+     final val ELFIAMCU = "elfiamcu"
+     final val Emscripten = "emscripten"
++    final val Cosmo = "cosmo"
+     final val FreeBSD = "freebsd"
+     final val Fuchsia = "fuchsia"
+     final val Haiku = "haiku"

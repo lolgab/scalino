@@ -811,6 +811,7 @@ process, so the program is parsed only once.
 | `x86_64-unknown-netbsd`, `aarch64-unknown-netbsd` | any host | a sysroot (NetBSD 10.1); runs on 10.1 and later. Exceptions have no stack traces, as in Scala Native |
 | `x86_64-unknown-openbsd`, `aarch64-unknown-openbsd` | any host | a sysroot (OpenBSD 8.0); runs on OpenBSD 8.0 only, as OpenBSD changes its ABI every release. A stack overflow on the main thread is a segfault, not a `StackOverflowError` |
 | `aarch64-apple-ios`, `aarch64-apple-tvos`, and `-simulator` variants (also `x86_64-apple-ios-simulator`, `aarch64-apple-watchos-simulator`) | any host | a sysroot, like macOS's; iOS 16, tvOS 16, watchOS 9 or later |
+| `cosmo` (one architecture: `x86_64-unknown-cosmo`, `aarch64-unknown-cosmo`) | Linux, macOS | a sysroot (Cosmopolitan libc 4.0.2), see [One binary for every OS](#one-binary-for-every-os) |
 
 The musl targets are fully static, so one binary runs on every distro. There
 is no 32-bit musl target: musl's `time_t` is 64-bit on every architecture and
@@ -827,6 +828,45 @@ fetches it ahead of time.
 
 `run` and `test` always build for the host, because the result has to run on
 this machine.
+
+### One binary for every OS
+
+`--native-target-triple cosmo` links against
+[Cosmopolitan libc](https://github.com/jart/cosmopolitan) and writes an
+[Actually Portable Executable](https://justine.lol/ape.html): one file that runs
+on Linux, macOS, Windows, FreeBSD, NetBSD and OpenBSD, on x86_64 and ARM64.
+
+```console
+$ scalino package Hello.scala -o hello --native-target-triple cosmo
+Wrote /tmp/demo/hello
+$ ./hello
+Hello from Mac OS X on aarch64
+$ docker run --rm --platform linux/arm64 -v $PWD:/w:ro alpine:3.20 sh -c 'cd /w && ./hello'
+Hello from Linux on aarch64
+```
+
+The file holds an x86_64 and an ARM64 build of the program, both linked on
+this machine, and a small loader for each OS. `x86_64-unknown-cosmo` and
+`aarch64-unknown-cosmo` build one architecture only, which makes a smaller
+file.
+
+- On Windows the file needs an `.exe` or `.com` name. Windows on ARM runs the
+  x86_64 build, emulated.
+- It starts as a shell script, so it runs from a shell. Something that
+  `exec`s it directly (Docker's exec form, systemd) needs `sh ./hello`. On
+  Apple silicon the first run compiles the loader with the system's `cc`, from
+  the Xcode Command Line Tools.
+- Scala Native sees the OS `cosmo`: `LinktimeInfo.isLinux`, `isMac` and
+  `isWindows` are all false and `LinktimeInfo.isCosmopolitan` is true, so code
+  takes its POSIX paths. Cosmopolitan provides POSIX on every OS, Windows
+  included. `scala.scalanative.runtime.Platform.isLinux()`, `isMac()`,
+  `isWindows()` and the BSD ones tell at runtime which OS the program runs on,
+  and `os.name` is the JVM's name for it.
+- What Cosmopolitan libc doesn't have (`wordexp`, `if_nameindex`, POSIX
+  timers, mutex priority protocols) fails to link if a program uses it. There
+  are no continuations (virtual threads) and no static C libraries (OpenSSL
+  and the others below). A stack overflow on the main thread on Linux is a
+  segfault, not a `StackOverflowError`.
 
 ### Sysroots
 
@@ -847,6 +887,7 @@ has no sysroot yet.
 | Android | Termux's packages of the Android NDK (`ndk-sysroot`, `ndk-multilib`), its zlib, `libandroid-posix-semaphore` and `libandroid-wordexp` |
 | FreeBSD, NetBSD, OpenBSD | the headers and libraries of the official release sets (`base.txz`; `base` and `comp`) |
 | iOS, tvOS, watchOS | the same headers and stubs as macOS, for that platform |
+| Cosmopolitan | cosmocc's release zip: Cosmopolitan's headers, libc and linker scripts, its GNU ld and its `apelink`, not its compilers. Only those files are downloaded, about 45 MB of the 440 MB zip |
 
 The BSD sysroots start from whole release sets, so the first build downloads
 about 160 MB for FreeBSD, 125 MB for NetBSD and 650 MB for OpenBSD (each

@@ -149,20 +149,23 @@ object SysrootBuild:
   /** Installs the sysroot for `triple` into the cache, building it from upstream. */
   def build(triple: String, force: Boolean): Path =
     if !Buildable.contains(triple) then die(s"sysroot build: unknown target '$triple', one of: ${Buildable.mkString(", ")}")
-    val dest = Sysroot.cacheRoot.resolve(triple)
+    // the Cosmopolitan targets share one, see Sysroot.dirName
+    val dirName = Sysroot.dirName(triple)
+    val dest = Sysroot.cacheRoot.resolve(dirName)
     if Files.isDirectory(dest) && Sysroot.complete(triple, dest) && !force then
       println(s"sysroot $triple already installed at $dest (--force to rebuild)")
       return dest
     if Files.isDirectory(dest) && !Sysroot.complete(triple, dest) then
       println(s"sysroot $triple at $dest was built by another scalino recipe -- rebuilding it")
     Files.createDirectories(Sysroot.cacheRoot)
-    val work = Files.createTempDirectory(Sysroot.cacheRoot, s".build-$triple-")
+    val work = Files.createTempDirectory(Sysroot.cacheRoot, s".build-$dirName-")
     try
-      val out = work.resolve(s"scalino-sysroot-$triple")
+      val out = work.resolve(s"scalino-sysroot-$dirName")
       Files.createDirectories(out)
       val arch = triple.takeWhile(_ != '-')
       val host = Packaging.hostFromTriple(triple)
       host.os match
+        case "cosmo" => buildCosmo(work, out)
         case "linux" if host.isMusl => buildMusl(triple, linuxArch(arch), work, out)
         case "linux" => buildGnu(triple, linuxArch(arch), work, out)
         case "macos" | "ios" | "tvos" | "watchos" => buildApple(triple, work, out)
@@ -174,9 +177,187 @@ object SysrootBuild:
       Files.write(out.resolve(Sysroot.StampFile), BuildInfo.sysrootRecipe.getBytes(UTF_8))
       rm(dest)
       Files.move(out, dest)
-      println(s"installed sysroot $triple -> $dest")
+      println(s"installed sysroot $dirName -> $dest")
       dest
     finally ScalinoCli.deleteRecursively(work)
+
+  // ---- Cosmopolitan libc --------------------------------------------------------
+
+  /** The files a `cosmo` sysroot takes from cosmocc's release zip: Cosmopolitan's headers, its libc and startup
+   *  objects and linker scripts per architecture, and its tools (GNU ld, `apelink`, `fixupobj`, the APE loaders).
+   *  Not its compilers: the host's clang compiles for it (cli's LinkDriver passes it cosmocc's flags). */
+  private def cosmoMember(path: String): Boolean =
+    val tools = Set("apelink", "fixupobj", "ape-x86_64.elf", "ape-aarch64.elf", "ape-m1.c")
+    val lib = Map("x86_64" -> Set("libcosmo.a", "crt.o", "ape.o", "ape.lds"), "aarch64" -> Set("libcosmo.a", "crt.o", "aarch64.lds"))
+    path.split('/').toList match
+      case "include" :: rest => rest.nonEmpty && !path.endsWith("/")
+      case List(arch, "lib", f) => lib.get(arch.stripSuffix("-linux-cosmo")).exists(_.contains(f)) && arch.endsWith("-linux-cosmo")
+      case List("bin", f) => tools.contains(f)
+      case List("libexec", "gcc", arch, _, "ld.bfd") => arch.endsWith("-linux-cosmo")
+      case List("LICENSE.gpl3") | List("README.md") => true
+      case _ => false
+
+  /** Scala Native's data sections (classes, strings, ...), which ape.lds leaves as orphan sections after .data:
+   *  then the x86_64 image's PE header (the one Windows loads) says more file data than there is and `apelink`
+   *  rejects it. Inside .data, as ape.lds puts Cosmopolitan's own (before .dataepilogue). */
+  private val ScalaNativeSections = List("sn_classlist", "sn_global_objects", "sn_strings", "sn_classinfo")
+
+  private def buildCosmo(work: Path, out: Path): Unit =
+    val ver = pin("COSMOCC_VERSION")
+    val name = s"cosmocc-$ver.zip"
+    val files = zipMembers(s"https://github.com/jart/cosmopolitan/releases/download/$ver/$name", name,
+      pin("COSMOCC_ZIP_SIZE").toLong, pin("COSMOCC_MEMBERS_SHA256"), cosmoMember)
+    def put(member: String, to: Path): Unit = copy(files.resolve(member), to)
+    for f <- walk(files.resolve("include")) if Files.isRegularFile(f) do
+      copy(f, out.resolve(files.relativize(f).toString))
+    // zlib is part of libcosmo (every name prefixed with _Cz_), its header under third_party/
+    Files.write(out.resolve("include/zlib.h"),
+      "/* scalino: Cosmopolitan libc's zlib, part of libcosmo.a */\n#include \"third_party/zlib/zlib.h\"\n".getBytes(UTF_8))
+    for (arch, fs) <- List("x86_64" -> List("libcosmo.a", "crt.o", "ape.o", "ape.lds"), "aarch64" -> List("libcosmo.a", "crt.o", "aarch64.lds")) do
+      val lib = out.resolve(arch).resolve("lib")
+      for f <- fs do put(s"$arch-linux-cosmo/lib/$f", lib.resolve(f))
+      // the libraries `@link` names that are all in libcosmo: empty archives, as cosmocc has
+      for l <- List("c", "m", "dl", "pthread", "rt", "resolv", "crypt", "z") do
+        Files.write(lib.resolve(s"lib$l.a"), "!<arch>\n".getBytes(UTF_8))
+      val ld = walk(files.resolve("libexec/gcc").resolve(s"$arch-linux-cosmo")).find(_.getFileName.toString == "ld.bfd")
+        .getOrElse(die(s"sysroot build: no ld.bfd for $arch in $name"))
+      copy(ld, out.resolve("bin").resolve(s"ld.bfd-$arch"))
+    val apeLds = new String(Files.readAllBytes(out.resolve("x86_64/lib/ape.lds")), UTF_8)
+    val anchor = "    KEEP(*(.dataepilogue))\n"
+    if !apeLds.contains(anchor) then die(s"sysroot build: $name's ape.lds has no `${anchor.trim}` to put Scala Native's sections before")
+    val snSections = ScalaNativeSections.map(n => s"    . = ALIGN(8);\n    __start_$n = .;\n    KEEP(*($n))\n    __stop_$n = .;\n").mkString
+    Files.write(out.resolve("x86_64/lib/ape-scalanative.lds"), apeLds.replace(anchor, snSections + anchor).getBytes(UTF_8))
+    val bin = out.resolve("bin")
+    for t <- List("apelink", "fixupobj", "ape-x86_64.elf", "ape-aarch64.elf", "ape-m1.c") do put(s"bin/$t", bin.resolve(t))
+    // The tools are APE programs: on Windows a PE that needs an .exe name, elsewhere a shell script that `sh` runs
+    // (no exec bit needed). clang's --ld-path wants one executable: a wrapper script.
+    for arch <- List("x86_64", "aarch64") do
+      if ScalinoCli.isWindows then copy(bin.resolve(s"ld.bfd-$arch"), bin.resolve(s"ld.bfd-$arch.exe"))
+      else
+        val w = bin.resolve(s"ld.bfd-$arch.sh")
+        Files.write(w, s"#!/bin/sh\nexec /bin/sh \"$$(dirname \"$$0\")/ld.bfd-$arch\" \"$$@\"\n".getBytes(UTF_8))
+        w.toFile.setExecutable(true)
+    if ScalinoCli.isWindows then for t <- List("apelink", "fixupobj") do copy(bin.resolve(t), bin.resolve(s"$t.exe"))
+    // run through `sh` they still check their own exec bit ("ape error: ... maybe chmod +x")
+    else for t <- List("apelink", "fixupobj", "ld.bfd-x86_64", "ld.bfd-aarch64") do bin.resolve(t).toFile.setExecutable(true)
+    put("LICENSE.gpl3", out.resolve("LICENSES/binutils-COPYING3"))
+    writeReadme(out, "cosmo",
+      s"""Components (from the cosmocc $ver release, https://github.com/jart/cosmopolitan):
+         |  include/, */lib/          Cosmopolitan libc's headers, libc (libcosmo.a), startup code and linker scripts
+         |                            (ISC; it also contains code under the licences of musl, the BSDs, zlib, LLVM's
+         |                            libcxx/compiler-rt and others, whose notices libcosmo.a embeds in every
+         |                            program: see https://github.com/jart/cosmopolitan/blob/$ver/LICENSE and
+         |                            its third_party/ directory).
+         |  bin/apelink, bin/fixupobj, bin/ape-*   Cosmopolitan's tools and APE loaders (ISC).
+         |  bin/ld.bfd-*              GNU ld from GNU Binutils, cosmocc's build of it (GPL-3.0-or-later, see
+         |                            binutils-COPYING3; sources: https://www.gnu.org/software/binutils/).
+         |cosmocc's own README is README.cosmocc.md.""".stripMargin)
+    put("README.md", out.resolve("LICENSES/README.cosmocc.md"))
+
+  /** The `want`ed members of the zip at `url` (`size` bytes), without downloading all of it: its central directory,
+   *  then each run of wanted members, with HTTP range requests (from the mirror, else upstream, as `download`).
+   *  Cached in `sources`, under `<name>.members`. `manifestSha256` pins them: the sha256 of their
+   *  `<sha256>  <path>` lines, sorted by path (what `sha256sum` prints). */
+  private def zipMembers(url: String, name: String, size: Long, manifestSha256: String, want: String => Boolean): Path =
+    val dir = sources.resolve(s"$name.members")
+    def manifestOf(paths: List[String]): String =
+      paths.sorted.map(p => s"${sha256Hex(Files.readAllBytes(dir.resolve(p)))}  $p\n").mkString
+    val listFile = dir.resolve(".members")
+    if Files.isRegularFile(listFile) then
+      val paths = new String(Files.readAllBytes(listFile), UTF_8).linesIterator.filter(_.nonEmpty).toList
+      if paths.forall(p => Files.isRegularFile(dir.resolve(p))) && sha256Hex(manifestOf(paths).getBytes(UTF_8)) == manifestSha256 then
+        return dir
+    rm(dir)
+    // (url, quiet): a file the mirror lacks is not worth a curl error when upstream is tried next
+    val bases = mirror.toList.map(m => (s"$m/${mirrorName(name)}", upstreamOn)) ++ (if upstreamOn then List((url, false)) else Nil)
+    if bases.isEmpty then die("sysroot build: SCALINO_SYSROOT_MIRROR and SCALINO_SYSROOT_UPSTREAM are both off")
+    var problems = List.empty[String]
+    for (base, quiet) <- bases if !Files.isRegularFile(listFile) do
+      try
+        println(s"downloading part of $base")
+        val paths = fetchZipMembers(base, size, want, dir, quiet)
+        val manifest = manifestOf(paths)
+        if sha256Hex(manifest.getBytes(UTF_8)) != manifestSha256 then
+          problems = problems :+ s"$base: the files differ from the pinned ones (manifest sha256 ${sha256Hex(manifest.getBytes(UTF_8))}, expected $manifestSha256)"
+          rm(dir)
+        else Files.write(listFile, paths.mkString("", "\n", "\n").getBytes(UTF_8))
+      catch case e: java.io.IOException =>
+        problems = problems :+ s"$base: ${e.getMessage}"
+        rm(dir)
+    if !Files.isRegularFile(listFile) then die(s"sysroot build: ${problems.mkString("; ")}")
+    dir
+
+  /** Bytes `from` to `to` (inclusive) of `url`. --max-filesize: a server that ignores the range sends it all. */
+  private def httpRange(url: String, from: Long, to: Long, part: Path, quiet: Boolean): Array[Byte] =
+    val n = to - from + 1
+    val curl = List("curl", if quiet then "-fsL" else "-fsSL", "--retry", "3", "--max-filesize", n.toString, "-r", s"$from-$to", "-o", part.toString, url)
+    if runInherited(curl) != 0 then throw new java.io.IOException(s"download of bytes $from-$to failed")
+    val b = Files.readAllBytes(part)
+    Files.delete(part)
+    if b.length != n then throw new java.io.IOException(s"asked for $n bytes at $from, got ${b.length}")
+    b
+
+  /** Writes the members of the remote zip `url` that `want` picks into `dir`; their paths. */
+  private def fetchZipMembers(url: String, size: Long, want: String => Boolean, dir: Path, quiet: Boolean): List[String] =
+    Files.createDirectories(dir)
+    val part = dir.resolve(".part")
+    def u16(b: Array[Byte], i: Int): Int = (b(i) & 0xff) | (b(i + 1) & 0xff) << 8
+    def u32(b: Array[Byte], i: Int): Long = (u16(b, i) | u16(b, i + 2).toLong << 16) & 0xffffffffL
+    // the end of central directory record: in the last 64 KiB + 22 bytes (it ends with a comment of up to 64 KiB)
+    val tailStart = math.max(0L, size - 65557)
+    val tail = httpRange(url, tailStart, size - 1, part, quiet)
+    val eocd = (tail.length - 22 to 0 by -1).find(i => u32(tail, i) == 0x06054b50L)
+      .getOrElse(throw new java.io.IOException("no end of central directory record (a ZIP64 archive?)"))
+    val cdSize = u32(tail, eocd + 12)
+    val cdOffset = u32(tail, eocd + 16)
+    val cd =
+      if cdOffset >= tailStart then java.util.Arrays.copyOfRange(tail, (cdOffset - tailStart).toInt, (cdOffset - tailStart + cdSize).toInt)
+      else httpRange(url, cdOffset, cdOffset + cdSize - 1, part, quiet)
+    case class Entry(path: String, method: Int, crc: Long, csize: Long, usize: Long, offset: Long)
+    val entries = List.newBuilder[Entry]
+    var i = 0
+    while i + 46 <= cd.length && u32(cd, i) == 0x02014b50L do
+      val n = u16(cd, i + 28)
+      entries += Entry(new String(cd, i + 46, n, UTF_8), u16(cd, i + 10), u32(cd, i + 16), u32(cd, i + 20), u32(cd, i + 24), u32(cd, i + 42))
+      i += 46 + n + u16(cd, i + 30) + u16(cd, i + 32)
+    val all = entries.result().sortBy(_.offset)
+    // a member's bytes end where the next one's local header starts
+    val ends = (all.drop(1).map(_.offset) :+ cdOffset).zip(all).map((end, e) => e.offset -> end).toMap
+    val wanted = all.filter(e => !e.path.endsWith("/") && want(e.path))
+    // runs of wanted members less than 1 MiB apart: one request each
+    val runs = wanted.foldLeft(List.empty[List[Entry]]) {
+      case (run :: rest, e) if e.offset - ends(run.head.offset) < (1L << 20) => (e :: run) :: rest
+      case (acc, e) => List(e) :: acc
+    }.reverse.map(_.reverse)
+    for run <- runs do
+      val from = run.head.offset
+      val bytes = httpRange(url, from, ends(run.last.offset) - 1, part, quiet)
+      for e <- run do
+        val h = (e.offset - from).toInt
+        if u32(bytes, h) != 0x04034b50L then throw new java.io.IOException(s"bad local header for ${e.path}")
+        val data = h + 30 + u16(bytes, h + 26) + u16(bytes, h + 28)
+        val content = e.method match
+          case 0 => java.util.Arrays.copyOfRange(bytes, data, data + e.csize.toInt)
+          case 8 =>
+            val inf = new java.util.zip.Inflater(true)
+            try
+              inf.setInput(bytes, data, e.csize.toInt)
+              val outBytes = new Array[Byte](e.usize.toInt)
+              var n = 0
+              while n < outBytes.length && !inf.finished() do
+                val k = inf.inflate(outBytes, n, outBytes.length - n)
+                if k == 0 && (inf.needsInput() || inf.needsDictionary()) then throw new java.io.IOException(s"truncated ${e.path}")
+                n += k
+              outBytes
+            finally inf.end()
+          case m => throw new java.io.IOException(s"${e.path}: unsupported compression method $m")
+        val crc = new java.util.zip.CRC32()
+        crc.update(content, 0, content.length)
+        if content.length != e.usize || crc.getValue != e.crc then throw new java.io.IOException(s"${e.path}: corrupt (size or CRC-32 mismatch)")
+        val f = dir.resolve(e.path)
+        Files.createDirectories(f.getParent)
+        Files.write(f, content)
+    wanted.map(_.path)
 
   /** A Linux architecture as the package sources name it. `rt`: compiler-rt's name for it
    *  (libclang_rt.builtins-<rt>.a), `multiarch`: Debian's directory for the triple's libc. */

@@ -12,6 +12,12 @@
 // build behaves the same on every machine. Windows targets use llvm-mingw's
 // mingw-w64 data. FreeBSD, NetBSD and OpenBSD targets use the system's own
 // release sets, Android targets Termux's NDK sysroot packages.
+//
+// `cosmo` is Cosmopolitan libc: one Actually Portable Executable for Linux,
+// macOS, Windows and the BSDs, on x86_64 and aarch64 at once
+// (`x86_64-unknown-cosmo`/`aarch64-unknown-cosmo`: one architecture only). The
+// three share one sysroot, named `cosmo`: Cosmopolitan's headers, libc and
+// linker scripts plus its tools (GNU ld, apelink), see SysrootBuild.buildCosmo.
 
 import java.nio.file.{Files, Path, Paths}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -39,7 +45,15 @@ object Sysroot:
       // Apple's other platforms (device and simulator)
       "aarch64-apple-ios", "aarch64-apple-ios-simulator", "x86_64-apple-ios-simulator",
       "aarch64-apple-tvos", "aarch64-apple-tvos-simulator",
-      "aarch64-apple-watchos-simulator")
+      "aarch64-apple-watchos-simulator",
+      // Cosmopolitan libc: every OS, both architectures (or one)
+      "cosmo", "x86_64-unknown-cosmo", "aarch64-unknown-cosmo")
+
+  /** Cosmopolitan libc targets, which share the sysroot named `cosmo`. */
+  def isCosmo(triple: String): Boolean = triple == "cosmo" || triple.endsWith("-unknown-cosmo")
+
+  /** The name of `triple`'s sysroot directory. */
+  def dirName(triple: String): String = if isCosmo(triple) then "cosmo" else triple
 
   /** Targets the addons (static C libraries, see `Addons`) are built for. */
   val AddonTargets: List[String] = Supported.take(8)
@@ -59,9 +73,10 @@ object Sysroot:
    *  (deb/rpm/brew) put theirs. */
   def roots: List[Path] = List(cacheRoot, Paths.get(dist).resolve("sysroots")).distinct
 
-  /** Unix-style sysroots have usr/, mingw ones (Windows) <arch>-w64-mingw32/. */
+  /** Unix-style sysroots have usr/, mingw ones (Windows) <arch>-w64-mingw32/, Cosmopolitan's include/ and bin/. */
   private def looksLikeSysroot(d: Path): Boolean =
-    Files.isDirectory(d.resolve("usr")) || Files.isDirectory(d.resolve("generic-w64-mingw32"))
+    Files.isDirectory(d.resolve("usr")) || Files.isDirectory(d.resolve("generic-w64-mingw32")) ||
+      Files.isDirectory(d.resolve("include")) && Files.isDirectory(d.resolve("bin"))
 
   /** Name of the file `SysrootBuild.build` writes into a sysroot: `BuildInfo.sysrootRecipe` at the time. */
   val StampFile = ".scalino-recipe"
@@ -78,7 +93,7 @@ object Sysroot:
       catch case _: java.io.IOException => false
 
   def find(triple: String): Option[Path] =
-    roots.map(_.resolve(triple)).find(d => looksLikeSysroot(d) && complete(triple, d))
+    roots.map(_.resolve(dirName(triple))).find(d => looksLikeSysroot(d) && complete(triple, d))
 
   /** `--native-sysroot <triple>=<dir>` entries for `triples`: what the user
    *  gave, else what's installed, else what `SysrootBuild` assembles on the
@@ -102,7 +117,7 @@ object Sysroot:
    *  (and every Linux one) links with lld. Downloaded on first use, like the sysroots. */
   def ensureLld(triples: List[String]): Option[String] =
     val host = Packaging.detectHost()
-    val needed = triples.exists { t =>
+    val needed = triples.filterNot(isCosmo).exists { t =>
       val target = Packaging.hostFromTriple(t)
       // Apple's ld (on a Mac) links for every Apple platform
       val apple = Set("macos", "ios", "tvos", "watchos")
@@ -207,7 +222,7 @@ object Sysroot:
           case Some(p) => println(p)
           case None => die(s"sysroot lld: no prebuilt lld for ${host.triple}, install lld with your package manager")
       case List("list") =>
-        for t <- Supported do
+        for t <- Supported.filterNot(t => isCosmo(t) && t != "cosmo") do
           println(s"$t  ${find(t).map(_.toString).getOrElse("(not installed -- `scalino sysroot build " + t + "`)")}")
       case List("path", t) =>
         find(t) match

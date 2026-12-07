@@ -759,6 +759,58 @@ jobs:
           done
           grep -q "stress ok" stress.out && grep -q "zip ok" zipRoundTrip.out
 
+  # Cosmopolitan libc: one APE per program (x86_64 + aarch64, every OS), built once on Linux...
+  cosmo:
+    name: cosmo (build)
+    needs: dotc
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-build-deps
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-linux-x86_64
+          path: ${{ runner.temp }}
+
+      - name: Unpack dist
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C dist -xzf "$RUNNER_TEMP/dist.tgz"
+
+      - name: Build the APEs
+        shell: bash
+        run: RUN=0 tests/cosmo/run.sh dist/scalino cosmo-out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cosmo-binaries
+          path: cosmo-out
+          retention-days: 3
+
+  # ...and those same two files run on each of these, no scalino needed (Windows on ARM: the x86_64 half, emulated)
+  cosmo-run:
+    name: cosmo (${{ matrix.os }})
+    needs: cosmo
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cosmo-binaries
+          path: cosmo-out
+
+      - name: Run the APEs
+        shell: bash
+        run: tests/cosmo/run.sh --run cosmo-out
+
   # scalino-lsp for Windows: needs the LSP's NIR (lsp job) and the scalino CLI that builds the mingw sysroots (dotc job).
   windows-lsp:
     name: windows-lsp

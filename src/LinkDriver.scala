@@ -478,13 +478,104 @@ object LinkDriver:
             .withCppOptions(cDefines ++ cppFlags ++ genericInclude ++ opts.cppCompile)
             .withCOptions(cDefines ++ genericInclude ++ addonCompile ++ opts.cCompile ++ (if opts.heapHistogram then Seq("-DSCALINO_HEAP_HISTOGRAM") else Seq.empty))
         )
-    val configs: List[Config] = mainClasses.flatMap { m =>
-      val dir = workDirFor(m)
-      val forMain =
-        if m == mainClass then config
-        else config.withBaseDir(dir).withModuleName(m).withMainClass(Some(m)).withClassPath(cpFor(dir))
-      if opts.targetTriples.isEmpty then List(forMain) else opts.targetTriples.distinct.map(forTriple(forMain, dir, _))
-    }
+    // ---- Cosmopolitan libc ----------------------------------------------------
+    // `cosmo`: one Actually Portable Executable (APE) for Linux, macOS, Windows and the BSDs on x86_64 and
+    // aarch64. Each architecture is linked to a static ELF as `<arch>-unknown-cosmo` (Scala Native sees the OS
+    // `cosmo`), then cosmo's apelink joins them into one file. `x86_64-unknown-cosmo`/`aarch64-unknown-cosmo`
+    // make an APE of that architecture only. The C runtime is compiled by this clang against Cosmopolitan's
+    // headers with the flags its own compiler driver (cosmocc) uses, and linked with its GNU ld and linker
+    // scripts. Everything comes from the sysroot `scalino sysroot build cosmo` installs (cli/SysrootBuild.scala).
+    def isCosmo(t: String): Boolean = t == "cosmo" || t.endsWith("-unknown-cosmo")
+    val windowsHost = sys.props.getOrElse("os.name", "").toLowerCase.startsWith("windows")
+    def cosmoSysroot(t: String): Path =
+      opts.sysroots.get(t).orElse(opts.sysroots.get("cosmo")).map(Paths.get(_).toAbsolutePath)
+        .getOrElse(die(s"targeting $t needs Cosmopolitan libc: pass --sysroot cosmo=<dir> (`scalino sysroot build cosmo` installs it)"))
+    /** Cosmopolitan's tools are APE programs themselves: a PE file on Windows, a shell script elsewhere. */
+    def cosmoTool(sysroot: Path, name: String): List[String] =
+      val bin = sysroot.resolve("bin")
+      if windowsHost then List(bin.resolve(s"$name.exe").toString) else List("/bin/sh", bin.resolve(name).toString)
+    def runCosmoTool(cmd: List[String]): Unit =
+      logger.debug(cmd.mkString(" "))
+      val p = new ProcessBuilder(cmd*).inheritIO().start()
+      if p.waitFor() != 0 then throw new BuildException(s"`${cmd.mkString(" ")}` failed")
+
+    /** The link of `t` (`x86_64-unknown-cosmo` or `aarch64-unknown-cosmo`) into `dir`. */
+    def cosmoConfig(config: Config, dir: Path, t: String): Config =
+      val arch = t.takeWhile(_ != '-')
+      val sysroot = cosmoSysroot(t)
+      val lib = sysroot.resolve(arch).resolve("lib")
+      val include = sysroot.resolve("include")
+      // What cosmocc compiles with: on aarch64 x18 (the platform register of macOS and Windows) and x28 (Cosmopolitan's
+      // TLS register) are never allocated; on x86_64 no red zone (cosmocc allows one only in its Linux-only mode);
+      // frame pointers, for its backtraces; non-PIC code, one static image. DirectCodeGen honors these flags too.
+      val (codegenFlags, cArchFlags, script, pageSize, crt) = arch match
+        case "x86_64" =>
+          // ape.lds plus Scala Native's own data sections, see SysrootBuild.buildCosmo
+          (List("-mno-red-zone"), List("-mno-tls-direct-seg-refs"), lib.resolve("ape-scalanative.lds"), 4096, List(lib.resolve("ape.o"), lib.resolve("crt.o")))
+        case "aarch64" =>
+          (List("-ffixed-x18", "-ffixed-x28"), List("-fsigned-char"), lib.resolve("aarch64.lds"), 16384, List(lib.resolve("crt.o")))
+        case other => die(s"Cosmopolitan libc targets x86_64 and aarch64, not $other")
+      val cFlags = List("-D__COSMOPOLITAN__", "-D__COSMOCC__", "-include", "libc/integral/normalize.inc",
+        "-nostdinc", "-isystem", include.toString, "-fno-semantic-interposition", "-D_GNU_SOURCE") ++ cArchFlags
+      val ld = sysroot.resolve("bin").resolve(if windowsHost then s"ld.bfd-$arch.exe" else s"ld.bfd-$arch.sh")
+      val linkFlags = List("-static", "-nostdlib", "-fuse-ld=bfd", s"--ld-path=$ld", "-Wl,-z,noexecstack", "-Wl,-z,norelro",
+        "-Wl,--gc-sections", "-Wl,--eh-frame-hdr", s"-Wl,-T,$script", s"-Wl,-z,common-page-size=$pageSize",
+        "-Wl,-z,max-page-size=16384", s"-L$lib") ++ crt.map(_.toString) :+ "-lcosmo"
+      config.withBaseDir(dir).withCompilerConfig(
+        _.withTargetTriple(Some(s"$arch-unknown-cosmo"))
+          .withLLVMDirectCodeGen(opts.directCodegen.getOrElse(true))
+          .withCompileOptions(List("-fno-pic", "-fno-omit-frame-pointer") ++ codegenFlags ++ opts.compile)
+          .withCOptions(cFlags ++ opts.cCompile ++ (if opts.heapHistogram then Seq("-DSCALINO_HEAP_HISTOGRAM") else Seq.empty))
+          .withCppOptions(List("-isystem", include.resolve("third_party/libcxx").toString) ++ cFlags ++ opts.cppCompile)
+          .withLinkingOptions(linkFlags ++ opts.linking)
+      )
+
+    /** An APE program at `out`, from the ELF links of `configs` (one per architecture). */
+    case class Ape(configs: List[Config], out: Path, sysroot: Path)
+    def makeApe(ape: Ape, elfs: List[Path]): Unit =
+      // fixupobj on the linked ELF as on the objects (cosmocc does both), then apelink with the APE loaders of
+      // the architectures it holds (ape-m1.c: the one macOS on Apple silicon compiles on first run)
+      for e <- elfs do runCosmoTool(cosmoTool(ape.sysroot, "fixupobj") :+ e.toString)
+      val bin = ape.sysroot.resolve("bin")
+      val loaders = ape.configs.flatMap(_.compilerConfig.targetTriple).map(_.takeWhile(_ != '-')).distinct
+        .flatMap(a => List("-l", bin.resolve(s"ape-$a.elf").toString)) ++
+        (if ape.configs.exists(_.compilerConfig.targetTriple.exists(_.startsWith("aarch64"))) then List("-M", bin.resolve("ape-m1.c").toString) else Nil)
+      java.nio.file.Files.createDirectories(ape.out.getParent)
+      val tmp = ape.out.resolveSibling(ape.out.getFileName.toString + ".tmp")
+      runCosmoTool(cosmoTool(ape.sysroot, "apelink") ++ loaders ++ List("-o", tmp.toString) ++ elfs.map(_.toString))
+      java.nio.file.Files.move(tmp, ape.out, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      logger.info(s"Wrote the Cosmopolitan APE ${ape.out}")
+
+    /** The configs of target `t` for one main class (whose work dir is `dir`), and the APE they make. */
+    def forTarget(forMain: Config, dir: Path, t: String): (List[Config], Option[Ape]) =
+      if !isCosmo(t) then (List(forTriple(forMain, dir, t)), None)
+      else
+        val arches = if t == "cosmo" then List("x86_64", "aarch64") else List(t.takeWhile(_ != '-'))
+        // ELFs in subdirectories, the APE where the CLI collects the target's binary (<dir>/<t>/<name>)
+        val cs = arches.map(a => cosmoConfig(forMain, dir.resolve(t).resolve(s"$a-elf"), s"$a-unknown-cosmo"))
+        val name = forMain.mainClass.getOrElse(forMain.moduleName)
+        (cs, Some(Ape(cs, dir.resolve(t).resolve(name), cosmoSysroot(t))))
+
+    val (configs: List[Config], apes: List[Ape]) =
+      val perTarget = mainClasses.flatMap { m =>
+        val dir = workDirFor(m)
+        val forMain =
+          if m == mainClass then config
+          else config.withBaseDir(dir).withModuleName(m).withMainClass(Some(m)).withClassPath(cpFor(dir))
+        if opts.targetTriples.isEmpty then List((List(forMain), None)) else opts.targetTriples.distinct.map(forTarget(forMain, dir, _))
+      }
+      (perTarget.flatMap(_._1), perTarget.flatMap(_._2))
+    for t <- opts.targetTriples.find(isCosmo) do
+      // compiled C objects get fixupobj too (patches/scala-native: LLVM.cosmoFixupObj)
+      System.setProperty("scalanative.cosmo.fixupobj", cosmoTool(cosmoSysroot(t), "fixupobj").last)
+    /** Links every config, then makes the APEs from their outputs. */
+    def linkAll()(using Scope): Unit =
+      val outs = configs.map { c =>
+        val outPath = Build.buildCachedAwait(c)
+        logger.debug(s"LINKED: $outPath")
+        c -> outPath
+      }
+      for ape <- apes do makeApe(ape, ape.configs.map(c => outs.collectFirst { case (k, p) if k eq c => p }.get))
     // SCALINO_LOWER_CACHE keeps one slot per process (patches/scala-native-0029): with several main
     // classes each link would drop the previous one's cache, all cost and no reuse. Set before any link.
     if mainClasses.size > 1 then
@@ -510,9 +601,7 @@ object LinkDriver:
           // closes stdin and spawns a fresh process, since failed builds can leave global caches
           // half-updated.
           try
-            for c <- configs do
-              val outPath = Build.buildCachedAwait(c)
-              logger.debug(s"LINKED: $outPath")
+            linkAll()
             // Mirrors scala-js-cli's SCALA_JS_LINKING_DONE; watch mode waits for this line.
             println("SCALINO_LINKING_DONE")
           catch
@@ -527,9 +616,7 @@ object LinkDriver:
       try
         Scope.apply[Unit] { (s: Scope) =>
           given Scope = s
-          for c <- configs do
-            val outPath = Build.buildCachedAwait(c)
-            logger.debug(s"LINKED: $outPath")
+          linkAll()
         }
       catch
         // A build that cannot link (a dependency with no Scala Native artifact, a C symbol nobody

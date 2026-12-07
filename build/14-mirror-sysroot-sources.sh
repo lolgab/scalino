@@ -34,7 +34,8 @@ triples=(${TRIPLES:-x86_64-unknown-linux-musl aarch64-unknown-linux-musl
   x86_64-unknown-freebsd aarch64-unknown-freebsd x86_64-unknown-netbsd aarch64-unknown-netbsd
   x86_64-unknown-openbsd aarch64-unknown-openbsd
   aarch64-apple-ios aarch64-apple-ios-simulator x86_64-apple-ios-simulator
-  aarch64-apple-tvos aarch64-apple-tvos-simulator aarch64-apple-watchos-simulator})
+  aarch64-apple-tvos aarch64-apple-tvos-simulator aarch64-apple-watchos-simulator
+  cosmo})
 # the targets the addons are built for: keep in step with Sysroot.AddonTargets
 addon_triples=" x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-gnu aarch64-pc-windows-gnu "
 # keep in step with Sysroot.Addons
@@ -54,6 +55,15 @@ for t in "${triples[@]}"; do
   # the BSD release sets are big: keep the scratch root small
   rm -rf "$work/root"
 done
+# Cosmopolitan libc: `sysroot build cosmo` fetches only part of cosmocc's zip (HTTP ranges), the mirror has all of it
+source versions.env
+cosmo_zip="$src/cosmocc-$COSMOCC_VERSION.zip"
+if [ ! -f "$cosmo_zip" ]; then
+  curl -fsSL --retry 3 -o "$cosmo_zip.part" "https://github.com/jart/cosmopolitan/releases/download/$COSMOCC_VERSION/cosmocc-$COSMOCC_VERSION.zip"
+  mv "$cosmo_zip.part" "$cosmo_zip"
+fi
+[ "$( { shasum -a 256 "$cosmo_zip" 2>/dev/null || sha256sum "$cosmo_zip"; } | cut -c1-64)" = "$COSMOCC_ZIP_SHA256" ] \
+  || { echo "checksum mismatch for $cosmo_zip" >&2; exit 1; }
 find "$src" -name '*.part' -delete
 
 # the asset name of a file: SysrootBuild.mirrorName
