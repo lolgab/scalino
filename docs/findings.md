@@ -3020,3 +3020,37 @@ instructions retired 190.0G -> 188.4G (-0.8%), same peak RSS, identical diagnost
 side used the shared ivy jars, so other differences in the linker build could be part of the
 instruction delta. Tests: tests/smi-boxes/run.sh gained Longs.scala (fails on the previous dist).
 ptrtag-refs, object-locks, runtime-fastpaths, escape-analysis, jsoniter and native pass.
+
+## `nir.Local` keys without boxes (patch scala-native-0026, 2026-12-07)
+
+`nir.Local` is a value class over a Long, so every generic collection, tuple, `Function1` or
+`productElement` that sees one allocates a box: 61.6M of them in a release-fast link of ape (4% of
+the linkdriver's allocations). Tagging them as Smi would need a runtime change; removing the boxes
+where they are made does not. JFR allocation sampling of a JVM link of dotc (`-XX:-DoEscapeAnalysis`
+so that the JVM keeps the boxes native code keeps) gave the sites:
+
+- `Lower.isNullGuarded` (~36%): its visited set was a `Set[nir.Local]`, rebuilt for nearly every
+  pointer-dereferencing instruction. Now a worklist with a `LongMap` keyed by the raw id.
+- Case class hashing (~24%): `IncrementalCodeGenContext.addEntry` hashes every definition on each
+  link, and `productHash` boxes the Local in `Val.Local`, `Inst.Let`, `Inst.Label` and `Next.Label`
+  through `productElement(0)`. `nir.LocalHash` computes the same value without the box (verified
+  equal to `MurmurHash3.productHash` for 0, small, large, negative and `Long.MaxValue` ids), so the
+  incremental cache keys and the iteration order of hash collections are unchanged.
+  `first.hashCode` on the value class still boxes at the call site; `java.lang.Long.hashCode(id)` doesn't.
+- `ControlFlow.Graph` (~9%): `val (k, Inst.Label(n, params)) = ...` builds a tuple of the bound
+  variables. `Graph.block(id)` / `blockOption(id)` look blocks up in the existing `LongMap` instead
+  of the boxed `find` map (Lower, LinktimeValueResolver).
+- `MergeProcessor.offsets` was a `Map[nir.Local, Int]` next to an identical `LongMap`; the
+  `LongMap` is now `offsets` (also passed to `Eval.run`). `Worklist.retain` takes the raw id
+  (`Long => Boolean` is specialized, `nir.Local => Boolean` boxes every call).
+- Smaller: Lower's `labelPositions`, UseDef's `enterBlock` params, Reach's SMI `pending` map.
+
+Left alone on purpose: maps that are iterated to emit code (Lower's slow-path maps,
+`MergeBlock.outgoing` in MergePostProcessor's cycle search), where a different iteration order
+could change the output; and AbstractCodeGen, which the direct backend replaces.
+
+Results: dotc linked on the JVM (2 interleaved runs each) is byte-identical, instructions -6.5%,
+"Generating intermediate code" 47-57s -> 29s; JFR-sampled Local bytes 2.16% -> 1.22% of all
+(the rest is AbstractCodeGen, which the JVM link uses). Native debug-built linkdriver linking ape
+release-fast (3 interleaved runs each): output byte-identical, instructions retired -2.4%
+(2979G -> 2907G average), wall time and footprint within noise.

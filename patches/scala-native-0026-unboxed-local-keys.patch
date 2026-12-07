@@ -1,0 +1,434 @@
+--- a/nir/src/main/scala/scala/scalanative/nir/ControlFlow.scala
++++ b/nir/src/main/scala/scala/scalanative/nir/ControlFlow.scala
+@@ -60,6 +60,12 @@
+       blocksById.foreach { case (id, b) => m(Local(id)) = b }
+       m
+     }
++
++    /** The block labelled `id`, without boxing it (unlike `find(id)`). */
++    def block(id: Local): Block = blocksById(id.id)
++
++    /** The block labelled `id` if it is reachable, without boxing `id`. */
++    def blockOption(id: Local): Option[Block] = blocksById.get(id.id)
+   }
+ 
+   object Graph {
+@@ -112,14 +118,18 @@
+       def block(local: Local)(implicit pos: SourcePosition): Block =
+         blocks.getOrElseUpdate(
+           local.id, {
+-            val (k, Inst.Label(n, params)) = locations(local.id)
++            // No `val (k, Inst.Label(n, params)) = ...` pattern: it builds a
++            // tuple of the bound variables, boxing the Local `n`.
++            val location = locations(local.id)
++            val k = location._1
++            val label = location._2
+ 
+             // copy all instruction up until and including
+             // first control-flow instruction after the label
+             val firstInst = k + 1
+             val body = insts.slice(firstInst, blockEnd(local.id) + 1)
+ 
+-            val block = Block(n, params, body, isEntry = k == 0)
++            val block = Block(label.id, label.params, body, isEntry = k == 0)
+             todo ::= block
+             block
+           }
+--- a/nir/src/main/scala/scala/scalanative/nir/Insts.scala
++++ b/nir/src/main/scala/scala/scalanative/nir/Insts.scala
+@@ -6,7 +6,9 @@
+ 
+ sealed abstract class Inst extends Positioned {
+   self: Product =>
+-  override lazy val hashCode = MurmurHash3.productHash(self): @nowarn
++  override lazy val hashCode = computeHashCode()
++  // Overridden by the case classes with a Local field (see LocalHash)
++  protected def computeHashCode(): Int = MurmurHash3.productHash(self): @nowarn
+ 
+   final def show: String = nir.Show(this)
+ }
+@@ -14,11 +16,15 @@
+ object Inst {
+   final case class Label(id: Local, params: Seq[Val.Local])(implicit
+       val pos: SourcePosition
+-  ) extends Inst
++  ) extends Inst {
++    override protected def computeHashCode(): Int = LocalHash(this, id)
++  }
+   final case class Let(id: Local, op: Op, unwind: Next)(implicit
+       val pos: SourcePosition,
+       val scopeId: ScopeId
+-  ) extends Inst
++  ) extends Inst {
++    override protected def computeHashCode(): Int = LocalHash(this, id)
++  }
+   object Let {
+     def apply(op: Op, unwind: Next)(implicit
+         fresh: Fresh,
+--- a/nir/src/main/scala/scala/scalanative/nir/Local.scala
++++ b/nir/src/main/scala/scala/scalanative/nir/Local.scala
+@@ -1,6 +1,31 @@
+ package scala.scalanative
+ package nir
+ 
++import scala.util.hashing.MurmurHash3
++
+ final case class Local(id: Long) extends AnyVal {
+   final def show: String = nir.Show(this)
+ }
++
++private[nir] object LocalHash {
++
++  /** `MurmurHash3.productHash(p)` (and the synthetic case class hashCode,
++   *  which computes the same value) for a case class whose first field is the
++   *  Local `first`, without boxing it: `productElement(0)` returns the Local
++   *  as an object. Instructions, values and jump targets are hashed in bulk
++   *  (the incremental codegen hashes every definition on each link), so that
++   *  box was one of the linker's most allocated objects.
++   */
++  def apply(p: Product, first: Local): Int = {
++    val arity = p.productArity
++    var h = MurmurHash3.mix(MurmurHash3.productSeed, p.productPrefix.hashCode)
++    // What the boxed Local's hashCode returns; `first.hashCode` would box it
++    h = MurmurHash3.mix(h, java.lang.Long.hashCode(first.id))
++    var i = 1
++    while (i < arity) {
++      h = MurmurHash3.mix(h, p.productElement(i).##)
++      i += 1
++    }
++    MurmurHash3.finalizeHash(h, arity)
++  }
++}
+--- a/nir/src/main/scala/scala/scalanative/nir/Next.scala
++++ b/nir/src/main/scala/scala/scalanative/nir/Next.scala
+@@ -16,7 +16,9 @@
+   final case class Case(value: Val, next: Next) extends Next {
+     def id: Local = next.id
+   }
+-  final case class Label(id: Local, args: Seq[Val]) extends Next
++  final case class Label(id: Local, args: Seq[Val]) extends Next {
++    override def hashCode: Int = LocalHash(this, id)
++  }
+ 
+   def apply(id: Local): Label = Label(id, Seq.empty)
+   def Case(value: Val, id: Local): Case = Case(value, Next(id))
+--- a/nir/src/main/scala/scala/scalanative/nir/Vals.scala
++++ b/nir/src/main/scala/scala/scalanative/nir/Vals.scala
+@@ -10,7 +10,9 @@
+ /** A NIR value. */
+ sealed abstract class Val {
+   self: Product =>
+-  override lazy val hashCode = MurmurHash3.productHash(self): @nowarn
++  override lazy val hashCode = computeHashCode()
++  // Overridden by the case classes with a Local field (see LocalHash)
++  protected def computeHashCode(): scala.Int = MurmurHash3.productHash(self): @nowarn
+ 
+   /** The type of the value. */
+   final def ty: Type = this match {
+@@ -337,7 +339,9 @@
+   }
+ 
+   /** A local SSA variable. */
+-  final case class Local(id: nir.Local, valty: nir.Type) extends Val
++  final case class Local(id: nir.Local, valty: nir.Type) extends Val {
++    override protected def computeHashCode(): scala.Int = LocalHash(this, id)
++  }
+ 
+   /** A reference to a global variable, constant, or method. */
+   final case class Global(name: nir.Global, valty: nir.Type) extends Val
+--- a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+@@ -2,7 +2,6 @@
+ package scala.scalanative
+ package codegen
+ 
+-import scala.annotation.tailrec
+ import scala.collection.mutable
+ 
+ import scalanative.interflow.Interflow.LLVMIntrinsics
+@@ -121,15 +120,28 @@
+       def checkedIn(block: Block) = blockInfo.get(block.id.id).exists(_.nullGuardedVals.contains(v))
+       def uncheckedOnEntry(block: Block) =
+         block.isEntry || block.inEdges.isEmpty || block.inEdges.exists(_.next.isInstanceOf[nir.Next.Unwind])
+-      // Walks back through the blocks that do not check `v`, looking for one entered unchecked
+-      @tailrec def guarded(todo: List[Block], visited: Set[nir.Local]): Boolean = todo match {
+-        case Nil                                   => true
+-        case block :: _ if uncheckedOnEntry(block) => false
+-        case block :: rest                         =>
+-          val preds = block.pred.filterNot(pred => visited(pred.id) || checkedIn(pred)).toList
+-          guarded(preds ::: rest, visited ++ preds.map(_.id))
++      // Walks back through the blocks that do not check `v`, looking for one entered unchecked.
++      // The visited set is keyed by the raw block id: a Set[nir.Local] boxes every Local, and
++      // this runs for nearly every pointer-dereferencing instruction of the program.
++      def guarded(): Boolean = {
++        val visited = mutable.LongMap.empty[Unit]
++        visited.update(currentBlock.id.id, ())
++        var todo: List[Block] = currentBlock :: Nil
++        while (todo.nonEmpty) {
++          val block = todo.head
++          todo = todo.tail
++          if (uncheckedOnEntry(block)) return false
++          block.inEdges.foreach { edge =>
++            val pred = edge.from
++            if (!visited.contains(pred.id.id) && !checkedIn(pred)) {
++              visited.update(pred.id.id, ())
++              todo = pred :: todo
++            }
++          }
++        }
++        true
+       }
+-      checkedIn(currentBlock) || guarded(List(currentBlock), Set(currentBlock.id))
++      checkedIn(currentBlock) || (!uncheckedOnEntry(currentBlock) && guarded())
+     }
+ 
+     private def currentDefnRetType = {
+@@ -371,12 +383,19 @@
+       }
+ 
+       val nir.Inst.Label(firstLabel, _) = insts.head: @unchecked
+-      currentBlock = currentDefnGraph.get.find(firstLabel)
+-      val labelPositions = insts
+-        .collect { case nir.Inst.Label(id, _) => id }
+-        .zipWithIndex
+-        .toMap
+-      var currentBlockPosition = labelPositions(firstLabel)
++      currentBlock = currentDefnGraph.get.block(firstLabel)
++      // Keyed by the raw Local id: a Map[nir.Local, Int] boxes every label.
++      val labelPositions = mutable.LongMap.empty[Int]
++      locally {
++        var position = 0
++        insts.foreach {
++          case nir.Inst.Label(id, _) =>
++            labelPositions.update(id.id, position)
++            position += 1
++          case _ => ()
++        }
++      }
++      var currentBlockPosition = labelPositions(firstLabel.id)
+ 
+       genThisValueNullGuardIfUsed(
+         currentDefn.get,
+@@ -458,7 +477,7 @@
+           implicit val pos: nir.SourcePosition = inst.pos
+           // Generate GC yield points before backward jumps, e.g. in loops
+           next match {
+-            case nir.Next.Label(target, _) if labelPositions(target) <= currentBlockPosition =>
++            case nir.Next.Label(target, _) if labelPositions(target.id) <= currentBlockPosition =>
+               genGCYieldpoint(buf)
+             case _ => ()
+           }
+@@ -466,9 +485,9 @@
+ 
+         case inst @ nir.Inst.Label(id, params) =>
+           youngObjects.clear() // only within a block: another path may collect
+-          currentBlockPosition = labelPositions(id)
+-          currentBlock = currentDefnGraph.get.find
+-            .get(id)
++          currentBlockPosition = labelPositions(id.id)
++          currentBlock = currentDefnGraph.get
++            .blockOption(id)
+             .getOrElse {
+               // Block is not reachable, it's not a part of control flow graph
+               val instIdx = insts.indexOf(inst)
+--- a/tools/src/main/scala/scala/scalanative/interflow/Eval.scala
++++ b/tools/src/main/scala/scala/scalanative/interflow/Eval.scala
+@@ -15,14 +15,14 @@
+ 
+   def run(
+       insts: Array[nir.Inst],
+-      offsets: Map[nir.Local, Int],
++      offsets: mutable.LongMap[Int],
+       from: nir.Local,
+       debugInfo: DebugInfo,
+       scopeMapping: nir.ScopeId => nir.ScopeId
+   )(implicit state: State): nir.Inst.Cf = {
+     import state.{materialize, delay}
+ 
+-    var pc = offsets(from)
++    var pc = offsets(from.id)
+ 
+     if (preserveDebugInfo && pc == 0) {
+       val nir.Inst.Label(_, params) = insts.head: @unchecked
+--- a/tools/src/main/scala/scala/scalanative/interflow/MergeProcessor.scala
++++ b/tools/src/main/scala/scala/scalanative/interflow/MergeProcessor.scala
+@@ -21,25 +21,24 @@
+     s"Too big function, ${insts.length} instructions, max allowed ${MergeBlockOffset}"
+   )
+ 
+-  // Label -> instruction offset. One MergeProcessor is built per optimized
+-  // function and per inlined callee: no zipWithIndex tuple per instruction.
+-  private val labelOffsets = mutable.LongMap.empty[Int]
+-  val offsets: Map[nir.Local, Int] = {
+-    val b = Map.newBuilder[nir.Local, Int]
++  // Label id (the raw Long of its Local) -> instruction offset. One
++  // MergeProcessor is built per optimized function and per inlined callee:
++  // no zipWithIndex tuple per instruction, and no boxed Local key per label
++  // and per lookup (a Map[nir.Local, Int] boxes both).
++  val offsets: mutable.LongMap[Int] = {
++    val m = mutable.LongMap.empty[Int]
+     var i = 0
+     while (i < insts.length) {
+       insts(i) match {
+-        case nir.Inst.Label(local, _) =>
+-          b += local -> i
+-          labelOffsets(local.id) = i
+-        case _ => ()
++        case nir.Inst.Label(local, _) => m(local.id) = i
++        case _                        => ()
+       }
+       i += 1
+     }
+-    b.result()
++    m
+   }
+   val blocks = mutable.LongMap.empty[MergeBlock]
+-  val todo = new MergeProcessor.Worklist(insts, labelOffsets)
++  val todo = new MergeProcessor.Worklist(insts, offsets)
+ 
+   // Instructions emitted so far by the visited blocks. Summed on every call:
+   // it was cached on `blocks.##`, which only changes when a block is added,
+@@ -56,7 +55,7 @@
+ 
+   def findMergeBlock(id: nir.Local): MergeBlock = {
+     def newMergeBlock = {
+-      val label = insts(offsets(id)).asInstanceOf[nir.Inst.Label]
++      val label = insts(offsets(id.id)).asInstanceOf[nir.Inst.Label]
+       this.newMergeBlock(label)
+     }
+     blocks.getOrElseUpdate(id.id, newMergeBlock)
+@@ -481,7 +480,7 @@
+       val fromName = from.label.id
+       val name = block.label.id
+       if (!invalid.contains(name.id)) {
+-        if (offsets(name) > offsets(fromName)) {
++        if (offsets(name.id) > offsets(fromName.id)) {
+           invalid(name.id) = block
+           if (block.cf != null) {
+             visitCf(from, block.cf)
+@@ -548,7 +547,7 @@
+       block.cf = null
+     }
+ 
+-    todo.retain(l => !invalid.contains(l.id))
++    todo.retain(id => !invalid.contains(id))
+   }
+ 
+   def updateDirectSuccessors(block: MergeBlock): Unit = {
+@@ -618,7 +617,7 @@
+     block.outgoing.clear()
+     updateDirectSuccessors(block)
+ 
+-    todo.retain(findMergeBlock(_).incoming.nonEmpty)
++    todo.retain(id => findMergeBlock(nir.Local(id)).incoming.nonEmpty)
+   }
+ 
+   def advance(): Unit = {
+@@ -636,7 +635,7 @@
+   def toSeq(retTy: nir.Type): Seq[MergeBlock] = {
+     val sortedBlocks = blocks.values.toSeq
+       .filter(_.cf != null)
+-      .sortBy { block => offsets(block.label.id) }
++      .sortBy { block => offsets(block.label.id.id) }
+ 
+     val retMergeBlocks = sortedBlocks.collect {
+       case block if block.cf.isInstanceOf[nir.Inst.Ret] =>
+@@ -727,10 +726,14 @@
+       if (i < 0) throw new NoSuchElementException("empty worklist")
+       labelAt(i)
+     }
+-    def retain(keep: nir.Local => Boolean): Unit = {
++    /** Keeps the labels whose raw id satisfies `keep`: a `nir.Local => Boolean`
++     *  would box the Local on every call (a Function1 of a value class is not
++     *  specialized), a `Long => Boolean` does not.
++     */
++    def retain(keep: Long => Boolean): Unit = {
+       var i = bits.nextSetBit(0)
+       while (i >= 0) {
+-        if (!keep(labelAt(i))) bits.clear(i)
++        if (!keep(labelAt(i).id)) bits.clear(i)
+         i = bits.nextSetBit(i + 1)
+       }
+     }
+--- a/tools/src/main/scala/scala/scalanative/interflow/UseDef.scala
++++ b/tools/src/main/scala/scala/scalanative/interflow/UseDef.scala
+@@ -96,8 +96,9 @@
+       assert(!defs.contains(n.id), s"duplicate local ids: $n")
+       defs(n.id) = new Def(n)
+     }
+-    def enterBlock(n: nir.Local, params: Seq[nir.Local]) = {
+-      params.foreach(enterInst)
++    // The params as values, not `params.map(_.id)`: a Seq[nir.Local] boxes every id
++    def enterBlock(n: nir.Local, params: Seq[nir.Val.Local]) = {
++      params.foreach(param => enterInst(param.id))
+       assert(!defs.contains(n.id))
+       defs(n.id) = new Def(n)
+     }
+@@ -128,7 +129,7 @@
+ 
+     // enter definitions
+     blocks.foreach { block =>
+-      enterBlock(block.id, block.params.map(_.id))
++      enterBlock(block.id, block.params)
+       block.insts.foreach {
+         case nir.Inst.Let(n, _, unwind) =>
+           enterInst(n)
+--- a/tools/src/main/scala/scala/scalanative/linker/LinktimeValueResolver.scala
++++ b/tools/src/main/scala/scala/scalanative/linker/LinktimeValueResolver.scala
+@@ -260,7 +260,7 @@
+           }
+ 
+         case nir.Inst.Jump(next) =>
+-          val nextBlock = cf.find(next.id)
++          val nextBlock = cf.block(next.id)
+           next match {
+             case nir.Next.Label(_, values) =>
+               locals ++= nextBlock.params.zip(values).toMap
+@@ -272,7 +272,7 @@
+           interpretBlock(nextBlock)
+ 
+         case nir.Inst.Label(next, params) =>
+-          val insts = cf.find(next).insts
++          val insts = cf.block(next).insts
+           assert(insts.size == 1)
+           interpret(insts.head)
+ 
+--- a/tools/src/main/scala/scala/scalanative/linker/Reach.scala
++++ b/tools/src/main/scala/scala/scalanative/linker/Reach.scala
+@@ -461,7 +461,7 @@
+     else rewriteSmiAllocs64(defn)
+ 
+   private def rewriteSmiAllocs64(defn: nir.Defn.Define): nir.Defn.Define = {
+-    val pending = mutable.Map.empty[nir.Local, nir.Type]
++    val pending = mutable.LongMap.empty[nir.Type] // raw Local ids: no boxed key
+     val out = Vector.newBuilder[nir.Inst]
+     out.sizeHint(defn.insts.size)
+     var changed = false
+@@ -472,15 +472,15 @@
+         // Dropped, not appended - the matching Call case below emits the
+         // real replacement (an Op.Box `Let` bound to this same local) once
+         // it's found.
+-        pending(n) = nir.Type.Ref(clsName)
++        pending(n.id) = nir.Type.Ref(clsName)
+         changed = true
+ 
+       case inst @ nir.Inst.Let(
+             _,
+             nir.Op.Call(_, nir.Val.Global(ctorGlobal, _), Seq(nir.Val.Local(recv, _), arg)),
+             unwind
+-          ) if SmiBoxCtors.get(ctorGlobal).exists(pending.get(recv).contains) =>
+-        val boxTy = pending.remove(recv).get
++          ) if SmiBoxCtors.get(ctorGlobal).exists(pending.get(recv.id).contains) =>
++        val boxTy = pending.remove(recv.id).get
+         out += nir.Inst.Let(recv, nir.Op.Box(boxTy, arg), unwind)(inst.pos, inst.scopeId)
+ 
+       case inst =>
+@@ -498,7 +498,7 @@
+       if (pending.nonEmpty) {
+         util.unsupported(
+           s"SMI box allocation in ${defn.name} never reached its " +
+-            s"constructor call: ${pending.keys.mkString(", ")}"
++            s"constructor call: ${pending.keys.map(nir.Local(_).show).mkString(", ")}"
+         )
+       }
+       defn.copy(insts = out.result())(defn.pos)
