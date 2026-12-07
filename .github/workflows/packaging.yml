@@ -166,9 +166,7 @@ jobs:
         shell: bash
         run: scalino version
 
-      # not on Windows: v0.0.37's Windows linker fails in its first link
       - name: Hello world
-        if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir hello && cd hello
