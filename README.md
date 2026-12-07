@@ -865,8 +865,8 @@ file.
 - What Cosmopolitan libc doesn't have (`wordexp`, `if_nameindex`, POSIX
   timers, mutex priority protocols) fails to link if a program uses it. There
   are no continuations (virtual threads) and no static C libraries (OpenSSL
-  and the others below). A stack overflow on the main thread on Linux is a
-  segfault, not a `StackOverflowError`.
+  and the others below). A stack overflow on the main thread on Linux and
+  Windows is a segfault, not a `StackOverflowError`.
 
 ### Sysroots
 

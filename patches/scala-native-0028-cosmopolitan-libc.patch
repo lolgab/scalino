@@ -308,7 +308,7 @@ index 9d11db3c6..72066cb4c 100644
      if (buffer == NULL || length == 0) {
          return UNW_EINVAL;
 diff --git a/nativelib/src/main/resources/scala-native/stackOverflowGuards.c b/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
-index 4244b8827..7366ad1fe 100644
+index 4244b8827..6d069fd1c 100644
 --- a/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
 +++ b/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
 @@ -91,12 +91,13 @@ void scalanative_StackOverflowGuards_reset() {
@@ -329,20 +329,25 @@ index 4244b8827..7366ad1fe 100644
          fprintf(stderr,
                  "%s StackOverflowHandler does not define handler "
                  "for %d signal\n",
-@@ -190,8 +191,11 @@ static void setupStackOverflowGuards() {
+@@ -190,8 +191,16 @@ static void setupStackOverflowGuards() {
      // OpenBSD makes the main thread's stack immutable (mimmutable, 7.3+), so
      // the guard can't be set there: run without it. An overflow then hits the
      // kernel's own guard (SIGSEGV) instead of throwing StackOverflowError.
 +    // Same (ENOMEM) where the guard falls below the part of the main thread's
 +    // stack the kernel has mapped so far: Linux grows it on demand, and a
-+    // Cosmopolitan libc binary takes its size from RLIMIT_STACK.
++    // Cosmopolitan libc binary takes its size from RLIMIT_STACK. Such a binary
++    // on Windows gets EADDRNOTAVAIL for the same reason.
      if (mprotect(stackGuardStart(), stackGuardLength(), PROT_NONE) == -1 &&
 -        errno == EPERM) {
-+        (errno == EPERM || errno == ENOMEM)) {
++        (errno == EPERM || errno == ENOMEM
++#if defined(__COSMOPOLITAN__)
++         || errno == EADDRNOTAVAIL
++#endif
++         )) {
          currentThreadInfo.stackGuardPage = NULL;
          currentThreadInfo.stackGuardLow = NULL;
          return;
-@@ -208,9 +212,7 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
+@@ -208,9 +217,7 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
      if (!threadInfoInitialized) {
          goto dispatchDefaultSignal;
      }
@@ -353,7 +358,7 @@ index 4244b8827..7366ad1fe 100644
          void *faultAddr = info->si_addr;
          /* Fault outside this thread's stack (e.g. in delimcc heap fragment or
           * allocator) must not be treated as stack overflow. Otherwise we
-@@ -282,7 +284,8 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
+@@ -282,7 +289,8 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
              StackTrace_PrintStackTrace();
              _exit(sig);
          }
