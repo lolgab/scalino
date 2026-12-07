@@ -1,0 +1,448 @@
+diff --git a/javalib/src/main/scala/java/lang/Long.scala b/javalib/src/main/scala/java/lang/Long.scala
+index 0807f350e..df9fbf2f6 100644
+--- a/javalib/src/main/scala/java/lang/Long.scala
++++ b/javalib/src/main/scala/java/lang/Long.scala
+@@ -5,8 +5,9 @@ import java.{util => ju}
+ 
+ import scalanative.runtime.Intrinsics.{divULong, remULong}
+ import scalanative.runtime.LLVMIntrinsics
++import scala.scalanative.meta.LinktimeInfo
+ 
+-final class Long(val _value: scala.Long)
++final class Long(_rawValue: scala.Long)
+     extends Number
+     with Comparable[Long]
+     with Constable
+@@ -14,6 +15,15 @@ final class Long(val _value: scala.Long)
+   @inline def this(s: String) =
+     this(Long.parseLong(s))
+ 
++  /** See `java.lang.Boolean._value` for why this can't just be a `val`:
++   *  `this` may be a SMI-tagged immediate reached via static dispatch. */
++  @inline def _value: scala.Long = {
++    val self = scala.scalanative.runtime.Intrinsics.castObjectToRawPtr(this)
++    if (scala.scalanative.runtime.SmiBox.isTagged(self))
++      scala.scalanative.runtime.SmiBox.decodeLong(self)
++    else _rawValue
++  }
++
+   @inline override def byteValue(): scala.Byte =
+     _value.toByte
+ 
+@@ -481,18 +491,27 @@ object Long {
+   import LongCache.cache
+ 
+   @inline def valueOf(longValue: scala.Long): Long = {
+-    if (longValue.toByte.toLong != longValue) {
+-      new Long(longValue)
+-    } else {
+-      val idx = (longValue + 128).toInt
+-      val cached = cache(idx)
+-      if (cached != null) {
+-        cached
++    // On 64-bit, a value that fits the tagged payload (58 bits) is a tagged
++    // immediate, `eq`-consistent with implicit autoboxing of the same value
++    // (see java.lang.Integer.valueOf); a bigger one is a new object.
++    if (LinktimeInfo.is32BitPlatform) {
++      if (longValue.toByte.toLong != longValue) {
++        new Long(longValue)
+       } else {
+-        val newlong = new Long(longValue)
+-        cache(idx) = newlong
+-        newlong
++        val idx = (longValue + 128).toInt
++        val cached = cache(idx)
++        if (cached != null) {
++          cached
++        } else {
++          val newlong = new Long(longValue)
++          cache(idx) = newlong
++          newlong
++        }
+       }
++    } else if (scala.scalanative.runtime.SmiBox.fitsLong(longValue)) {
++      scala.scalanative.runtime.SmiBox.encodeLong(longValue).asInstanceOf[Long]
++    } else {
++      new Long(longValue)
+     }
+   }
+ 
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/SmiBox.scala b/nativelib/src/main/scala/scala/scalanative/runtime/SmiBox.scala
+index c2d93a45d..111ba0f0a 100644
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/SmiBox.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/SmiBox.scala
+@@ -12,7 +12,7 @@ import scala.scalanative.runtime.Intrinsics._
+  *  Word layout (64-bit, MSB-first):
+  *  {{{
+  *  bit 63      : tag           1 = tagged immediate, 0 = real pointer
+- *  bits 58-62  : discriminant  5 bits, 9 of 32 values used currently
++ *  bits 58-62  : discriminant  5 bits, 10 of 32 values used currently
+  *  bits 0-57   : payload       stored unshifted/right-justified
+  *  }}}
+  */
+@@ -34,6 +34,9 @@ object SmiBox {
+   private final val UByteDiscriminant = 6
+   private final val UShortDiscriminant = 7
+   private final val UIntDiscriminant = 8
++  private final val LongDiscriminant = 9
++  // Bits above a Long payload: tag + discriminant (nir.Type.Smi.fitsLong)
++  private final val LongUnusedBits = 64 - DiscriminantShift
+ 
+   @inline def isTagged(obj: RawPtr): Boolean =
+     (castRawPtrToLong(obj) & TagMask) != 0L
+@@ -70,13 +73,16 @@ object SmiBox {
+     (castRawPtrToLong(obj) & 0xFFFFL).toShort
+   @inline def decodeUInt(obj: RawPtr): scala.Int =
+     (castRawPtrToLong(obj) & 0xFFFFFFFFL).toInt
++  // Long: the payload sign-extended from its top bit (bit 57)
++  @inline def decodeLong(obj: RawPtr): scala.Long =
++    (castRawPtrToLong(obj) << LongUnusedBits) >> LongUnusedBits
+ 
+   // Encode direction: given a primitive value, construct the tagged AnyRef
+   // bit pattern directly - the mirror image of `codegen.Lower`'s
+   // `genSmiBoxOp` (see that method for the compiler-side version of this
+-  // exact formula). Used by the 5 cache-backed `valueOf` methods
+-  // (java.lang.{Boolean,Byte,Short,Character,Integer} - Float has no JLS-
+-  // mandated cache, Long is out of scope for SMI entirely) on 64-bit, so an
++  // exact formula). Used by the cache-backed `valueOf` methods
++  // (java.lang.{Boolean,Byte,Short,Character,Integer,Long} - Float has no
++  // JLS-mandated cache) on 64-bit, so an
+   // *explicit* `Integer.valueOf(x)`-style call gets the same zero-allocation,
+   // tagged-identity treatment as implicit autoboxing already does.
+   //
+@@ -112,6 +118,13 @@ object SmiBox {
+     encode(UShortDiscriminant, value.toLong & 0xFFFFL, 0xFFFFL)
+   @inline def encodeUInt(value: scala.Int): AnyRef =
+     encode(UIntDiscriminant, value.toLong & 0xFFFFFFFFL, 0xFFFFFFFFL)
++
++  /** Can `value` be a tagged Long (does it survive the 58-bit payload)? */
++  @inline def fitsLong(value: scala.Long): Boolean =
++    ((value << LongUnusedBits) >> LongUnusedBits) == value
++  /** Requires `fitsLong(value)`. */
++  @inline def encodeLong(value: scala.Long): AnyRef =
++    encode(LongDiscriminant, value, (1L << DiscriminantShift) - 1L)
+ }
+ 
+ /** Runtime-side counterpart of the compiler's `PtrTag` low-3-bit pointer
+@@ -162,6 +175,7 @@ object TaggedRef {
+         case 6 => scala.Predef.classOf[scala.scalanative.unsigned.UByte]
+         case 7 => scala.Predef.classOf[scala.scalanative.unsigned.UShort]
+         case 8 => scala.Predef.classOf[scala.scalanative.unsigned.UInt]
++        case 9 => scala.Predef.classOf[java.lang.Long]
+         case other =>
+           throw new IllegalStateException(
+             s"Unknown SMI discriminant $other in tagged pointer"
+diff --git a/nir/src/main/scala/scala/scalanative/nir/Types.scala b/nir/src/main/scala/scala/scalanative/nir/Types.scala
+index 8d74b5092..ee7f92b8d 100644
+--- a/nir/src/main/scala/scala/scalanative/nir/Types.scala
++++ b/nir/src/main/scala/scala/scalanative/nir/Types.scala
+@@ -246,7 +246,8 @@ object Type {
+    *  Single source of truth for the tagged-pointer encoding used to box
+    *  `Boolean`/`Byte`/`Short`/`Char`/`Int`/`Float` inline into the pointer
+    *  word itself on 64-bit targets, instead of allocating a real
+-   *  `java.lang.X` heap object. Consumed by `codegen.Lower` (box/unbox,
++   *  `java.lang.X` heap object. `Long` is tagged only when its value fits
++   *  the 58-bit payload (`fitsLong`); a bigger one stays a real object. Consumed by `codegen.Lower` (box/unbox,
+    *  virtual dispatch, `isInstanceOf`/`asInstanceOf`) and mirrored (by
+    *  value, not by reference - different compilation universe) in the
+    *  runtime-side helpers under `nativelib` and in the GC's `Marker.c`.
+@@ -254,10 +255,11 @@ object Type {
+    *  Word layout (64-bit, MSB-first):
+    *  {{{
+    *  bit 63      : tag           1 = tagged immediate, 0 = real pointer
+-   *  bits 58-62  : discriminant  5 bits, 9 of 32 values used currently
++   *  bits 58-62  : discriminant  5 bits, 10 of 32 values used currently
+    *  bits 0-57   : payload       stored unshifted/right-justified - decoding
+    *                a fixed-width primitive (e.g. Int) is a plain truncating
+-   *                cast to that width, no shift needed
++   *                cast to that width, no shift needed; a Long is the
++   *                payload sign-extended from bit 57 (shl 6, then ashr 6)
+    *  }}}
+    *
+    *  Tag lives at the *top* of the word, deliberately disjoint from
+@@ -287,14 +289,12 @@ object Type {
+     // negative Byte/Short/Int widened to Long) leaking upward on encode.
+     final val PayloadMask: Long = (1L << DiscriminantShift) - 1L
+ 
+-    // Discriminant values. 9 of 32 possible values used today; 9-31 remain
+-    // reserved for further follow-ups (Double - see design doc for why it
+-    // does not fit this scheme as-is). UByte/UShort/UInt added here: they
+-    // fit trivially (unsigned, so decode is a logical zero-extend/mask,
+-    // same shape as Char - never sign-extended). ULong/USize are excluded,
+-    // same reasoning that excludes Long/Double: both are 64-bit-wide, no
+-    // room left for tag+discriminant bits without a NaN-boxing-style
+-    // redesign.
++    // Discriminant values. 10 of 32 possible values used today; 10-31 are
++    // free. UByte/UShort/UInt fit trivially (unsigned, so decode is a
++    // logical zero-extend/mask, same shape as Char - never sign-extended).
++    // Long is 64 bits wide, so only the values that fit the 58-bit payload
++    // are tagged (`fitsLong`); the others stay real objects, which unbox
++    // already handles. ULong/USize/Double are not tagged.
+     final val BooleanDiscriminant: Int = 0
+     final val ByteDiscriminant: Int = 1
+     final val ShortDiscriminant: Int = 2
+@@ -304,8 +304,17 @@ object Type {
+     final val UByteDiscriminant: Int = 6
+     final val UShortDiscriminant: Int = 7
+     final val UIntDiscriminant: Int = 8
++    final val LongDiscriminant: Int = 9
+ 
+-    /** The 9 box reference types eligible for tagged-pointer boxing
++    /** Can `value` be a tagged `java.lang.Long`? It must survive a round trip
++     *  through the 58-bit payload: bits 57-63 all equal (sign-extended).
++     */
++    def fitsLong(value: Long): Boolean = {
++      val unused = 64 - DiscriminantShift
++      ((value << unused) >> unused) == value
++    }
++
++    /** The 10 box reference types eligible for tagged-pointer boxing
+      *  (`java.lang.X` plus Scala Native's own unsigned wrapper types),
+      *  together with their fixed discriminant value.
+      */
+@@ -318,9 +327,22 @@ object Type {
+       Type.Ref(Global.Top("java.lang.Float")) -> FloatDiscriminant,
+       unsigned.Byte -> UByteDiscriminant,
+       unsigned.Short -> UShortDiscriminant,
+-      unsigned.Int -> UIntDiscriminant
++      unsigned.Int -> UIntDiscriminant,
++      Type.Ref(Global.Top("java.lang.Long")) -> LongDiscriminant
+     )
+ 
++    /** Box types whose values are tagged only when they fit the payload
++     *  (`fitsLong`): boxing one may still allocate a real object, so `new`
++     *  of one must stay a real allocation (see linker.Reach's
++     *  rewriteSmiAllocs, which turns `new java.lang.Integer(v)` into a box).
++     */
++    val rangeCheckedBoxTypes: Set[Type] =
++      Set(Type.Ref(Global.Top("java.lang.Long")))
++
++    /** Is `ty` an eligible box type every value of which is tagged? */
++    def isAlwaysTaggedBoxType(ty: Type): Boolean =
++      isEligibleBoxType(ty) && !rangeCheckedBoxTypes.contains(normalize(ty))
++
+     /** Same, keyed by the corresponding primitive representation type
+      *  (`Type.Bool`, ..., or - for the 3 unsigned types, which share their
+      *  underlying primitive representation type with their signed
+@@ -332,7 +354,8 @@ object Type {
+       Type.Short -> ShortDiscriminant,
+       Type.Char -> CharDiscriminant,
+       Type.Int -> IntDiscriminant,
+-      Type.Float -> FloatDiscriminant
++      Type.Float -> FloatDiscriminant,
++      Type.Long -> LongDiscriminant
+     )
+ 
+     /** Discriminant for the 3 unsigned box types, keyed by box type (not by
+@@ -354,7 +377,7 @@ object Type {
+     val eligiblePrimitiveTypes: Set[Type] = discriminantOfPrimitive.keySet
+     val eligibleUnsignedBoxTypes: Set[Type] = discriminantOfUnsignedBox.keySet
+ 
+-    /** Is `ty` one of the 9 box reference types eligible for tagged-pointer
++    /** Is `ty` one of the 10 box reference types eligible for tagged-pointer
+      *  boxing? (`ty` is normalized first, so `exact`/`nullable` flags on
+      *  `Type.Ref` don't matter.)
+      */
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+index 2e329c1ce..f30e8375b 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+@@ -1041,12 +1041,12 @@ private[scalanative] object Lower {
+         case _ => ()
+       }
+ 
+-    /** Discriminant -> static RTTI pointer, for each of the 9 SMI-eligible
+-     *  box types (see `nir.Type.Smi`). The RTTI struct for e.g.
++    /** Discriminant -> static RTTI pointer, for each SMI-eligible
++     *  box type (see `nir.Type.Smi`). The RTTI struct for e.g.
+      *  `java.lang.Boolean` is a link-time constant, identical for every
+      *  instance of the type - a tagged immediate doesn't need a real object
+      *  of its own to know it, only its discriminant. This map is total over
+-     *  all 9 discriminants: `depends` lists the 9 box types as explicit
++     *  all discriminants: `depends` lists the box types as explicit
+      *  reachability roots so their RTTI always gets generated.
+      */
+     private val smiBoxRttiConst: Map[Int, nir.Val] = {
+@@ -1062,7 +1062,8 @@ private[scalanative] object Lower {
+         FloatDiscriminant -> "java.lang.Float",
+         UByteDiscriminant -> "scala.scalanative.unsigned.UByte",
+         UShortDiscriminant -> "scala.scalanative.unsigned.UShort",
+-        UIntDiscriminant -> "scala.scalanative.unsigned.UInt"
++        UIntDiscriminant -> "scala.scalanative.unsigned.UInt",
++        LongDiscriminant -> "java.lang.Long"
+       ).flatMap { case (d, name) => constOf(name).map(d -> _) }.toMap
+     }
+ 
+@@ -1202,13 +1203,13 @@ private[scalanative] object Lower {
+           // one narrow shape here that isn't exercised anywhere else, and
+           // it's what a plain-textual (non-direct-codegen) LLVM emission of
+           // this merge point tripped over in practice once the tagged path
+-          // became load-bearing for every instance of these 9 types.
++          // became load-bearing for every instance of these types.
+           val rttiLocal = let(nir.Op.Copy(smiBoxRttiConst(d)), unwind)
+           jump(mergeL, Seq(rttiLocal))
+         }
+ 
+-        // Unreachable: `smiBoxRttiConst` is total over all 9 discriminants
+-        // (see its doc comment - `depends` roots the 9 box types so their
++        // Unreachable: `smiBoxRttiConst` is total over all discriminants
++        // (see its doc comment - `depends` roots the box types so their
+         // RTTI always gets generated), so every tagged pointer the compiler
+         // emits carries a discriminant `caseLabels` already handles above.
+         label(fallbackL)
+@@ -2566,14 +2567,17 @@ private[scalanative] object Lower {
+       val nir.Op.Box(ty, v) = op
+       val from = genVal(buf, v)
+ 
+-      // SMI-style tagged-pointer boxing: on 64-bit targets, the 9 eligible
++      // SMI-style tagged-pointer boxing: on 64-bit targets, the eligible
+       // primitive/unsigned types get inlined tag/untag sequences instead of
+       // a real allocation via BoxesRunTime - see nir.Type.Smi. `Ptr[T]` gets
+       // the sibling PtrTag scheme instead (payload is pointer-shaped, so no
+-      // shift is needed/possible - see nir.Type.PtrTag). 32-bit and every
+-      // other boxable type (Long, Double, CArray, CFuncPtrN, ...) keep the
++      // shift is needed/possible - see nir.Type.PtrTag). A Long is tagged
++      // only when it fits the payload (genSmiLongBoxOp). 32-bit and every
++      // other boxable type (Double, CArray, CFuncPtrN, ...) keep the
+       // existing call-based path unconditionally.
+-      if (!platform.is32Bit && nir.Type.Smi.isEligibleBoxType(ty)) {
++      if (!platform.is32Bit && nir.Type.Smi.rangeCheckedBoxTypes.contains(nir.Type.normalize(ty))) {
++        genSmiLongBoxOp(buf, n, ty, from)
++      } else if (!platform.is32Bit && nir.Type.Smi.isEligibleBoxType(ty)) {
+         genSmiBoxOp(buf, n, ty, from)
+       } else if (!platform.is32Bit && nir.Type.PtrTag.isEligibleBoxType(ty)) {
+         genPtrTagBoxOp(buf, n, ty, from)
+@@ -2707,6 +2711,49 @@ private[scalanative] object Lower {
+       let(n, nir.Op.Conv(nir.Conv.Inttoptr, ty, encoded), unwind)
+     }
+ 
++    /** `java.lang.Long` box: tagged like the other Smi types when the value
++     *  fits the 58-bit payload (sign-extending bit 57 gives it back), else a
++     *  real box through `BoxesRunTime.boxToLong` (`Long.valueOf`, whose own
++     *  `new Long(v)` stays an allocation, see linker.Reach.SmiBoxCtors).
++     */
++    private def genSmiLongBoxOp(
++        buf: nir.InstructionBuilder,
++        n: nir.Local,
++        ty: nir.Type,
++        from: nir.Val
++    )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
++      import buf._
++      import nir.Type.Smi
++      val tagBits = (Smi.LongDiscriminant.toLong << Smi.DiscriminantShift) | Smi.TagMask
++      from match {
++        case nir.Val.Long(value) if Smi.fitsLong(value) =>
++          val encoded = nir.Val.Long((value & Smi.PayloadMask) | tagBits)
++          let(n, nir.Op.Conv(nir.Conv.Inttoptr, ty, encoded), unwind)
++        case nir.Val.Long(_) =>
++          genRealBoxCall(buf, n, ty, from)
++        case _ =>
++          val unused = nir.Val.Long((64 - Smi.DiscriminantShift).toLong)
++          val shifted = bin(nir.Bin.Shl, nir.Type.Long, from, unused, unwind)
++          val back = bin(nir.Bin.Ashr, nir.Type.Long, shifted, unused, unwind)
++          val fits = comp(nir.Comp.Ieq, nir.Type.Long, back, from, unwind)
++          val taggedL, realL, resultL = fresh()
++          branch(fits, nir.Next(taggedL), nir.Next(realL))
++
++          label(taggedL)
++          val payload = bin(nir.Bin.And, nir.Type.Long, from, nir.Val.Long(Smi.PayloadMask), unwind)
++          val encoded = bin(nir.Bin.Or, nir.Type.Long, payload, nir.Val.Long(tagBits), unwind)
++          val tagged = conv(nir.Conv.Inttoptr, ty, encoded, unwind)
++          jump(resultL, Seq(tagged))
++
++          label(realL)
++          val real = fresh()
++          genRealBoxCall(buf, real, ty, from)
++          jump(resultL, Seq(nir.Val.Local(real, ty)))
++
++          label(resultL, Seq(nir.Val.Local(n, ty)))
++      }
++    }
++
+     /** Inline encode of a real pointer (`from`, of `Type.Ptr`) into a
+      *  `PtrTag`-tagged pointer of box type `ty` (`Ptr[T]`'s box class). No
+      *  allocation, no call, if `from` is 8-byte aligned (setting the kind
+@@ -2851,6 +2898,11 @@ private[scalanative] object Lower {
+           // reinterpret (not convert) the low 32 bits as Float.
+           val bits = conv(nir.Conv.Trunc, nir.Type.Int, asLong, unwind)
+           conv(nir.Conv.Bitcast, nir.Type.Float, bits, unwind)
++        case Smi.LongDiscriminant =>
++          // Drop the tag and discriminant, sign-extending the payload's bit 57
++          val unused = nir.Val.Long((64 - Smi.DiscriminantShift).toLong)
++          val shifted = bin(nir.Bin.Shl, nir.Type.Long, asLong, unused, unwind)
++          bin(nir.Bin.Ashr, nir.Type.Long, shifted, unused, unwind)
+         case other =>
+           util.unsupported(s"genSmiUnboxOp: unexpected discriminant $other")
+       }
+@@ -3666,8 +3718,8 @@ private[scalanative] object Lower {
+     // typeptrOf's tagged-immediate fast path (see nir.Type.Smi) switches a
+     // discriminant straight to the matching box type's RTTI constant
+     // (smiBoxRttiConst) with no allocation - but that switch is only total
+-    // if all 9 SMI-eligible box types' RTTI actually got generated. Nothing
+-    // else guarantees these 9 classes are reachable (ordinary user code may
++    // if all SMI-eligible box types' RTTI actually got generated. Nothing
++    // else guarantees these classes are reachable (ordinary user code may
+     // never allocate one directly, only box/unbox through the inline tag
+     // path), so list them here explicitly, exactly like the other
+     // entry-point roots in this method.
+diff --git a/tools/src/main/scala/scala/scalanative/interflow/Combine.scala b/tools/src/main/scala/scala/scalanative/interflow/Combine.scala
+index c5582e658..db0c2b595 100644
+--- a/tools/src/main/scala/scala/scalanative/interflow/Combine.scala
++++ b/tools/src/main/scala/scala/scalanative/interflow/Combine.scala
+@@ -427,7 +427,7 @@ private[interflow] trait Combine { self: Interflow =>
+       // abstract heap models them as two distinct virtual addresses. The
+       // address-identity rule below this case predates SMI and is still
+       // correct for ordinary heap-allocated objects (and for box types
+-      // that stay real allocations, e.g. Long/Double, or on 32-bit), but
++      // that stay real allocations, e.g. Double, or on 32-bit), but
+       // it is wrong for these - handle them first.
+       case (
+             Ieq | Ine,
+@@ -446,8 +446,14 @@ private[interflow] trait Combine { self: Interflow =>
+           // different tag bits (genuinely not eq) - true regardless of
+           // whether either side ends up tagged or materialized as a real
+           // object, since the encoding is a deterministic function of the
+-          // payload alone (see Lower.genSmiBoxOp).
+-          nir.Val.Bool((lval == rval) == (comp == Ieq))
++          // payload alone (see Lower.genSmiBoxOp). Except a Long too big to
++          // tag: each box of it is its own allocation, eq only to itself.
++          val tagged = lval match {
++            case nir.Val.Long(v) => nir.Type.Smi.fitsLong(v)
++            case _               => true
++          }
++          val eq = if (tagged) lval == rval else l == r
++          nir.Val.Bool(eq == (comp == Ieq))
+         } else {
+           // Payload not known until runtime: can't fold either way.
+           // Materializing goes through `Op.Box` (State.materialize's
+diff --git a/tools/src/main/scala/scala/scalanative/linker/Reach.scala b/tools/src/main/scala/scala/scalanative/linker/Reach.scala
+index 0f0d3b5e3..c491a9cda 100644
+--- a/tools/src/main/scala/scala/scalanative/linker/Reach.scala
++++ b/tools/src/main/scala/scala/scalanative/linker/Reach.scala
+@@ -444,11 +444,14 @@ private[linker] class Reach(
+    *  Scala standard library aren't necessarily compiled by this project's
+    *  own patched compiler (an unpatched/vanilla one may bootstrap them).
+    */
+-  /** Constructor of one of the 9 SMI-eligible box types, keyed by its NIR
+-   *  global, mapped to the box type it constructs.
++  /** Constructor of one of the always-tagged SMI box types, keyed by its NIR
++   *  global, mapped to the box type it constructs. Not java.lang.Long: a
++   *  Long that does not fit the payload is boxed by `Long.valueOf`, whose
++   *  `new Long(v)` must stay a real allocation (rewriting it into a box would
++   *  make that box call `valueOf` again).
+    */
+   private lazy val SmiBoxCtors: Map[nir.Global, nir.Type] =
+-    nir.Type.Smi.discriminantOfBox.keys.map { boxTy =>
++    nir.Type.Smi.discriminantOfBox.keys.filter(nir.Type.Smi.isAlwaysTaggedBoxType).map { boxTy =>
+       val nir.Type.Ref(name, _, _) = boxTy: @unchecked
+       val ctor = name.member(nir.Sig.Ctor(Seq(nir.Type.unbox(boxTy))))
+       ctor -> boxTy
+@@ -468,7 +471,7 @@ private[linker] class Reach(
+ 
+     defn.insts.foreach {
+       case nir.Inst.Let(n, nir.Op.Classalloc(clsName, None), _)
+-          if nir.Type.Smi.isEligibleBoxType(nir.Type.Ref(clsName)) =>
++          if nir.Type.Smi.isAlwaysTaggedBoxType(nir.Type.Ref(clsName)) =>
+         // Dropped, not appended - the matching Call case below emits the
+         // real replacement (an Op.Box `Let` bound to this same local) once
+         // it's found.

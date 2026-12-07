@@ -2996,3 +2996,27 @@ Not done: completion still forces loading and typechecking every file of the pac
 time (InteractiveDriver forces `-Yretain-trees`, so late-compiled files are typechecked eagerly).
 Typechecking them lazily would need the macro interpreter, which reads `defTree`s of helpers in
 other files, to trigger it on demand. Also `private[pkg]` qualifiers resolve to nothing.
+
+## Small `java.lang.Long` boxes are tagged immediates (patch scala-native-0027, 2026-12-07)
+
+Long was left out of the Smi scheme because all 64 bits are payload, but nothing needs every
+value to be tagged: unbox already handles a real box next to a tagged one. Discriminant 9 is
+Long, and a value is tagged when it fits the 58-bit payload (`nir.Type.Smi.fitsLong`: bits 57-63
+all equal), decoded with `shl 6; ashr 6`. A bigger value goes through `BoxesRunTime.boxToLong` as
+before and allocates. `Long.valueOf` does the same on 64-bit, so explicit and implicit boxing
+agree on identity.
+
+- `linker.Reach` keeps `new java.lang.Long(v)` a real allocation (it rewrites `new` of the other
+  Smi box types into a box). Otherwise the fallback box would call `valueOf`, whose `new Long`
+  would become a box again.
+- `interflow.Combine` folds `eq` of two constant Long boxes as equal payloads only when the
+  value fits; two boxes of a bigger value are different objects (the same box is still eq to itself).
+- Visible change: `synchronized` on a small boxed Long throws, like on a boxed Int; boxes of the
+  same small value are `eq`.
+
+dotc typecheck bench (JVM-linked release-fast, profiling GC, 2 interleaved runs each): 820,800
+`java.lang.Long` allocations to 0 (every Long boxed there fits), total allocations -0.24%,
+instructions retired 190.0G -> 188.4G (-0.8%), same peak RSS, identical diagnostics. The "old"
+side used the shared ivy jars, so other differences in the linker build could be part of the
+instruction delta. Tests: tests/smi-boxes/run.sh gained Longs.scala (fails on the previous dist).
+ptrtag-refs, object-locks, runtime-fastpaths, escape-analysis, jsoniter and native pass.
