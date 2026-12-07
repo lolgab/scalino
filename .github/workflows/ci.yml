@@ -248,6 +248,9 @@ jobs:
   dotc:
     name: build (${{ matrix.target }})
     needs: [plan, core]
+    # each platform builds from its own core artifact: one platform's core not finishing (no macOS arm64 runner)
+    # must not skip the others, the cosmo jobs need only linux-x86_64's. Without its artifact a leg fails anyway.
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     env:
       # Single link/codegen/clang worker: parallel clang on the 2-core runners
