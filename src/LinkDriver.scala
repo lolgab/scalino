@@ -518,7 +518,8 @@ object LinkDriver:
       val cFlags = List("-D__COSMOPOLITAN__", "-D__COSMOCC__", "-include", "libc/integral/normalize.inc",
         "-nostdinc", "-isystem", include.toString, "-fno-semantic-interposition", "-D_GNU_SOURCE") ++ cArchFlags
       val ld = sysroot.resolve("bin").resolve(if windowsHost then s"ld.bfd-$arch.exe" else s"ld.bfd-$arch.sh")
-      val linkFlags = List("-static", "-nostdlib", "-fuse-ld=bfd", s"--ld-path=$ld", "-Wl,-z,noexecstack", "-Wl,-z,norelro",
+      // --build-id=none: distro clangs (Ubuntu's) ask for a build id, whose note section ape.lds has no place for
+      val linkFlags = List("-static", "-nostdlib", "-fuse-ld=bfd", s"--ld-path=$ld", "-Wl,--build-id=none", "-Wl,-z,noexecstack", "-Wl,-z,norelro",
         "-Wl,--gc-sections", "-Wl,--eh-frame-hdr", s"-Wl,-T,$script", s"-Wl,-z,common-page-size=$pageSize",
         "-Wl,-z,max-page-size=16384", s"-L$lib") ++ crt.map(_.toString) :+ "-lcosmo"
       config.withBaseDir(dir).withCompilerConfig(
