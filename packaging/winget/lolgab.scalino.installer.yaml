@@ -1,28 +1,28 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: lolgab.scalino
-PackageVersion: 0.0.37
+PackageVersion: 0.0.38
 InstallerType: zip
 NestedInstallerType: portable
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/lolgab/scalino/releases/download/v0.0.37/scalino-v0.0.37-windows-x86_64.zip
-  InstallerSha256: D9EA9E45E8D42562DBF83FF2A6E601FA648008C0190429BFEDBC89F2E305127A
+  InstallerUrl: https://github.com/lolgab/scalino/releases/download/v0.0.38/scalino-v0.0.38-windows-x86_64.zip
+  InstallerSha256: B845F62B2BCE8B09963C926CD8972FF8D87495E323C53F3666AF88EF0E4A6163
   NestedInstallerFiles:
-  - RelativeFilePath: scalino-v0.0.37-windows-x86_64\scalino.exe
+  - RelativeFilePath: scalino-v0.0.38-windows-x86_64\scalino.exe
     PortableCommandAlias: scalino
-  - RelativeFilePath: scalino-v0.0.37-windows-x86_64\scalino-lsp.exe
+  - RelativeFilePath: scalino-v0.0.38-windows-x86_64\scalino-lsp.exe
     PortableCommandAlias: scalino-lsp
-  - RelativeFilePath: scalino-v0.0.37-windows-x86_64\scalino-cs.exe
+  - RelativeFilePath: scalino-v0.0.38-windows-x86_64\scalino-cs.exe
     PortableCommandAlias: scalino-cs
 - Architecture: arm64
-  InstallerUrl: https://github.com/lolgab/scalino/releases/download/v0.0.37/scalino-v0.0.37-windows-arm64.zip
-  InstallerSha256: 3AC792C70CDA4F6DC2F89AB30A0D499E8898EC6148CB1DA7A6D2C53A47EF94E2
+  InstallerUrl: https://github.com/lolgab/scalino/releases/download/v0.0.38/scalino-v0.0.38-windows-arm64.zip
+  InstallerSha256: E8F0DA490783B0ED2AB203E33E1309E35D59455FB5902554B9DE4898A685D21C
   NestedInstallerFiles:
-  - RelativeFilePath: scalino-v0.0.37-windows-arm64\scalino.exe
+  - RelativeFilePath: scalino-v0.0.38-windows-arm64\scalino.exe
     PortableCommandAlias: scalino
-  - RelativeFilePath: scalino-v0.0.37-windows-arm64\scalino-lsp.exe
+  - RelativeFilePath: scalino-v0.0.38-windows-arm64\scalino-lsp.exe
     PortableCommandAlias: scalino-lsp
-  - RelativeFilePath: scalino-v0.0.37-windows-arm64\scalino-cs.exe
+  - RelativeFilePath: scalino-v0.0.38-windows-arm64\scalino-cs.exe
     PortableCommandAlias: scalino-cs
 ManifestType: installer
 ManifestVersion: 1.6.0
