@@ -763,6 +763,9 @@ jobs:
   cosmo:
     name: cosmo (build)
     needs: dotc
+    # only dotc's linux-x86_64 dist is used: run even when another platform's build failed or found no runner
+    # (macOS arm64 runners are often short); without that dist the download step fails this job anyway
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
