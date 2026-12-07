@@ -3033,10 +3033,14 @@ so that the JVM keeps the boxes native code keeps) gave the sites:
   pointer-dereferencing instruction. Now a worklist with a `LongMap` keyed by the raw id.
 - Case class hashing (~24%): `IncrementalCodeGenContext.addEntry` hashes every definition on each
   link, and `productHash` boxes the Local in `Val.Local`, `Inst.Let`, `Inst.Label` and `Next.Label`
-  through `productElement(0)`. `nir.LocalHash` computes the same value without the box (verified
-  equal to `MurmurHash3.productHash` for 0, small, large, negative and `Long.MaxValue` ids), so the
-  incremental cache keys and the iteration order of hash collections are unchanged.
-  `first.hashCode` on the value class still boxes at the call site; `java.lang.Long.hashCode(id)` doesn't.
+  through `productElement`. `nir.LocalHash` mixes `java.lang.Long.hashCode(id)` (what the boxed
+  Local returns; `id.hashCode` on the value class boxes at the call site) and the `##` of every
+  other field. Every field has to stay in: the hash is the incremental codegen's fingerprint of a
+  definition, so a hash of the id alone would miss a changed op and reuse a stale object file.
+  The values differ from the synthetic hashCode, which is harmless: the incremental cache is keyed
+  on the Scala Native version (`Build.userConfigHash`), and no hash collection mixes these classes,
+  so no per-class seed is needed. A first version reproduced `productHash` exactly so that output
+  could be compared with the previous linker; the simpler hash gives the same dotc binary anyway.
 - `ControlFlow.Graph` (~9%): `val (k, Inst.Label(n, params)) = ...` builds a tuple of the bound
   variables. `Graph.block(id)` / `blockOption(id)` look blocks up in the existing `LongMap` instead
   of the boxed `find` map (Lower, LinktimeValueResolver).
