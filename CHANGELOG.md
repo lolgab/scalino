@@ -23,9 +23,13 @@ The file holds an x86_64 and an ARM64 build of the program, both linked on your 
 - On Windows the file needs an `.exe` or `.com` name; Windows on ARM runs the x86_64 build, emulated. On Apple silicon the first run compiles a small loader with the system's `cc`.
 - What Cosmopolitan doesn't have (`wordexp`, POSIX timers) fails to link, and there are no virtual threads and no static C libraries such as OpenSSL. The README's "One binary for every OS" has the details.
 
+### One binary for both Macs
+
+`--native-target-triple universal2-apple-darwin` links the program for x86_64 and for ARM64 and writes both into one file, as Apple's `lipo` does, so one download runs on Intel and Apple silicon Macs. Each half is linked as if it were the target, with its own sysroot and static C libraries, which means Linux and Windows build it too, with no Mac tools. `scalino run` and `scalino test` take it on a Mac, `--format tar,brew` writes one tarball and a formula that uses it on every Mac, and Nix builds it as well.
+
 ### Build output
 
-When one command links several programs (cosmo's two architectures, `package --main-class a,b`, several targets), the status line says which one it is on: `[2/2] aarch64: Optimizing`, then `Making the APE of x86_64 + aarch64`.
+When one command links several programs (cosmo's two architectures, `package --main-class a,b`, several targets), the status line says which one it is on: `[2/2] aarch64: Optimizing`, then `Making the APE of x86_64 + aarch64` or `Making the universal binary of x86_64 + aarch64`.
 
 ### Faster
 
