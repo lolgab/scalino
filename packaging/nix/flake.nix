@@ -305,6 +305,9 @@
                 SCALINO_SYSROOT_DIR = "${sysroots}";
               };
               dontConfigure = true;
+              # The fixup's strip is the builder's: it cuts a cosmo APE in half and breaks the
+              # signature of a Mach-O it strips. Cross binaries come out of scalino as they ship.
+              dontStrip = cross;
               buildPhase = ''
                 runHook preBuild
                 export HOME="$TMPDIR"
