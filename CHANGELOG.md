@@ -2,6 +2,36 @@
 
 What changed in each scalino release. The section for a version is the body of its GitHub release.
 
+## v0.0.39 (2026-12-08)
+
+### One binary for every OS
+
+`--native-target-triple cosmo` links against [Cosmopolitan libc](https://github.com/jart/cosmopolitan) and writes one file that runs on Linux, macOS, Windows, FreeBSD, NetBSD and OpenBSD, on x86_64 and ARM64:
+
+```console
+$ scalino package Hello.scala -o hello --native-target-triple cosmo
+$ ./hello
+Hello from Mac OS X on aarch64
+```
+
+The file holds an x86_64 and an ARM64 build of the program, both linked on your machine with the clang you already have. There is no cosmocc to install: the first build downloads about 44 MB of Cosmopolitan (its headers, libraries, linker and loaders) from scalino's mirror, each file checked against a pinned sha256. `x86_64-unknown-cosmo` and `aarch64-unknown-cosmo` build one architecture, for a smaller file.
+
+- `scalino run` and `scalino test` take the target too and run what they built on your machine.
+- In Scala, `LinktimeInfo.isCosmopolitan` is true and `isLinux`, `isMac` and `isWindows` are false. `Platform.isLinux()`, `isMac()` and `isWindows()` tell at run time where the program is, and so does `os.name`.
+- The CI builds the tests on Linux, macOS and Windows, x86_64 and ARM64, and runs the same files on all six.
+- Nix: `nativeTargetTriples = [ "cosmo" ]` in `mkScalinoApp`.
+- On Windows the file needs an `.exe` or `.com` name; Windows on ARM runs the x86_64 build, emulated. On Apple silicon the first run compiles a small loader with the system's `cc`.
+- What Cosmopolitan doesn't have (`wordexp`, POSIX timers) fails to link, and there are no virtual threads and no static C libraries such as OpenSSL. The README's "One binary for every OS" has the details.
+
+### Build output
+
+When one command links several programs (cosmo's two architectures, `package --main-class a,b`, several targets), the status line says which one it is on: `[2/2] aarch64: Optimizing`, then `Making the APE of x86_64 + aarch64`.
+
+### Faster
+
+- A `java.lang.Long` that fits in 58 bits is no longer allocated: like small `Integer`s, it is kept in the reference itself. The compiler typechecking a project allocated 820,800 of them and now none.
+- The linker no longer boxes the ids of local values in its hash maps, 4% of everything it allocated: linking the compiler takes 2.4% fewer instructions.
+
 ## v0.0.38 (2026-12-06)
 
 ### Windows links again
