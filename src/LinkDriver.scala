@@ -541,6 +541,8 @@ object LinkDriver:
       val loaders = ape.configs.flatMap(_.compilerConfig.targetTriple).map(_.takeWhile(_ != '-')).distinct
         .flatMap(a => List("-l", bin.resolve(s"ape-$a.elf").toString)) ++
         (if ape.configs.exists(_.compilerConfig.targetTriple.exists(_.startsWith("aarch64"))) then List("-M", bin.resolve("ape-m1.c").toString) else Nil)
+      // scalino shows the text before the colon as its status (cli/Progress.scala)
+      logger.info(s"Making the APE of ${ape.configs.flatMap(_.compilerConfig.targetTriple).map(_.takeWhile(_ != '-')).mkString(" + ")}: ${ape.out}")
       java.nio.file.Files.createDirectories(ape.out.getParent)
       val tmp = ape.out.resolveSibling(ape.out.getFileName.toString + ".tmp")
       runCosmoTool(cosmoTool(ape.sysroot, "apelink") ++ loaders ++ List("-o", tmp.toString) ++ elfs.map(_.toString))
@@ -569,9 +571,17 @@ object LinkDriver:
     for t <- opts.targetTriples.find(isCosmo) do
       // compiled C objects get fixupobj too (patches/scala-native: LLVM.cosmoFixupObj)
       System.setProperty("scalanative.cosmo.fixupobj", cosmoTool(cosmoSysroot(t), "fixupobj").last)
+    /** What tells `c` apart from the other configs: its main class when there are several, its target. */
+    def describe(c: Config): String =
+      val main = if mainClasses.size > 1 then c.mainClass.toList else Nil
+      val target = c.compilerConfig.targetTriple.toList.map(t => if isCosmo(t) then t.takeWhile(_ != '-') else t)
+      (main ++ target).mkString(" ")
     /** Links every config, then makes the APEs from their outputs. */
     def linkAll()(using Scope): Unit =
-      val outs = configs.map { c =>
+      val outs = configs.zipWithIndex.map { (c, i) =>
+        // several links in a row (cosmo's two architectures, several targets or main classes): scalino shows
+        // which one the phases belong to (cli/Progress.scala)
+        if configs.size > 1 then logger.info(s"Building ${i + 1}/${configs.size}: ${describe(c)}")
         val outPath = Build.buildCachedAwait(c)
         logger.debug(s"LINKED: $outPath")
         c -> outPath

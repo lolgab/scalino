@@ -52,15 +52,29 @@ object Progress:
     "Compiling to native code (" -> "Linking native code"
   )
 
-  /** A linker's log, line by line. The status is `label`, then with `phases` the linker's current phase. */
+  // One link of several in a row (cosmo's two architectures, several targets or main classes), and cosmo's last step
+  private val BuildingLine = raw"Building (\d+/\d+): (.+)".r
+  private val ApeLine = "Making the APE"
+
+  /** A linker's log, line by line. The status is `label`, then with `phases` the linker's current phase; when the
+   *  linker makes several binaries, prefixed with the one it is on: `[2/2] aarch64: Optimizing`. */
   final class Relay(label: String, phases: Boolean = true):
+    private var building = ""
+    private def show(s: String): Unit = status(building + s)
     if live then status(label)
 
     def line(l: String): Unit =
       if !live then System.err.println(l)
       else if l.startsWith("[info] ") then
-        val msg = l.substring("[info] ".length)
-        if phases then nextPhase.collectFirst { case (prefix, next) if msg.startsWith(prefix) => next }.foreach(status)
+        l.substring("[info] ".length) match
+          case BuildingLine(n, what) =>
+            building = s"[$n] $what: "
+            show(label)
+          case msg if msg.startsWith(ApeLine) =>
+            building = ""
+            status(msg.takeWhile(_ != ':'))
+          case msg =>
+            if phases then nextPhase.collectFirst { case (prefix, next) if msg.startsWith(prefix) => next }.foreach(show)
       else
         // warnings, errors, and what clang or the system linker printed
         clear()
