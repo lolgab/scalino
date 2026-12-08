@@ -50,7 +50,7 @@ jobs:
           # One smoke job per (target, test); the cross-builds run on linux-x86_64 only.
           smoke="$(echo "{\"include\":[$m]}" | jq -c '{include: [.include[] as $e
             | ($e + {test: "lower-cache"}), ($e + {test: "native"}),
-              ($e + {test: "js"}), ($e + {test: "escape"}), ($e + {test: "trampoline"}),
+              ($e + {test: "js"}), ($e + {test: "escape"}), ($e + {test: "trampoline"}), ($e + {test: "cosmo"}),
               (if $e.target == "linux-x86_64" then ($e + {test: "cross"}), ($e + {test: "targets"}) else empty end)]}')"
           echo "smoke=$smoke" >> "$GITHUB_OUTPUT"
 
@@ -378,6 +378,13 @@ jobs:
         run: |
           mkdir -p dist
           tar -C dist -xzf "$RUNNER_TEMP/dist.tgz"
+
+      - name: Smoke test -- Cosmopolitan (--native-target-triple cosmo)
+        if: matrix.test == 'cosmo'
+        # Built with this platform's scalino (the cosmo jobs build on Linux only and run the result everywhere),
+        # then run here, plus `scalino run` and `scalino test` for the target. See tests/cosmo/run.sh.
+        shell: bash
+        run: ./tests/cosmo/run.sh dist/scalino cosmo-out
 
       - name: Smoke test -- Lower cache (SCALINO_LOWER_CACHE)
         if: matrix.test == 'lower-cache'
@@ -796,7 +803,7 @@ jobs:
           path: cosmo-out
           retention-days: 3
 
-  # ...and those same two files run on each of these, no scalino needed (Windows on ARM: the x86_64 half, emulated)
+  # ...and those same files run on each of these, no scalino needed (Windows on ARM: the x86_64 half, emulated)
   cosmo-run:
     name: cosmo (${{ matrix.os }})
     needs: cosmo
@@ -989,6 +996,12 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: ./tests/js/run.sh "$(command -v scalino)"
+
+      - name: Smoke test -- Cosmopolitan (--native-target-triple cosmo)
+        if: ${{ !cancelled() }}
+        # Built on Windows (Cosmopolitan's tools run as .exe copies there), run as .com, `scalino run`/`test` too
+        shell: bash
+        run: ./tests/cosmo/run.sh "$(command -v scalino)" cosmo-out
 
       - name: Smoke test -- coverage
         if: ${{ !cancelled() }}

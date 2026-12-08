@@ -850,6 +850,10 @@ this machine, and a small loader for each OS. `x86_64-unknown-cosmo` and
 `aarch64-unknown-cosmo` build one architecture only, which makes a smaller
 file.
 
+`scalino run` and `scalino test` take `--native-target-triple cosmo` too, and
+run the program and the tests built that way on this machine. The single
+architecture ones work on that architecture.
+
 - On Windows the file needs an `.exe` or `.com` name. Windows on ARM runs the
   x86_64 build, emulated.
 - It starts as a shell script, so it runs from a shell. Something that
@@ -862,11 +866,13 @@ file.
   included. `scala.scalanative.runtime.Platform.isLinux()`, `isMac()`,
   `isWindows()` and the BSD ones tell at runtime which OS the program runs on,
   and `os.name` is the JVM's name for it.
-- What Cosmopolitan libc doesn't have (`wordexp`, `if_nameindex`, POSIX
-  timers, mutex priority protocols) fails to link if a program uses it. There
-  are no continuations (virtual threads) and no static C libraries (OpenSSL
-  and the others below). A stack overflow on the main thread on Linux and
-  Windows is a segfault, not a `StackOverflowError`.
+- What Cosmopolitan libc doesn't have (`wordexp`, POSIX timers, mutex
+  priority protocols) fails to link if a program uses it.
+  `java.net.NetworkInterface` works, but its indexes are scalino's own
+  numbering, not the OS's. There are no continuations (virtual threads) and
+  no static C libraries (OpenSSL and the others below). A stack overflow on
+  the main thread on Linux and Windows is a segfault, not a
+  `StackOverflowError`.
 
 ### Sysroots
 

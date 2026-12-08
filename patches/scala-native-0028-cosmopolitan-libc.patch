@@ -453,7 +453,7 @@ index de756053e..64bc5ce42 100644
                     offsetof(glob_t, gl_pathv),
                 "offset mismatch: glob_t gl_pathv");
 diff --git a/posixlib/src/main/resources/scala-native/net/if.c b/posixlib/src/main/resources/scala-native/net/if.c
-index a2d15565c..194abbe99 100644
+index a2d15565c..ceacb747a 100644
 --- a/posixlib/src/main/resources/scala-native/net/if.c
 +++ b/posixlib/src/main/resources/scala-native/net/if.c
 @@ -21,7 +21,8 @@ struct scalanative_if_nameindex {
@@ -466,14 +466,108 @@ index a2d15565c..194abbe99 100644
  _Static_assert(sizeof(struct scalanative_if_nameindex) <=
                     sizeof(struct if_nameindex),
                 "Unexpected size: struct if_nameindex");
-@@ -33,6 +34,7 @@ _Static_assert(offsetof(struct scalanative_if_nameindex, if_index) ==
+@@ -33,8 +34,101 @@ _Static_assert(offsetof(struct scalanative_if_nameindex, if_index) ==
  _Static_assert(offsetof(struct scalanative_if_nameindex, if_name) ==
                     offsetof(struct if_nameindex, if_name),
                 "Unexpected offset: scalanative_if_nameindex.if_name");
 +#endif // !__COSMOPOLITAN__
  
  #endif // __STDC_VERSION__
++
++#if defined(__COSMOPOLITAN__)
++/* Cosmopolitan libc has no if_nameindex() family, which java.net (every socket,
++ * through Inet6Address's scope ids) links. These are built on getifaddrs(): an
++ * interface's index is its place in that list, counting from 1, not the
++ * kernel's. They agree with each other, nothing else uses the indexes here.
++ */
++#include <errno.h>
++#include <ifaddrs.h>
++#include <stdlib.h>
++#include <string.h>
++
++void if_freenameindex(struct scalanative_if_nameindex *ptr) {
++    if (ptr == NULL)
++        return;
++    for (struct scalanative_if_nameindex *p = ptr; p->if_name != NULL; p++)
++        free(p->if_name);
++    free(ptr);
++}
++
++struct scalanative_if_nameindex *if_nameindex(void) {
++    struct ifaddrs *all;
++    if (getifaddrs(&all) == -1)
++        return NULL;
++    size_t n = 0;
++    for (struct ifaddrs *a = all; a != NULL; a = a->ifa_next)
++        n++;
++    // ends with {0, NULL}
++    struct scalanative_if_nameindex *out = calloc(n + 1, sizeof *out);
++    if (out == NULL) {
++        freeifaddrs(all);
++        errno = ENOBUFS;
++        return NULL;
++    }
++    size_t k = 0;
++    for (struct ifaddrs *a = all; a != NULL; a = a->ifa_next) {
++        if (a->ifa_name == NULL)
++            continue;
++        // an interface has one entry per address
++        size_t j = 0;
++        while (j < k && strcmp(out[j].if_name, a->ifa_name) != 0)
++            j++;
++        if (j < k)
++            continue;
++        out[k].if_name = strdup(a->ifa_name);
++        if (out[k].if_name == NULL) {
++            freeifaddrs(all);
++            if_freenameindex(out);
++            errno = ENOBUFS;
++            return NULL;
++        }
++        out[k].if_index = (unsigned int)(k + 1);
++        k++;
++    }
++    freeifaddrs(all);
++    return out;
++}
++
++unsigned int if_nametoindex(const char *name) {
++    struct scalanative_if_nameindex *all = if_nameindex();
++    unsigned int index = 0;
++    if (all == NULL)
++        return 0;
++    for (struct scalanative_if_nameindex *p = all; p->if_name != NULL; p++) {
++        if (strcmp(p->if_name, name) == 0) {
++            index = p->if_index;
++            break;
++        }
++    }
++    if_freenameindex(all);
++    return index;
++}
++
++char *if_indextoname(unsigned int index, char *name) {
++    struct scalanative_if_nameindex *all = if_nameindex();
++    char *found = NULL;
++    if (all == NULL)
++        return NULL;
++    for (struct scalanative_if_nameindex *p = all; p->if_name != NULL; p++) {
++        if (p->if_index == index) {
++            strncpy(name, p->if_name, IF_NAMESIZE - 1);
++            name[IF_NAMESIZE - 1] = '\0';
++            found = name;
++            break;
++        }
++    }
++    if_freenameindex(all);
++    if (found == NULL)
++        errno = ENXIO;
++    return found;
++}
++#endif // __COSMOPOLITAN__
  #endif
+ 
+ // Symbolic constants
 diff --git a/posixlib/src/main/resources/scala-native/pthread.c b/posixlib/src/main/resources/scala-native/pthread.c
 index afa234f46..91f22dbcb 100644
 --- a/posixlib/src/main/resources/scala-native/pthread.c
