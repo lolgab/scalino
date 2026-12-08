@@ -53,7 +53,9 @@ triples=(${TRIPLES:-x86_64-unknown-linux-musl aarch64-unknown-linux-musl
   x86_64-unknown-freebsd aarch64-unknown-freebsd x86_64-unknown-netbsd aarch64-unknown-netbsd
   x86_64-unknown-openbsd aarch64-unknown-openbsd
   aarch64-apple-ios aarch64-apple-ios-simulator x86_64-apple-ios-simulator
-  aarch64-apple-tvos aarch64-apple-tvos-simulator aarch64-apple-watchos-simulator})
+  aarch64-apple-tvos aarch64-apple-tvos-simulator aarch64-apple-watchos-simulator
+  cosmo})
+# `cosmo` stands for x86_64-unknown-cosmo and aarch64-unknown-cosmo too: one sysroot (sysrootName in flake.nix)
 # the targets the addons are built for: keep in step with Sysroot.AddonTargets and addonTriples in flake.nix
 addon_triples=" x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-gnu aarch64-pc-windows-gnu "
 

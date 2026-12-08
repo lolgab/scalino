@@ -26,5 +26,6 @@
   "x86_64-apple-ios-simulator": "sha256-xmnAaNeSNWSg0hZIzH1OIKSv5JbqKUjelbpSOQ+c3ic=",
   "aarch64-apple-tvos": "sha256-xmnAaNeSNWSg0hZIzH1OIKSv5JbqKUjelbpSOQ+c3ic=",
   "aarch64-apple-tvos-simulator": "sha256-xmnAaNeSNWSg0hZIzH1OIKSv5JbqKUjelbpSOQ+c3ic=",
-  "aarch64-apple-watchos-simulator": "sha256-xmnAaNeSNWSg0hZIzH1OIKSv5JbqKUjelbpSOQ+c3ic="
+  "aarch64-apple-watchos-simulator": "sha256-xmnAaNeSNWSg0hZIzH1OIKSv5JbqKUjelbpSOQ+c3ic=",
+  "cosmo": "sha256-DbfiTQo7ImWJkyjZB2nuH9+OZwtiC3y4e3OwxTm3Mns="
 }
