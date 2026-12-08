@@ -51,7 +51,8 @@ jobs:
           smoke="$(echo "{\"include\":[$m]}" | jq -c '{include: [.include[] as $e
             | ($e + {test: "lower-cache"}), ($e + {test: "native"}),
               ($e + {test: "js"}), ($e + {test: "escape"}), ($e + {test: "trampoline"}), ($e + {test: "cosmo"}),
-              (if $e.target == "linux-x86_64" then ($e + {test: "cross"}), ($e + {test: "targets"}) else empty end)]}')"
+              (if $e.target == "linux-x86_64" then ($e + {test: "cross"}), ($e + {test: "targets"}) else empty end),
+              (if ($e.target | startswith("macos")) then ($e + {test: "universal2"}) else empty end)]}')"
           echo "smoke=$smoke" >> "$GITHUB_OUTPUT"
 
   core:
@@ -385,6 +386,12 @@ jobs:
         # then run here, plus `scalino run` and `scalino test` for the target. See tests/cosmo/run.sh.
         shell: bash
         run: ./tests/cosmo/run.sh dist/scalino cosmo-out
+
+      - name: Smoke test -- universal2-apple-darwin
+        if: matrix.test == 'universal2'
+        # Built and run on this Mac, plus `scalino run` and `scalino test` for the target. See tests/universal2/run.sh.
+        shell: bash
+        run: ./tests/universal2/run.sh dist/scalino universal2-out
 
       - name: Smoke test -- Lower cache (SCALINO_LOWER_CACHE)
         if: matrix.test == 'lower-cache'
@@ -771,7 +778,7 @@ jobs:
 
   # Cosmopolitan libc: one APE per program (x86_64 + aarch64, every OS), built once on Linux...
   cosmo:
-    name: cosmo (build)
+    name: cosmo + universal2 (build)
     needs: dotc
     # only dotc's linux-x86_64 dist is used: run even when another platform's build failed or found no runner
     # (macOS arm64 runners are often short); without that dist the download step fails this job anyway
@@ -803,6 +810,17 @@ jobs:
           path: cosmo-out
           retention-days: 3
 
+      # universal2-apple-darwin off a Mac: lld links both halves
+      - name: Build the universal Mac binaries
+        shell: bash
+        run: RUN=0 tests/universal2/run.sh dist/scalino universal2-out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: universal2-binaries
+          path: universal2-out
+          retention-days: 3
+
   # ...and those same files run on each of these, no scalino needed (Windows on ARM: the x86_64 half, emulated)
   cosmo-run:
     name: cosmo (${{ matrix.os }})
@@ -823,6 +841,27 @@ jobs:
       - name: Run the APEs
         shell: bash
         run: tests/cosmo/run.sh --run cosmo-out
+
+  # ...and the universal Mac binaries built there run on both kinds of Mac, each half natively on one of them
+  universal2-run:
+    name: universal2 (${{ matrix.os }})
+    needs: cosmo
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: universal2-binaries
+          path: universal2-out
+
+      - name: Run the universal binaries
+        shell: bash
+        run: tests/universal2/run.sh --run universal2-out
 
   # scalino-lsp for Windows: needs the LSP's NIR (lsp job) and the scalino CLI that builds the mingw sysroots (dotc job).
   windows-lsp:
@@ -1002,6 +1041,12 @@ jobs:
         # Built on Windows (Cosmopolitan's tools run as .exe copies there), run as .com, `scalino run`/`test` too
         shell: bash
         run: ./tests/cosmo/run.sh "$(command -v scalino)" cosmo-out
+
+      - name: Smoke test -- universal2-apple-darwin (build only)
+        if: ${{ !cancelled() }}
+        # both Mac halves linked on Windows (lld) and joined; they run in the universal2 jobs' Macs
+        shell: bash
+        run: RUN=0 ./tests/universal2/run.sh "$(command -v scalino)" universal2-out
 
       - name: Smoke test -- coverage
         if: ${{ !cancelled() }}

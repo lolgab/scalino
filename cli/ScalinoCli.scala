@@ -2738,7 +2738,12 @@ object ScalinoCli:
   /** Name of a linked program next to its build files (`run`, `test`): Windows only runs a file with the .exe. */
   def hostBinName: String = if isWindows then "bin.exe" else "bin"
 
-  /** `run`/`test --native-target-triple` a Cosmopolitan target: the fat `cosmo` runs on every machine, an
+  /** `run`/`test --native-target-triple` a target that isn't the host's own triple but runs here: a Cosmopolitan one
+   *  (`cosmoRunsHere`), or universal2-apple-darwin on any Mac. */
+  def runsHereToo(t: String): Boolean =
+    cosmoRunsHere(t) || t == "universal2-apple-darwin" && Packaging.detectHost().os == "macos"
+
+  /** A Cosmopolitan target this machine runs: the fat `cosmo` runs on every machine, an
    *  architecture's own on that architecture (Windows on ARM runs x86_64 programs emulated). */
   def cosmoRunsHere(t: String): Boolean =
     Sysroot.isCosmo(t) && (t == "cosmo" || {
@@ -4541,9 +4546,9 @@ object ScalinoCli:
       val n = resolveNativeOpts(directives, o)
       if clientResources.nonEmpty then n.copy(embedResources = true) else n
     // Cross targets need a sysroot each: the one given, else the installed one. `run` builds a Cosmopolitan one too.
-    val runsCosmo = mode == "run" && nativeOpts0.targetTriples.size == 1 && nativeOpts0.targetTriples.forall(cosmoRunsHere)
+    val runsTarget = mode == "run" && nativeOpts0.targetTriples.size == 1 && nativeOpts0.targetTriples.forall(runsHereToo)
     val nativeOpts =
-      if (mode == "package" || runsCosmo) && nativeOpts0.targetTriples.nonEmpty then
+      if (mode == "package" || runsTarget) && nativeOpts0.targetTriples.nonEmpty then
         nativeOpts0.copy(
           sysroots = Sysroot.resolve(nativeOpts0.targetTriples, nativeOpts0.sysroots),
           libAddons = Sysroot.resolveAddons(nativeOpts0.targetTriples, extraClasspath),
@@ -4552,20 +4557,25 @@ object ScalinoCli:
 
     mode match
       case "run" =>
-        // Only the host's own binary can be run here, or a Cosmopolitan one (it runs everywhere).
-        if !runsCosmo && (nativeOpts.targetTriples.exists(t => Packaging.hostFromTriple(t) != Packaging.detectHost()) || nativeOpts.targetTriples.size > 1) then
+        // Only the host's own binary can be run here, or a Cosmopolitan one (it runs everywhere), or a universal Mac one.
+        if !runsTarget && (nativeOpts.targetTriples.exists(t => Packaging.hostFromTriple(t) != Packaging.detectHost()) || nativeOpts.targetTriples.size > 1) then
           fail(s"run: can't execute a binary for ${nativeOpts.targetTriples.mkString(", ")} on this machine -- use `scalino package`")
-        val hostOpts = if runsCosmo then nativeOpts else nativeOpts.copy(targetTriples = Nil, sysroots = Nil)
+        val hostOpts = if runsTarget then nativeOpts else nativeOpts.copy(targetTriples = Nil, sysroots = Nil)
+        val runsCosmo = runsTarget && nativeOpts.targetTriples.exists(Sysroot.isCosmo)
         def binPathFor(mc: String): Path = Paths.get(".scalino-build").resolve(mc).resolve(hostBinName)
-        def apePathFor(mc: String): Path = Paths.get(".scalino-build").resolve(mc).resolve(if isWindows then "bin-cosmo.com" else "bin-cosmo")
-        def command(mc: String): List[String] = if runsCosmo then apeCommand(apePathFor(mc)) else List(binPathFor(mc).toString)
+        def targetPathFor(mc: String): Path =
+          Paths.get(".scalino-build").resolve(mc).resolve(if runsCosmo then (if isWindows then "bin-cosmo.com" else "bin-cosmo") else "bin-target")
+        def command(mc: String): List[String] =
+          if runsCosmo then apeCommand(targetPathFor(mc))
+          else if runsTarget then List(targetPathFor(mc).toString)
+          else List(binPathFor(mc).toString)
         if o.interpret then
           interpretProgram(expanded, explicitMainClass, extraClasspath, options, extraCompileOnlyClasspath, o, runEnvOf(directives, o)) match
             case Some(exit) => return exit
             case None => if !o.quiet then System.err.println(Color.gray("Linking it instead"))
         val buildOptions = options ++ Coverage.optionsFor(expanded, expanded.filter(isCoverageTestSource))
         val mainClass = buildBinary(expanded, explicitMainClass, extraClasspath, binPathFor, buildOptions, extraCompileOnlyClasspath, o.logLevel, !o.noIncremental, hostOpts, o.watch,
-          outForTriple = (mc, _) => apePathFor(mc))
+          outForTriple = (mc, _) => targetPathFor(mc))
         runMeasured(command(mainClass) ++ o.progArgs, coverage, o, runEnvOf(directives, o))
       case "package" if o.formats.nonEmpty && o.formats != List("binary") =>
         def binPathFor(mc: String): Path = Paths.get(".scalino-build").resolve(mc).resolve(hostBinName)
@@ -4855,7 +4865,7 @@ object ScalinoCli:
           val host = Packaging.detectHost()
           def runsHere(t: String): Boolean =
             val target = Packaging.hostFromTriple(t)
-            target == host || (target.os == "linux" && host.os == "linux" && target.arch == host.arch && target.isMusl) || cosmoRunsHere(t)
+            target == host || (target.os == "linux" && host.os == "linux" && target.arch == host.arch && target.isMusl) || runsHereToo(t)
           if n.targetTriples.size > 1 || !n.targetTriples.forall(runsHere) then
             fail(s"test: can't run tests built for ${n.targetTriples.mkString(", ")} on this machine (${host.triple}) -- only a triple it can run works")
           n.copy(

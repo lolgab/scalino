@@ -172,6 +172,10 @@
           # sysroot, named `cosmo` (Sysroot.dirName).
           sysrootName = triple:
             if triple == "cosmo" || pkgs.lib.hasSuffix "-unknown-cosmo" triple then "cosmo" else triple;
+          # The targets a triple is linked as (Sysroot.parts): universal2-apple-darwin is one link per Mac
+          # architecture, each with that triple's sysroot, joined into one Mach-O.
+          sysrootParts = triple:
+            if triple == "universal2-apple-darwin" then [ "x86_64-apple-darwin" "aarch64-apple-darwin" ] else [ triple ];
 
           # clang + llvm-ar compile the s2n/curl addons for the *target*. The
           # usual wrapped clang injects the builder's glibc headers, and
@@ -235,6 +239,7 @@
           #   $out/bin/<pname>-<triple> for several.
           #   Prefer *-linux-musl: static, runs anywhere. *-linux-gnu is
           #   dynamic against glibc 2.31 and needs patchelf on NixOS.
+          #   `universal2-apple-darwin`: one Mach-O for both Mac architectures.
           #   `cosmo`: one file for every OS (see the README); Cosmopolitan's
           #   linker tools are shell scripts the build runs with /bin/sh, and
           #   on macOS their first run compiles a loader with the stdenv's cc.
@@ -268,10 +273,11 @@
               sysroots = pkgs.symlinkJoin {
                 name = "scalino-sysroots";
                 paths = map (triple: mkScalinoSysroot { inherit triple; addons = sysrootAddons; })
-                  (pkgs.lib.unique (map sysrootName nativeTargetTriples));
+                  (pkgs.lib.unique (map sysrootName (pkgs.lib.concatMap sysrootParts nativeTargetTriples)));
               };
               crossArgs = [ "--native-target-triple" (pkgs.lib.concatStringsSep "," nativeTargetTriples) ]
-                ++ pkgs.lib.concatMap (t: [ "--native-sysroot" "${t}=${sysroots}/${sysrootName t}" ]) nativeTargetTriples;
+                ++ pkgs.lib.concatMap (t: [ "--native-sysroot" "${t}=${sysroots}/${sysrootName t}" ])
+                  (pkgs.lib.unique (pkgs.lib.concatMap sysrootParts nativeTargetTriples));
               hostArgs = pkgs.lib.concatMap (m: [ "--native-pkg-config" m ]) pkgConfig;
               # a host build (no triples) and a single-triple cross build both produce `app`
               binaries = if !cross || builtins.length nativeTargetTriples == 1

@@ -47,10 +47,17 @@ object Sysroot:
       "aarch64-apple-tvos", "aarch64-apple-tvos-simulator",
       "aarch64-apple-watchos-simulator",
       // Cosmopolitan libc: every OS, both architectures (or one)
-      "cosmo", "x86_64-unknown-cosmo", "aarch64-unknown-cosmo")
+      "cosmo", "x86_64-unknown-cosmo", "aarch64-unknown-cosmo",
+      // one Mach-O for both Mac architectures: the two darwin sysroots (see `parts`)
+      "universal2-apple-darwin")
 
   /** Cosmopolitan libc targets, which share the sysroot named `cosmo`. */
   def isCosmo(triple: String): Boolean = triple == "cosmo" || triple.endsWith("-unknown-cosmo")
+
+  /** The targets `triple` is linked as: universal2-apple-darwin is a link for each Mac architecture, each with
+   *  that target's sysroot and addons (src/LinkDriver.scala joins them). */
+  def parts(triple: String): List[String] =
+    if triple == "universal2-apple-darwin" then List("x86_64-apple-darwin", "aarch64-apple-darwin") else List(triple)
 
   /** The name of `triple`'s sysroot directory. */
   def dirName(triple: String): String = if isCosmo(triple) then "cosmo" else triple
@@ -100,7 +107,7 @@ object Sysroot:
    *  spot. Fails for targets it can't build. */
   def resolve(triples: List[String], explicit: List[String]): List[String] =
     val explicitTriples = explicit.map(_.takeWhile(_ != '=')).toSet
-    val found = triples.filterNot(explicitTriples).flatMap { t =>
+    val found = triples.flatMap(parts).distinct.filterNot(explicitTriples).flatMap { t =>
       // An explicit `--native-target-triple` always links against scalino's sysroot, even for the
       // host's own triple, so builds are identical on every machine.
       find(t) match
@@ -117,7 +124,7 @@ object Sysroot:
    *  (and every Linux one) links with lld. Downloaded on first use, like the sysroots. */
   def ensureLld(triples: List[String]): Option[String] =
     val host = Packaging.detectHost()
-    val needed = triples.filterNot(isCosmo).exists { t =>
+    val needed = triples.flatMap(parts).filterNot(isCosmo).exists { t =>
       val target = Packaging.hostFromTriple(t)
       // Apple's ld (on a Mac) links for every Apple platform
       val apple = Set("macos", "ios", "tvos", "watchos")
@@ -184,7 +191,7 @@ object Sysroot:
   def resolveAddons(triples: List[String], classpath: String): List[String] =
     val libs = neededAddons(classpath)
     for
-      t <- triples.distinct
+      t <- triples.flatMap(parts).distinct
       if libs.nonEmpty && AddonTargets.contains(t)
       lib <- withDeps(libs, t)
       if addonSupports(lib, t)
@@ -211,7 +218,7 @@ object Sysroot:
             case o if o.startsWith("-") => die(s"sysroot build: unknown option $o")
             case t => triples += t
           i += 1
-        val ts = triples.result()
+        val ts = triples.result().flatMap(parts).distinct
         if ts.isEmpty then die(s"sysroot build: expected a target triple, one of: ${SysrootBuild.Buildable.mkString(", ")}")
         ts.foreach(SysrootBuild.build(_, force))
         ensureLld(ts)
@@ -222,7 +229,7 @@ object Sysroot:
           case Some(p) => println(p)
           case None => die(s"sysroot lld: no prebuilt lld for ${host.triple}, install lld with your package manager")
       case List("list") =>
-        for t <- Supported.filterNot(t => isCosmo(t) && t != "cosmo") do
+        for t <- Supported.filterNot(t => isCosmo(t) && t != "cosmo" || parts(t) != List(t)) do
           println(s"$t  ${find(t).map(_.toString).getOrElse("(not installed -- `scalino sysroot build " + t + "`)")}")
       case List("path", t) =>
         find(t) match

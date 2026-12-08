@@ -54,7 +54,8 @@ object Progress:
 
   // One link of several in a row (cosmo's two architectures, several targets or main classes), and cosmo's last step
   private val BuildingLine = raw"Building (\d+/\d+): (.+)".r
-  private val ApeLine = "Making the APE"
+  // `Making the APE of x86_64 + aarch64: <path>`, `Making the universal binary of ...`: what joins the links
+  private val JoinLine = raw"(Making the .+ of [^:]+): .*".r
 
   /** A linker's log, line by line. The status is `label`, then with `phases` the linker's current phase; when the
    *  linker makes several binaries, prefixed with the one it is on: `[2/2] aarch64: Optimizing`. */
@@ -70,9 +71,9 @@ object Progress:
           case BuildingLine(n, what) =>
             building = s"[$n] $what: "
             show(label)
-          case msg if msg.startsWith(ApeLine) =>
+          case JoinLine(what) =>
             building = ""
-            status(msg.takeWhile(_ != ':'))
+            status(what)
           case msg =>
             if phases then nextPhase.collectFirst { case (prefix, next) if msg.startsWith(prefix) => next }.foreach(show)
       else

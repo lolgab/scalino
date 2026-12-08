@@ -478,6 +478,46 @@ object LinkDriver:
             .withCppOptions(cDefines ++ cppFlags ++ genericInclude ++ opts.cppCompile)
             .withCOptions(cDefines ++ genericInclude ++ addonCompile ++ opts.cCompile ++ (if opts.heapHistogram then Seq("-DSCALINO_HEAP_HISTOGRAM") else Seq.empty))
         )
+    // ---- universal2-apple-darwin ---------------------------------------------------
+    // One Mach-O for both Mac architectures, as Apple's `lipo -create` makes it: x86_64-apple-darwin and
+    // aarch64-apple-darwin are linked as when each is the target (sysroot, addons, signature), then written
+    // after a fat header. Each half keeps its code signature: macOS on Apple silicon runs no unsigned arm64 code.
+    val Universal2 = "universal2-apple-darwin"
+    val Universal2Parts = List("x86_64-apple-darwin", "aarch64-apple-darwin")
+    /** A fat Mach-O at `out` holding the thin Mach-O files `links`: a big-endian `fat_header` and one `fat_arch`
+     *  per file (its CPU type and subtype, read from the file's own header), each file at a 2^14 boundary. */
+    def writeFatMachO(links: List[Path], out: Path): Unit =
+      import java.nio.{ByteBuffer, ByteOrder}
+      import java.nio.file.{Files, StandardCopyOption}
+      val align = 14
+      val slices = links.map { p =>
+        val bytes = Files.readAllBytes(p)
+        val h = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        // MH_MAGIC_64: a thin 64-bit Mach-O of this machine's byte order
+        if bytes.length < 32 || h.getInt(0) != 0xfeedfacf then throw new BuildException(s"$p is not a 64-bit Mach-O file")
+        // the subtype's top byte holds capability bits (CPU_SUBTYPE_LIB64), not part of the architecture
+        (bytes, h.getInt(4), h.getInt(8) & 0x00ffffff)
+      }
+      def aligned(n: Long): Long = (n + (1L << align) - 1) & ~((1L << align) - 1)
+      val headerSize = 8 + 20 * slices.size
+      val offsets = slices.scanLeft(aligned(headerSize)) { case (off, (bytes, _, _)) => aligned(off + bytes.length) }.init
+      val header = ByteBuffer.allocate(headerSize).order(ByteOrder.BIG_ENDIAN)
+      header.putInt(0xcafebabe).putInt(slices.size)
+      for ((bytes, cpu, sub), off) <- slices.zip(offsets) do
+        if off + bytes.length > 0xffffffffL then throw new BuildException(s"$out would be over 4 GB, more than a fat Mach-O holds")
+        header.putInt(cpu).putInt(sub).putInt(off.toInt).putInt(bytes.length).putInt(align)
+      val tmp = out.resolveSibling(out.getFileName.toString + ".tmp")
+      Files.createDirectories(out.getParent)
+      val ch = java.nio.channels.FileChannel.open(tmp, java.nio.file.StandardOpenOption.CREATE,
+        java.nio.file.StandardOpenOption.TRUNCATE_EXISTING, java.nio.file.StandardOpenOption.WRITE)
+      try
+        header.flip()
+        ch.write(header, 0)
+        for ((bytes, _, _), off) <- slices.zip(offsets) do ch.write(ByteBuffer.wrap(bytes), off)
+      finally ch.close()
+      tmp.toFile.setExecutable(true)
+      Files.move(tmp, out, StandardCopyOption.REPLACE_EXISTING)
+
     // ---- Cosmopolitan libc ----------------------------------------------------
     // `cosmo`: one Actually Portable Executable (APE) for Linux, macOS, Windows and the BSDs on x86_64 and
     // aarch64. Each architecture is linked to a static ELF as `<arch>-unknown-cosmo` (Scala Native sees the OS
@@ -531,8 +571,22 @@ object LinkDriver:
           .withLinkingOptions(linkFlags ++ opts.linking)
       )
 
-    /** An APE program at `out`, from the ELF links of `configs` (one per architecture). */
-    case class Ape(configs: List[Config], out: Path, sysroot: Path)
+    /** One program at `out` made of the links of `configs`, one per architecture: an APE (cosmo) or a
+     *  universal Mach-O (universal2-apple-darwin). */
+    trait Join:
+      def configs: List[Config]
+      def out: Path
+      def make(links: List[Path]): Unit
+      /** `Making the APE of x86_64 + aarch64`: scalino shows it as its status (cli/Progress.scala). */
+      def announce(what: String): Unit =
+        logger.info(s"Making the $what of ${configs.flatMap(_.compilerConfig.targetTriple).map(_.takeWhile(_ != '-')).map(a => if a == "arm64" then "aarch64" else a).mkString(" + ")}: $out")
+    case class Ape(configs: List[Config], out: Path, sysroot: Path) extends Join:
+      def make(links: List[Path]): Unit = makeApe(this, links)
+    case class Fat(configs: List[Config], out: Path) extends Join:
+      def make(links: List[Path]): Unit =
+        announce("universal binary")
+        writeFatMachO(links, out)
+        logger.info(s"Wrote the universal binary $out")
     def makeApe(ape: Ape, elfs: List[Path]): Unit =
       // fixupobj on the linked ELF as on the objects (cosmocc does both), then apelink with the APE loaders of
       // the architectures it holds (ape-m1.c: the one macOS on Apple silicon compiles on first run)
@@ -541,17 +595,20 @@ object LinkDriver:
       val loaders = ape.configs.flatMap(_.compilerConfig.targetTriple).map(_.takeWhile(_ != '-')).distinct
         .flatMap(a => List("-l", bin.resolve(s"ape-$a.elf").toString)) ++
         (if ape.configs.exists(_.compilerConfig.targetTriple.exists(_.startsWith("aarch64"))) then List("-M", bin.resolve("ape-m1.c").toString) else Nil)
-      // scalino shows the text before the colon as its status (cli/Progress.scala)
-      logger.info(s"Making the APE of ${ape.configs.flatMap(_.compilerConfig.targetTriple).map(_.takeWhile(_ != '-')).mkString(" + ")}: ${ape.out}")
+      ape.announce("APE")
       java.nio.file.Files.createDirectories(ape.out.getParent)
       val tmp = ape.out.resolveSibling(ape.out.getFileName.toString + ".tmp")
       runCosmoTool(cosmoTool(ape.sysroot, "apelink") ++ loaders ++ List("-o", tmp.toString) ++ elfs.map(_.toString))
       java.nio.file.Files.move(tmp, ape.out, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
       logger.info(s"Wrote the Cosmopolitan APE ${ape.out}")
 
-    /** The configs of target `t` for one main class (whose work dir is `dir`), and the APE they make. */
-    def forTarget(forMain: Config, dir: Path, t: String): (List[Config], Option[Ape]) =
-      if !isCosmo(t) then (List(forTriple(forMain, dir, t)), None)
+    /** The configs of target `t` for one main class (whose work dir is `dir`), and what joins them. */
+    def forTarget(forMain: Config, dir: Path, t: String): (List[Config], Option[Join]) =
+      if t == Universal2 then
+        // each architecture with its own sysroot and addons, as when it is the target
+        val cs = Universal2Parts.map(forTriple(forMain, dir.resolve(t), _))
+        (cs, Some(Fat(cs, dir.resolve(t).resolve(forMain.mainClass.getOrElse(forMain.moduleName)))))
+      else if !isCosmo(t) then (List(forTriple(forMain, dir, t)), None)
       else
         val arches = if t == "cosmo" then List("x86_64", "aarch64") else List(t.takeWhile(_ != '-'))
         // ELFs in subdirectories, the APE where the CLI collects the target's binary (<dir>/<t>/<name>)
@@ -559,7 +616,7 @@ object LinkDriver:
         val name = forMain.mainClass.getOrElse(forMain.moduleName)
         (cs, Some(Ape(cs, dir.resolve(t).resolve(name), cosmoSysroot(t))))
 
-    val (configs: List[Config], apes: List[Ape]) =
+    val (configs: List[Config], joins: List[Join]) =
       val perTarget = mainClasses.flatMap { m =>
         val dir = workDirFor(m)
         val forMain =
@@ -574,7 +631,9 @@ object LinkDriver:
     /** What tells `c` apart from the other configs: its main class when there are several, its target. */
     def describe(c: Config): String =
       val main = if mainClasses.size > 1 then c.mainClass.toList else Nil
-      val target = c.compilerConfig.targetTriple.toList.map(t => if isCosmo(t) then t.takeWhile(_ != '-') else t)
+      // an architecture of cosmo or universal2-apple-darwin: its name says enough
+      val joined = joins.exists(_.configs.exists(_ eq c))
+      val target = c.compilerConfig.targetTriple.toList.map(t => if joined then t.takeWhile(_ != '-').replace("arm64", "aarch64") else t)
       (main ++ target).mkString(" ")
     /** Links every config, then makes the APEs from their outputs. */
     def linkAll()(using Scope): Unit =
@@ -586,7 +645,7 @@ object LinkDriver:
         logger.debug(s"LINKED: $outPath")
         c -> outPath
       }
-      for ape <- apes do makeApe(ape, ape.configs.map(c => outs.collectFirst { case (k, p) if k eq c => p }.get))
+      for j <- joins do j.make(j.configs.map(c => outs.collectFirst { case (k, p) if k eq c => p }.get))
     // SCALINO_LOWER_CACHE keeps one slot per process (patches/scala-native-0029): with several main
     // classes each link would drop the previous one's cache, all cost and no reuse. Set before any link.
     if mainClasses.size > 1 then

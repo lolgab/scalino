@@ -802,6 +802,7 @@ process, so the program is parsed only once.
 | `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` | any host | a sysroot, built for you on first use |
 | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | any host | the same; glibc 2.31 from Debian 11, so it runs on any distro with glibc >= 2.31 |
 | `x86_64-apple-darwin`, `aarch64-apple-darwin` | any host | a sysroot, built for you on first use (on a Mac too) |
+| `universal2-apple-darwin` | any host | both of the above: one file for Intel and Apple silicon Macs, see [One binary for both Macs](#one-binary-for-both-macs) |
 | `x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnu` | any host | `scalino sysroot build <triple>`, plus `lld` |
 | `riscv64-unknown-linux-musl`, `riscv64-unknown-linux-gnu` | any host | a sysroot; the gnu one has glibc 2.41 from Debian 13, the oldest Debian with riscv64 |
 | `i686-unknown-linux-gnu`, `armv7-unknown-linux-gnueabihf` | any host | a sysroot (Debian 11's glibc 2.31) |
@@ -811,7 +812,7 @@ process, so the program is parsed only once.
 | `x86_64-unknown-netbsd`, `aarch64-unknown-netbsd` | any host | a sysroot (NetBSD 10.1); runs on 10.1 and later. Exceptions have no stack traces, as in Scala Native |
 | `x86_64-unknown-openbsd`, `aarch64-unknown-openbsd` | any host | a sysroot (OpenBSD 8.0); runs on OpenBSD 8.0 only, as OpenBSD changes its ABI every release. A stack overflow on the main thread is a segfault, not a `StackOverflowError` |
 | `aarch64-apple-ios`, `aarch64-apple-tvos`, and `-simulator` variants (also `x86_64-apple-ios-simulator`, `aarch64-apple-watchos-simulator`) | any host | a sysroot, like macOS's; iOS 16, tvOS 16, watchOS 9 or later |
-| `cosmo` (one architecture: `x86_64-unknown-cosmo`, `aarch64-unknown-cosmo`) | Linux, macOS | a sysroot (Cosmopolitan libc 4.0.2), see [One binary for every OS](#one-binary-for-every-os) |
+| `cosmo` (one architecture: `x86_64-unknown-cosmo`, `aarch64-unknown-cosmo`) | any host | a sysroot (Cosmopolitan libc 4.0.2), see [One binary for every OS](#one-binary-for-every-os) |
 
 The musl targets are fully static, so one binary runs on every distro. There
 is no 32-bit musl target: musl's `time_t` is 64-bit on every architecture and
@@ -826,8 +827,30 @@ Cross links use `ld.lld`. If none is on `PATH`, scalino downloads one from the
 llvm-mingw release and caches it next to the sysroots. `scalino sysroot lld`
 fetches it ahead of time.
 
-`run` and `test` always build for the host, because the result has to run on
-this machine.
+`run` and `test` build for the host, because the result has to run on this
+machine. `cosmo` and, on a Mac, `universal2-apple-darwin` run here too, so
+they take those.
+
+### One binary for both Macs
+
+`--native-target-triple universal2-apple-darwin` links the program for x86_64
+and for ARM64 and writes both into one file, as Apple's `lipo` does. macOS
+runs the half for its CPU.
+
+```console
+$ scalino package Hello.scala -o hello --native-target-triple universal2-apple-darwin
+$ file hello
+hello: Mach-O universal binary with 2 architectures: [x86_64:Mach-O 64-bit executable x86_64] [arm64]
+$ ./hello
+Hello from Mac OS X on aarch64
+$ arch -x86_64 ./hello
+Hello from Mac OS X on x86_64
+```
+
+Each half is linked as if it were the target, with its own sysroot and static
+C libraries, so this works from Linux and Windows too and needs no Mac tools.
+`--format tar,brew` writes one tarball and a formula that uses it on every
+Mac.
 
 ### One binary for every OS
 

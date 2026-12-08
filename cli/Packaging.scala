@@ -540,6 +540,8 @@ object Packaging:
       val cpu = triple.takeWhile(_ != '-') match
         case "aarch64" => Some("on_arm")
         case "x86_64" => Some("on_intel")
+        // universal2-apple-darwin: one tarball for every Mac, no CPU block
+        case "universal2" => Some("")
         case _ => None
       val os =
         if triple.endsWith("apple-darwin") then Some("on_macos")
@@ -548,12 +550,15 @@ object Packaging:
       for o <- os; c <- cpu yield (o, c, triple)
     val entries = tarballs.flatMap(f => block(f).map { case (os, cpu, _) => (os, cpu, f) })
     if entries.isEmpty then fail(s"no $prefix*.tar.gz for macOS/Linux (glibc) found in $outDir -- build with --format tar first")
+    if entries.exists(_._2.isEmpty) && entries.exists(e => e._1 == "on_macos" && e._2.nonEmpty) then
+      fail(s"both a universal2-apple-darwin and a per-architecture macOS tarball in $outDir: keep one kind")
     val body = entries.groupBy(_._1).toList.sortBy(_._1).map { case (os, es) =>
       val cpus = es.sortBy(_._2).map { case (_, cpu, f) =>
-        s"""    $cpu do
-           |      url "$base/${f.getName}"
-           |      sha256 "${sha256Hex(Files.readAllBytes(f.toPath))}"
-           |    end""".stripMargin
+        val source =
+          s"""url "$base/${f.getName}"
+             |sha256 "${sha256Hex(Files.readAllBytes(f.toPath))}"""".stripMargin
+        if cpu.isEmpty then source.linesIterator.map("    " + _).mkString("\n")
+        else s"    $cpu do\n${source.linesIterator.map("      " + _).mkString("\n")}\n    end"
       }.mkString("\n")
       s"  $os do\n$cpus\n  end"
     }.mkString("\n\n")
