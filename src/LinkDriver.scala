@@ -485,7 +485,7 @@ object LinkDriver:
     val Universal2 = "universal2-apple-darwin"
     val Universal2Parts = List("x86_64-apple-darwin", "aarch64-apple-darwin")
     /** A fat Mach-O at `out` holding the thin Mach-O files `links`: a big-endian `fat_header` and one `fat_arch`
-     *  per file (its CPU type and subtype, read from the file's own header), each file at a 2^14 boundary. */
+     *  per file (its CPU type and subtype, copied from the file's own header), each file at a 2^14 boundary. */
     def writeFatMachO(links: List[Path], out: Path): Unit =
       import java.nio.{ByteBuffer, ByteOrder}
       import java.nio.file.{Files, StandardCopyOption}
@@ -495,8 +495,9 @@ object LinkDriver:
         val h = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         // MH_MAGIC_64: a thin 64-bit Mach-O of this machine's byte order
         if bytes.length < 32 || h.getInt(0) != 0xfeedfacf then throw new BuildException(s"$p is not a 64-bit Mach-O file")
-        // the subtype's top byte holds capability bits (CPU_SUBTYPE_LIB64), not part of the architecture
-        (bytes, h.getInt(4), h.getInt(8) & 0x00ffffff)
+        // the subtype as it is, capability bits too, as lipo copies it: lld marks x86_64 executables
+        // CPU_SUBTYPE_LIB64 (0x80000000), and macOS runs no slice whose fat_arch subtype leaves it out
+        (bytes, h.getInt(4), h.getInt(8))
       }
       def aligned(n: Long): Long = (n + (1L << align) - 1) & ~((1L << align) - 1)
       val headerSize = 8 + 20 * slices.size
