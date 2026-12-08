@@ -34,6 +34,9 @@ run() { # <binary>: its output
     cp "$out/$1" "$out/$1.com"
     "$out/$1.com"
   else
+    # The APE finds itself with `command -v "$0"`, which macOS's sh answers only for an executable file, and CI
+    # artifacts lose the exec bit
+    chmod +x "$out/$1"
     # through sh: an APE is a shell script first (binfmt_misc may hand it to Wine otherwise, see cosmocc's README)
     sh "$out/$1"
   fi
