@@ -86,7 +86,7 @@
           # provides wins, which cross builds rely on, see mkScalinoSysroot).
           postFixup = ''
             wrapProgram "$out/bin/scalino" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.clang pkgs.llvmPackages.llvm.dev pkgs.nodejs ]}
-            wrapProgram "$out/bin/scalino-lsp" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.clang pkgs.llvmPackages.llvm.dev ]}
+            if [ -e "$out/bin/scalino-lsp" ]; then wrapProgram "$out/bin/scalino-lsp" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.clang pkgs.llvmPackages.llvm.dev ]}; fi
           '';
 
           meta = with pkgs.lib; {
@@ -117,7 +117,11 @@
         lib = rec {
           # scalino from a dist/ directory or tarball instead of the release, packaged as above: CI's
           # tests/nix/run.sh builds apps with the commit's scalino (mkScalinoApp's `scalino`).
-          mkScalinoPackage = dist: self.packages.${system}.default.overrideAttrs (_: { src = dist; });
+          mkScalinoPackage = dist: self.packages.${system}.default.overrideAttrs (_: {
+            src = dist;
+            # CI's dist/ has no scalino-lsp (a job of its own builds it)
+            postInstall = ''[ -e "$out/lib/scalino/scalino-lsp" ] || rm "$out/bin/scalino-lsp"'';
+          });
 
           # withSources also fetches the -sources.jar files `scalino lock`
           # recorded; they land next to their classes jars, which is where
