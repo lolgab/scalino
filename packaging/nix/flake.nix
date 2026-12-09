@@ -115,6 +115,10 @@
         # pkgs.fetchurl per jar, linked at its cache-relative path); mkScalinoApp
         # builds with SCALINO_CACHE pointing there and SCALINO_OFFLINE=1.
         lib = rec {
+          # scalino from a dist/ directory or tarball instead of the release, packaged as above: CI's
+          # tests/nix/run.sh builds apps with the commit's scalino (mkScalinoApp's `scalino`).
+          mkScalinoPackage = dist: self.packages.${system}.default.overrideAttrs (_: { src = dist; });
+
           # withSources also fetches the -sources.jar files `scalino lock`
           # recorded; they land next to their classes jars, which is where
           # scalino-lsp looks (go-to-definition into library code).
@@ -267,6 +271,8 @@
             # "curl". Scalino would install them on first use; offline that
             # has to be spelled out.
             , sysrootAddons ? [ ]
+            # the scalino that builds the app (the sysroots are always the release's)
+            , scalino ? self.packages.${system}.default
             }:
             let
               cross = nativeTargetTriples != [ ];
@@ -291,7 +297,7 @@
             else
             pkgs.stdenv.mkDerivation {
               inherit pname version src buildInputs;
-              nativeBuildInputs = [ self.packages.${system}.default ]
+              nativeBuildInputs = [ scalino ]
                 ++ pkgs.lib.optional (pkgConfig != [ ]) pkgs.pkg-config
                 # cross compiles with the unwrapped clang (see targetClang) and
                 # links with lld; a host build keeps using the system toolchain

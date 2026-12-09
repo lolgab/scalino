@@ -863,6 +863,39 @@ jobs:
         shell: bash
         run: tests/universal2/run.sh --run universal2-out
 
+  # The flake's mkScalinoApp with this commit's scalino: a cosmo and a universal2 app, built by Nix on Linux and on a Mac
+  # and run. Nix's own steps (its fixup strips) are not what scalino package does: v0.0.39 shipped a stripped, broken APE.
+  nix:
+    name: nix (${{ matrix.target }})
+    needs: dotc
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux-x86_64, os: ubuntu-24.04}
+          - {target: macos-arm64, os: macos-15}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v30
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: ${{ runner.temp }}
+
+      - name: Unpack dist
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C dist -xzf "$RUNNER_TEMP/dist.tgz"
+
+      - name: Build and run the apps
+        shell: bash
+        run: tests/nix/run.sh dist
+
   # scalino-lsp for Windows: needs the LSP's NIR (lsp job) and the scalino CLI that builds the mingw sysroots (dotc job).
   windows-lsp:
     name: windows-lsp
