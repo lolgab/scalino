@@ -30,6 +30,18 @@ $out"
   done
 done
 
+# A lock kept in a map and held across a jar extraction, with evacuation (HeldLock.scala): the
+# linkdriver's IO.unzip threw IllegalMonitorStateException when the lock moved while held.
+LIB="$(dirname "$SCALINO")/lib"
+cp "$ROOT/tests/object-locks/HeldLock.scala" "$WORK/"
+echo "== lock held across an extraction, evacuating"
+"$SCALINO" package HeldLock.scala -o held-lock -q >/dev/null 2>&1 || fail "package HeldLock"
+out="$(SCALANATIVE_EVAC_ENABLE=1 ./held-lock "$WORK/extracted" "$LIB/nativelib_native0.5_3.jar" "$LIB/javalib-tasty.jar" 2>&1)" \
+  || fail "HeldLock exited non-zero:
+$out"
+[[ "$out" == *"ALL OK"* ]] || fail "HeldLock:
+$out"
+
 # The generational collector: a lock inflated on an object that is already old, then minor
 # collections, then the lock again (OldMonitor.scala). With the regular lock word the monitor is
 # only referenced from the header of the object; minor collections freed it (the Windows toolchain,

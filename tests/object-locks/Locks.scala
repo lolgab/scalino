@@ -122,6 +122,15 @@ object Locks:
     val hc = h.hashCode
     h.synchronized { check(h.hashCode == hc, "hash while locked") }
 
+    // The receiver of synchronized is evaluated once, and the exit releases the object the entry
+    // locked. The compiler used to evaluate it again at the exit: a receiver returning a new object
+    // threw IllegalMonitorStateException, and one returning the same object, like a lock kept in a
+    // map, was on no stack slot while held, so evacuation could move it (HeldLock.scala).
+    var calls = 0
+    def fresh(): AnyRef = { calls += 1; new Object }
+    fresh().synchronized { check(calls == 1, s"receiver evaluated $calls times on entry") }
+    check(calls == 1, s"receiver evaluated $calls times")
+
     // uncontended speed, printed only
     val t0 = System.nanoTime()
     val u = new Box(0)

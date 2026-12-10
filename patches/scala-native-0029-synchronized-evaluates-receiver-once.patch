@@ -1,0 +1,67 @@
+--- a/nscplugin/src/main/scala-2/scala/scalanative/nscplugin/NirGenExpr.scala
++++ b/nscplugin/src/main/scala-2/scala/scalanative/nscplugin/NirGenExpr.scala
+@@ -2685,11 +2685,16 @@
+       val handler = fresh()
+       val mergen = fresh()
+ 
++      // The receiver is evaluated once, and the exits release the object the
++      // entry locked: evaluating it again could return another object, and
++      // keeping it live across the block keeps it pinned for a moving GC.
++      val receiver = ValTree(receiverp)(genExpr(receiverp))
++
+       // scalanative.runtime.`package`.enterMonitor(receiver)
+       genApplyStaticMethod(
+         sym = RuntimeEnterMonitorMethod,
+         receiver = RuntimePackageClass,
+-        argsp = List(receiverp)
++        argsp = List(receiver)
+       )
+       // synchronized block
+       val retValue = scoped(curUnwindHandler := Some(handler)) {
+@@ -2716,7 +2721,7 @@
+           _.genApplyStaticMethod(
+             sym = RuntimeExitMonitorMethod,
+             receiver = RuntimePackageClass,
+-            argsp = List(receiverp)
++            argsp = List(receiver)
+           )
+         ),
+         insts = nested.toSeq
+--- a/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/NirGenExpr.scala
++++ b/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/NirGenExpr.scala
+@@ -1226,7 +1226,6 @@
+       given nir.SourcePosition = app.span
+ 
+       val funSym = fun.symbol
+-      genExpr(receiverp)
+       if (funSym == defn.Object_synchronized)
+         assert(argsp.size == 1, "synchronized with wrong number of args")
+         genSynchronized(receiverp, argsp.head)
+@@ -2020,12 +2019,17 @@
+       val normaln = fresh()
+       val handler = fresh()
+       val mergen = fresh()
++
++      // The receiver is evaluated once, and the exits release the object the
++      // entry locked: evaluating it again could return another object, and
++      // keeping it live across the block keeps it pinned for a moving GC.
++      val receiver = ValTree(receiverp)(genExpr(receiverp))
+ 
+       // scalanative.runtime.`package`.enterMonitor(receiver)
+       genApplyStaticMethod(
+         defnNir.RuntimePackage_enterMonitor,
+         defnNir.RuntimePackageClass,
+-        List(receiverp)
++        List(receiver)
+       )
+ 
+       // synchronized block
+@@ -2054,7 +2058,7 @@
+           _.genApplyStaticMethod(
+             defnNir.RuntimePackage_exitMonitor,
+             defnNir.RuntimePackageClass,
+-            List(receiverp)
++            List(receiver)
+           )
+         ),
+         nested.toSeq

@@ -3058,3 +3058,33 @@ Results: dotc linked on the JVM (2 interleaved runs each) is byte-identical, ins
 (the rest is AbstractCodeGen, which the JVM link uses). Native debug-built linkdriver linking ape
 release-fast (3 interleaved runs each): output byte-identical, instructions retired -2.4%
 (2979G -> 2907G average), wall time and footprint within noise.
+
+## `synchronized` evaluates its receiver once (patch scala-native-0029, 2026-12-10)
+
+The linkdriver sometimes died in CI with `IllegalMonitorStateException: Thread is not an owner
+of this object`, from `IO.unzip`'s `lockFor(archive).synchronized { ... }`. No other thread
+touches that lock (the unzips run one after another), so ownership could only fail if the object
+changed address while held.
+
+The compiler plugin passed the receiver tree, not its value, to both `enterMonitor` and
+`exitMonitor`, and Scala 3's `genApplyTypeApply` evaluated it once more before that. So
+`lockFor(archive).synchronized {}` called `lockFor` three times. Upstream main does the same. A
+receiver with side effects ran them several times, and one returning a new object threw
+straight away. A receiver returning the same object, like a lock kept in a map, ran without
+errors, but nothing on the stack held the object during the block. The lock stack of
+lightweight locking (`lock_stack.c`) is not a GC root, and it relies on the holder's stack to
+pin the object. With evacuation on (the CLI turns it on for the linkdriver), the lock could
+move while held. The exit then looked it up again, at its new address, and the lock stack still
+had the old one.
+
+A repro shaped like `IO.unzip` (four threads allocating, the main thread extracting two jars
+under a lock from a `ConcurrentHashMap`) failed every run with `SCALANATIVE_EVAC_ENABLE=1` and
+never with `0`, on macOS arm64 and Linux arm64. On failure, the lock stack held the old address
+and the map the new one. The disassembly had `bl lockFor` before `enterMonitor` and again
+before each `exitMonitor`.
+
+The fix evaluates the receiver once into a value and uses it for the entry and every exit, in
+both plugins. Tests in tests/object-locks: Locks.scala counts how often a `synchronized`
+receiver is evaluated (fails on the previous dist on every run). HeldLock.scala is the
+`IO.unzip` shape on two jars from `dist/lib`, run with evacuation. Whether the lock moves
+depends on heap layout, so it failed 4 runs out of 6 on the previous dist.
