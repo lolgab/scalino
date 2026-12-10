@@ -1,0 +1,140 @@
+diff --git a/tools/src/main/scala/scala/scalanative/build/Build.scala b/tools/src/main/scala/scala/scalanative/build/Build.scala
+index aab1d869f..1d4edca27 100644
+--- a/tools/src/main/scala/scala/scalanative/build/Build.scala
++++ b/tools/src/main/scala/scala/scalanative/build/Build.scala
+@@ -288,7 +288,8 @@ object Build {
+     "SCALANATIVE_INLINE_ALLOC",
+     "SCALANATIVE_SITE_PROFILE",
+     "SCALANATIVE_PGO_HOT_FACTOR",
+-    "SCALANATIVE_EA_X"
++    "SCALANATIVE_EA_X",
++    "SCALANATIVE_LAMBDA_SINGLETONS"
+   )
+   private def linkEnv: Seq[(String, Option[String])] =
+     linkEnvNames.map(n => n -> sys.env.get(n))
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/Generate.scala b/tools/src/main/scala/scala/scalanative/codegen/Generate.scala
+index 96d1430e6..de5ba3d2a 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/Generate.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Generate.scala
+@@ -33,10 +33,33 @@ private[codegen] object Generate {
+       entry.fold(genLibraryInit())(genMain(_))
+       genTypeMetadata()
+       genModuleAccessors()
++      genLambdaInstances()
+ 
+       buf.toSeq
+     }
+ 
++    /** The one instance of each allocated lambda class without captures (see
++     *  `Class.isCapturelessLambda`), which `Lower` uses in place of its
++     *  allocations. Like the instance of a constant module: a var, since a
++     *  monitor writes the lock word, among the global objects.
++     */
++    def genLambdaInstances(): Unit =
++      meta.classes.foreach { cls =>
++        if (cls.allocated && cls.isCapturelessLambda) {
++          implicit val pos: nir.SourcePosition = cls.position
++          val rtti = nir.Val.Global(cls.name.member(nir.Sig.Generated("type")), nir.Type.Ptr)
++          buf += meta.globalSections.define(
++            GlobalSections.GlobalObjects,
++            nir.Defn.Var(
++              nir.Attrs.None,
++              cls.name.member(nir.Sig.Generated("instance")),
++              meta.layouts.ObjectHeader.layout,
++              nir.Val.StructValue(meta.headerRtti(rtti) :: meta.lockWordVals)
++            )
++          )
++        }
++      }
++
+     def genDefnsExcludingGenerated(): Unit = {
+       buf ++= defns
+     }
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+index f30e8375b..013de1438 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+@@ -331,7 +331,8 @@ private[scalanative] object Lower {
+       insts.foreach {
+         case inst @ nir.Inst.Let(n, nir.Op.Var(ty), unwind) =>
+           buf.let(n, nir.Op.Stackalloc(ty, one), unwind)(inst.pos, inst.scopeId)
+-        case inst @ nir.Inst.Let(n, nir.Op.Classalloc(ClassRef(cls), Some(nir.Val.Null)), unwind) =>
++        case inst @ nir.Inst.Let(n, nir.Op.Classalloc(ClassRef(cls), Some(nir.Val.Null)), unwind)
++            if !knowledge.isCapturelessLambda(cls) =>
+           val words = (meta.layout(cls).size + 7) / 8
+           val slot = fresh()
+           buf.let(slot, nir.Op.Stackalloc(nir.Type.Long, nir.Val.Int(words.toInt)), nir.Next.None)(inst.pos, inst.scopeId)
+@@ -2182,7 +2183,12 @@ private[scalanative] object Lower {
+         op: nir.Op.Classalloc
+     )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
+       val nir.Op.Classalloc(ClassRef(cls), v) = op: @unchecked
+-      if (v.contains(nir.Val.Null)) {
++      if (v.forall(_ == nir.Val.Null) && knowledge.isCapturelessLambda(cls)) {
++        // On the heap or (proven non-escaping) on the stack: either way the
++        // one static instance does, see Class.isCapturelessLambda
++        val instance = cls.name.member(nir.Sig.Generated("instance"))
++        buf.let(n, nir.Op.Copy(nir.Val.Global(instance, nir.Type.Ptr)), unwind)
++      } else if (v.contains(nir.Val.Null)) {
+         // Stack object, proven non-escaping by interflow.EscapeAnalysis
+         val slot = nir.Val.Local(stackObjectSlots(n.id), nir.Type.Ptr)
+         val size = meta.layout(cls).size
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/LowerKnowledge.scala b/tools/src/main/scala/scala/scalanative/codegen/LowerKnowledge.scala
+index 308265623..cb5ea6a9e 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/LowerKnowledge.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/LowerKnowledge.scala
+@@ -111,6 +111,13 @@ private[codegen] final class LowerKnowledge(meta: Metadata) {
+     cls.isConstantModule(analysis)
+   }
+ 
++  /** `Class.isCapturelessLambda`: the class (name, parent) and its fields. */
++  def isCapturelessLambda(cls: Class): Boolean = {
++    kind(cls.name)
++    metaOf(cls.name)
++    cls.isCapturelessLambda
++  }
++
+   /** Whether the fields of `cls` (own and inherited) include a final one, in
+    *  the two flavours of the final-fields semantics.
+    */
+diff --git a/tools/src/main/scala/scala/scalanative/linker/Infos.scala b/tools/src/main/scala/scala/scalanative/linker/Infos.scala
+index 3cc978fa0..18997644b 100644
+--- a/tools/src/main/scala/scala/scalanative/linker/Infos.scala
++++ b/tools/src/main/scala/scala/scalanative/linker/Infos.scala
+@@ -185,6 +185,18 @@ final class Class(
+ 
+     isModule && (isAllowlisted || attrs.isExtern || (hasEmptyOrNoCtor && hasNoFields))
+   }
++
++  /** A class nscplugin generated for a lambda (`<owner>$$Lambda$<n>`, both
++   *  the Scala 2 and the Scala 3 plugin) that captures nothing. Its instances
++   *  have no state, so `Lower` hands out one static instance (emitted by
++   *  `Generate`) instead of allocating at every evaluation of the lambda, like
++   *  the JVM does for non-capturing lambdas: Scala promises no identity for
++   *  function values.
++   */
++  lazy val isCapturelessLambda: Boolean =
++    Class.lambdaSingletons && !isModule && fields.isEmpty &&
++      parent.exists(_.name == nir.Rt.Object.name) &&
++      Class.isLambdaClassName(name.id)
+   def resolve(sig: nir.Sig): Option[nir.Global.Member] = {
+     responds.get(sig).orElse(defaultResponds.get(sig))
+   }
+@@ -240,6 +252,18 @@ final class Class(
+ }
+ 
+ object Class {
++  /** `SCALANATIVE_LAMBDA_SINGLETONS=0` allocates every lambda, for A/B runs */
++  private[scalanative] val lambdaSingletons: Boolean =
++    !sys.env.get("SCALANATIVE_LAMBDA_SINGLETONS").contains("0")
++
++  /** `<owner>$$Lambda$<n>`, the name nscplugin gives the class of a lambda */
++  private[scalanative] def isLambdaClassName(id: String): Boolean = {
++    val marker = "$$Lambda$"
++    val i = id.lastIndexOf(marker)
++    i > 0 && i + marker.length < id.length &&
++      id.substring(i + marker.length).forall(c => c >= '0' && c <= '9')
++  }
++
+   implicit val classOrdering: Ordering[Class] = new Ordering[Class] {
+     override def compare(x: Class, y: Class): Int =
+       nir.Global.globalOrdering.compare(x.name, y.name)
