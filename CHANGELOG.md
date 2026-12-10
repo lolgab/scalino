@@ -2,6 +2,16 @@
 
 What changed in each scalino release. The section for a version is the body of its GitHub release.
 
+## Unreleased
+
+### Cosmopolitan on Intel Macs and under Rosetta
+
+The x86_64 half of a `cosmo` binary had three bugs on macOS, found while porting a GUI toolkit and reproduced under Rosetta 2 on Apple silicon:
+
+- Threads could hang. `pthread_join` waits for a new thread in a loop around `sched_yield`, which Cosmopolitan does with `select()` on macOS, and the copy of it the linker picked passed whatever was in the registers: with no timeout, `select()` sleeps forever. The collector's worker threads, `new Thread(...).start()` and `ProcessBuilder.start()` (Scala Native reaps child processes from a thread under Cosmopolitan) all went through it. Under Rosetta, creating the first thread also crashed or spun inside the kernel call, because Rosetta reads two arguments a real Mac lets Cosmopolitan leave empty.
+- `System.nanoTime()` returned 0 on every call: Cosmopolitan has no `CLOCK_MONOTONIC_RAW` there. It now reads `CLOCK_MONOTONIC`, which was itself wrong: Cosmopolitan computed it from the CPU's cycle counter as if every Mac ran at 3 GHz, so under Rosetta (1 GHz) time passed three times too slowly. It now comes from the kernel's `mach_absolute_time`, and so do sleeps and timed waits.
+- CI runs the Cosmopolitan tests' x86_64 build under Rosetta on an Apple silicon runner too, and a new test covers the collector's threads, a user thread, a child process and the clocks.
+
 ## v0.0.39 (2026-12-08)
 
 ### One binary for every OS

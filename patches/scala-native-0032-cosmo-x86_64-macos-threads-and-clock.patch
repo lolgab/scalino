@@ -1,0 +1,200 @@
+diff --git a/javalib/src/main/resources/scala-native/time_nano.c b/javalib/src/main/resources/scala-native/time_nano.c
+index 779c9eb4c..012158b98 100644
+--- a/javalib/src/main/resources/scala-native/time_nano.c
++++ b/javalib/src/main/resources/scala-native/time_nano.c
+@@ -39,6 +39,10 @@ long long scalanative_nano_time() {
+     int clock = CLOCK_MONOTONIC_PRECISE; // OS has no CLOCK_MONOTONIC_RAW
+ #elif defined(__OpenBSD__) || defined(__NetBSD__)
+     int clock = CLOCK_MONOTONIC; // OpenBSD has only CLOCK_MONOTONIC
++#elif defined(__COSMOPOLITAN__)
++    // Cosmopolitan rejects CLOCK_MONOTONIC_RAW on x86_64 macOS (EINVAL, so
++    // this returned 0 every time) and on OpenBSD
++    int clock = CLOCK_MONOTONIC;
+ #else  // Linux, macOS
+     int clock = CLOCK_MONOTONIC_RAW;
+ #endif // !FreeBSD || !OpenBSD
+diff --git a/nativelib/src/main/resources/scala-native/gc/shared/Time.c b/nativelib/src/main/resources/scala-native/gc/shared/Time.c
+index d7ff4cddc..b1ed741a7 100644
+--- a/nativelib/src/main/resources/scala-native/gc/shared/Time.c
++++ b/nativelib/src/main/resources/scala-native/gc/shared/Time.c
+@@ -62,6 +62,10 @@ long long Time_current_nanos(void) {
+     int clock = CLOCK_MONOTONIC_PRECISE; // OS has no CLOCK_MONOTONIC_RAW
+ #elif defined(__OpenBSD__) || defined(__NetBSD__)
+     int clock = CLOCK_MONOTONIC; // OpenBSD and NetBSD has only CLOCK_MONOTONIC
++#elif defined(__COSMOPOLITAN__)
++    // Cosmopolitan rejects CLOCK_MONOTONIC_RAW on x86_64 macOS (EINVAL, so
++    // this returned 0 every time) and on OpenBSD
++    int clock = CLOCK_MONOTONIC;
+ #else  // Linux, macOS
+     int clock = CLOCK_MONOTONIC_RAW;
+ #endif // !FreeBSD || !OpenBSD
+diff --git a/nativelib/src/main/resources/scala-native/platform/cosmo_x86_64.c b/nativelib/src/main/resources/scala-native/platform/cosmo_x86_64.c
+new file mode 100644
+index 000000000..8dcf7a229
+--- /dev/null
++++ b/nativelib/src/main/resources/scala-native/platform/cosmo_x86_64.c
+@@ -0,0 +1,164 @@
++// Fixes for Cosmopolitan libc (cosmocc 4.0.2) on x86_64. Each function below
++// replaces the libcosmo.a member of the same name: the linker takes the
++// definition from this object and never pulls that archive member in.
++//
++// - sys_sched_yield: libcosmo.a has two members defining it, and the one the
++//   linker picks is the generic syscall stub. On XNU, sched_yield is select(),
++//   and the stub passes the caller's leftover registers as select's arguments:
++//   a NULL %r8 (timeout) blocks forever. pthread_join() yields in a loop until
++//   the new thread has published its tid, so it hung whenever it got there
++//   before the thread had started (most of the time under Rosetta 2). This is
++//   the shadowed member (libc/intrin/sys_sched_yield.S) in C.
++//
++// - sys_clock_gettime_mono: CLOCK_MONOTONIC on x86_64 XNU was rdtsc() / 3,
++//   i.e. it assumed a 3 GHz TSC. Real Intel Macs run it at their own TSC rate,
++//   Rosetta 2 at 1 GHz (time passed 3x too slowly). Use mach_absolute_time,
++//   which XNU's gettimeofday syscall returns through its third argument.
++//
++// - sys_bsdthread_register, sys_clone_xnu: Rosetta 2 dereferences the
++//   registration data that XNU lets cosmo pass as NULL (so the first
++//   pthread_create crashed inside the syscall, or spun), and it only starts a
++//   thread created with PTHREAD_START_CUSTOM when the pthread argument is not
++//   NULL. Under Rosetta we pass both; on real hardware the calls are unchanged.
++
++#if defined(__COSMOPOLITAN__) && defined(__x86_64__)
++
++#include <stddef.h>
++#include <stdint.h>
++#include <time.h>
++
++extern const int __hostos;
++extern const int __NR_sched_yield;
++extern __attribute__((__ms_abi__)) uint32_t (*const __imp_SleepEx)(uint32_t,
++                                                                   int32_t);
++
++#define HOSTWINDOWS 4 // libc/dce.h _HOSTWINDOWS
++
++// An XNU system call. XNU reports an error by setting the carry flag and
++// returning the errno, which comes back here negated.
++static long scalanative_cosmo_xnu_syscall(long nr, long a, long b, long c,
++                                          long d, long e, long f) {
++    long ax;
++    register long r10 __asm__("r10") = d;
++    register long r8 __asm__("r8") = e;
++    register long r9 __asm__("r9") = f;
++    __asm__ volatile("syscall\n\t"
++                     "jnc 1f\n\t"
++                     "neg %0\n"
++                     "1:"
++                     : "=a"(ax)
++                     : "0"(nr), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8),
++                       "r"(r9)
++                     : "rcx", "r11", "memory", "cc");
++    return ax;
++}
++
++#define XNU_SYSCALL(n) (0x2000000 | (n))
++#define XNU_MACH_TRAP(n) (0x1000000 | (n))
++
++static int scalanative_cosmo_under_rosetta(void) {
++    static int cached = -1;
++    if (cached < 0) {
++        static const char name[] = "sysctl.proc_translated";
++        int translated = 0;
++        size_t len = sizeof(translated);
++        // sysctlbyname(2); cosmo's sysctlbyname() fails on XNU
++        long rc = scalanative_cosmo_xnu_syscall(
++            XNU_SYSCALL(274), (long)name, sizeof(name) - 1, (long)&translated,
++            (long)&len, 0, 0);
++        cached = rc == 0 && translated == 1;
++    }
++    return cached;
++}
++
++int sys_sched_yield(void) {
++    if (__hostos & HOSTWINDOWS) {
++        __imp_SleepEx(0, 0);
++        return 0;
++    }
++    // select(0, 0, 0, 0, &zero) on XNU, sched_yield() elsewhere (it ignores
++    // the arguments)
++    long timeout[2] = {0, 0};
++    long ax;
++    register long r10 __asm__("r10") = 0;
++    register long r8 __asm__("r8") = (long)timeout;
++    __asm__ volatile("clc\n\t"
++                     "syscall"
++                     : "=a"(ax)
++                     : "0"((long)__NR_sched_yield), "D"(0), "S"(0), "d"(0),
++                       "r"(r10), "r"(r8)
++                     : "rcx", "r11", "memory", "cc");
++    return 0;
++}
++
++int sys_clock_gettime_mono(struct timespec *ts) {
++    static uint32_t numer, denom;
++    if (!denom) {
++        struct {
++            uint32_t numer, denom;
++        } tb = {0, 0};
++        // mach_timebase_info_trap; 1/1 on every Intel Mac and under Rosetta
++        if (scalanative_cosmo_xnu_syscall(XNU_MACH_TRAP(89), (long)&tb, 0, 0,
++                                          0, 0, 0) == 0 &&
++            tb.numer && tb.denom) {
++            numer = tb.numer;
++            denom = tb.denom;
++        } else {
++            numer = denom = 1;
++        }
++    }
++    // gettimeofday(struct timeval *, struct timezone *, uint64_t *mach_time)
++    long tv[2] = {0, 0};
++    uint64_t ticks = 0;
++    long ax, dx;
++    __asm__ volatile("syscall"
++                     : "=a"(ax), "=d"(dx)
++                     : "0"((long)XNU_SYSCALL(116)), "D"(tv), "S"(0),
++                       "1"(&ticks)
++                     : "rcx", "r8", "r9", "r10", "r11", "memory", "cc");
++    uint64_t nanos;
++    if (ticks) {
++        nanos = ticks / denom * numer + ticks % denom * numer / denom;
++    } else {
++        // XNU before 10.12 ignores the third argument and returns the time
++        // in %rax:%rdx: fall back to the wall clock
++        if (ax) {
++            tv[0] = ax;
++            tv[1] = dx;
++        }
++        nanos = (uint64_t)tv[0] * 1000000000 + (uint64_t)tv[1] * 1000;
++    }
++    ts->tv_sec = nanos / 1000000000;
++    ts->tv_nsec = nanos % 1000000000;
++    return 0;
++}
++
++long sys_bsdthread_register(void *threadstart, void *wqthread,
++                            uint32_t pthsize, void *data, uint64_t datasize,
++                            uint64_t offset, uint64_t unused) {
++    // struct _pthread_registration_data, all zero but its size
++    static uint64_t registration[8];
++    if (!data && scalanative_cosmo_under_rosetta()) {
++        registration[0] = sizeof(registration);
++        data = registration;
++        datasize = sizeof(registration);
++    }
++    return scalanative_cosmo_xnu_syscall(XNU_SYSCALL(366), (long)threadstart,
++                                         (long)wqthread, pthsize, (long)data,
++                                         datasize, offset);
++}
++
++// bsdthread_create(func, arg, stack, pthread, flags): 0 or an errno
++long sys_clone_xnu(void *func, void *arg, void *stack, void *pthread,
++                   uint32_t flags) {
++    // Rosetta writes nothing there; the thread's own stack top is unique
++    // among live threads
++    if (!pthread && scalanative_cosmo_under_rosetta())
++        pthread = stack;
++    long rc = scalanative_cosmo_xnu_syscall(XNU_SYSCALL(360), (long)func,
++                                            (long)arg, (long)stack,
++                                            (long)pthread, flags, 0);
++    return rc < 0 ? -rc : 0;
++}
++
++#endif

@@ -7,10 +7,11 @@
 #
 # Usage: tests/cosmo/run.sh [path/to/scalino] [out dir]     RUN=0: build only
 #        tests/cosmo/run.sh --run [out dir]                 run binaries built earlier
+# ROSETTA=1 (Apple silicon): run the x86_64 halves under Rosetta 2 instead of the arm64 ones. TIMEOUT: seconds per binary
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-mains=(stress zipRoundTrip net)
+mains=(stress zipRoundTrip net runtime)
 scalino=""
 if [[ "${1:-}" == --run ]]; then
   out="${2:-cosmo-out}"
@@ -19,7 +20,7 @@ else
   out="${2:-cosmo-out}"
   rm -rf "$out"
   mkdir -p "$out"
-  "$scalino" package tests/targets/Stress.scala tests/cross/Zip.scala tests/cosmo/Net.scala \
+  "$scalino" package tests/targets/Stress.scala tests/cross/Zip.scala tests/cosmo/Net.scala tests/cosmo/Runtime.scala \
     --main-class "$(IFS=,; echo "${mains[*]}")" --native-target-triple cosmo -o "$out"
   for b in "${mains[@]}"; do
     # An APE starts as a shell script that is also a Windows PE ("MZqFpD")
@@ -32,17 +33,32 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) windows=1 ;;
   *) windows=0 ;;
 esac
+limit() { # <seconds> <command...>: fail a hang instead of stalling the job
+  "${@:2}" & local pid=$!
+  # no output from the watchdog: its sleep would hold the caller's $(...) open
+  ( sleep "$1"; kill -9 $pid ) >/dev/null 2>&1 &
+  local watchdog=$!
+  local rc=0
+  wait $pid || rc=$?
+  kill $watchdog 2>/dev/null || true
+  [[ $rc != 137 ]] || echo "killed after $1 s" >&2
+  return $rc
+}
 run() { # <binary>: its output
-  if [[ $windows == 1 ]]; then
+  if [[ "${ROSETTA:-0}" == 1 ]]; then
+    chmod +x "$out/$1"
+    # a fresh TMPDIR: the APE caches its loader in $TMPDIR/.ape-*, and an arm64 one from an earlier run would be used
+    TMPDIR="$(mktemp -d)" limit "${TIMEOUT:-600}" arch -x86_64 /bin/sh "$out/$1"
+  elif [[ $windows == 1 ]]; then
     # Windows runs a PE by its extension
     cp "$out/$1" "$out/$1.com"
-    "$out/$1.com"
+    limit "${TIMEOUT:-600}" "$out/$1.com"
   else
     # The APE finds itself with `command -v "$0"`, which macOS's sh answers only for an executable file, and CI
     # artifacts lose the exec bit
     chmod +x "$out/$1"
     # through sh: an APE is a shell script first (binfmt_misc may hand it to Wine otherwise, see cosmocc's README)
-    sh "$out/$1"
+    limit "${TIMEOUT:-600}" sh "$out/$1"
   fi
 }
 expect() { # <name> <output> <expected substring>
@@ -55,14 +71,15 @@ for b in "${mains[@]}"; do
     stress) expect "$b" "$output" "stress ok" ;;
     zipRoundTrip) expect "$b" "$output" "zip ok" ;;
     net) expect "$b" "$output" "net ok" ;;
+    runtime) expect "$b" "$output" "runtime ok" ;;
   esac
 done
 
-if [[ -n "$scalino" ]]; then
+if [[ -n "$scalino" && "${ROSETTA:-0}" != 1 ]]; then
   # `run` and `test` build for the target like `package` does, then run the result here
   output="$("$scalino" run tests/cosmo/Net.scala --native-target-triple cosmo 2>&1)" || { echo "$output"; echo "FAILED: scalino run"; exit 1; }
   expect "scalino run" "$output" "net ok"
   output="$(cd tests/cosmo/suite && "$scalino" test . --native-target-triple cosmo 2>&1)" || { echo "$output"; echo "FAILED: scalino test"; exit 1; }
   expect "scalino test" "$output" "1 passed, 0 failed"
 fi
-echo "OK: the Cosmopolitan binaries run on $(uname -sm)"
+echo "OK: the Cosmopolitan binaries run on $(uname -sm)$([[ "${ROSETTA:-0}" == 1 ]] && echo " (x86_64 under Rosetta 2)")"

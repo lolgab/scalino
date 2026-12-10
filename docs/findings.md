@@ -3088,3 +3088,49 @@ both plugins. Tests in tests/object-locks: Locks.scala counts how often a `synch
 receiver is evaluated (fails on the previous dist on every run). HeldLock.scala is the
 `IO.unzip` shape on two jars from `dist/lib`, run with evacuation. Whether the lock moves
 depends on heap layout, so it failed 4 runs out of 6 on the previous dist.
+
+## Cosmopolitan on x86_64 macOS: threads, `ProcessBuilder`, `nanoTime` (patch scala-native-0032, 2026-12-10)
+
+Found porting scalaui to `cosmo`, reproduced with `arch -x86_64` (fresh `TMPDIR`, or the APE
+reuses the arm64 loader it cached there) on an M2 Pro. A cosmocc 4.0.2 C program with one
+`pthread_create` hangs the same way, so all of it is Cosmopolitan's libc, worked around by
+defining four of its internal functions in `nativelib/.../platform/cosmo_x86_64.c`. An object on
+the link line wins over the libcosmo.a member of the same name, and each of these members
+defines nothing else.
+
+- **`sys_sched_yield` (any x86_64 Mac).** libcosmo.a has two members defining it: the real one
+  (libc/intrin/sys_sched_yield.S, `select(0, 0, 0, 0, &zero)` on XNU) and the generic syscall
+  stub from syscalls.sh, whose XNU number is also `select`. The linker takes the stub, which
+  passes the caller's registers as `select`'s arguments. `pthread_join` loops on
+  `pthread_yield_np` until the thread has written its tid; with `%r8` (the timeout) NULL there,
+  the first yield sleeps forever. Seen as: main thread blocked in a syscall right after
+  `_pthread_tid`, every thread finished, `tib_ptid` set. It needs the join to start before the
+  thread has run, rare on real hardware (CI's Intel runner passed the threaded stress test) and
+  usual under Rosetta, where starting a thread is slow. Not seen on a real Intel Mac.
+- **`bsdthread_register` and `bsdthread_create` (Rosetta only).** cosmo registers its thread
+  entry with a NULL `pthread_registration_data`, which XNU accepts and Rosetta dereferences: the
+  first `pthread_create` spun in Rosetta's exception server (a raw call in a test program got
+  SIGSEGV). With a zeroed struct (`version` set to its size) the call returns. Then
+  `bsdthread_create` with `PTHREAD_START_CUSTOM` and a NULL `pthread` returned without starting
+  the thread. Any non-NULL pointer works; a 0xAB-filled buffer was untouched after a thread ran,
+  and the overrides pass the thread's stack top. Detection: `sysctl.proc_translated` through the
+  raw `sysctlbyname` syscall (274); cosmo's `sysctlbyname()` returns -1 on XNU. On real hardware
+  both calls are as before.
+- **The clock (any x86_64 Mac).** cosmo's `CLOCK_MONOTONIC` on x86_64 XNU is
+  `boot time + rdtsc() / 3` (a 3 GHz guess, see clock_gettime-mono.c). Rosetta's TSC runs at
+  1 GHz, so a 100 ms sleep measured 35 ms. `sys_clock_gettime_mono` now returns
+  `mach_absolute_time` from the third argument of XNU's `gettimeofday` syscall, scaled by
+  `mach_timebase_info` (1/1 on Intel and under Rosetta). `clock_nanosleep` uses the same
+  function, so sleeps and timed waits agree with `clock_gettime`. And `CLOCK_MONOTONIC_RAW` is
+  127 (unsupported, EINVAL) there, which made `System.nanoTime()` return 0 on every call: Scala
+  Native's time_nano.c and the GC's Time.c use `CLOCK_MONOTONIC` under Cosmopolitan.
+  `currentTimeMillis` was right all along.
+
+`ProcessBuilder.start()` was the thread hang again: under Cosmopolitan neither pidfd nor kqueue
+is used, so the child is reaped by `GenericProcessWatcher`'s thread (and `GC_NPROCS=1` did not
+help). tests/cosmo/Runtime.scala covers the four repros; `ROSETTA=1 tests/cosmo/run.sh --run`
+runs the x86_64 halves under Rosetta, as CI's macos-15 leg does. The previous dist fails it
+(killed by the script's timeout); this one passed 10 runs of the suite out of 10 (plus 30 of the
+three repro programs alone), and arm64 macOS,
+Linux arm64 and Linux x86_64 (qemu) still pass. Windows (the `sys_sched_yield` override calls
+`SleepEx(0)` there, as the original did) is checked by CI only.

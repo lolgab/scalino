@@ -842,6 +842,14 @@ jobs:
         shell: bash
         run: tests/cosmo/run.sh --run cosmo-out
 
+      # The x86_64 build on an Apple silicon Mac: Rosetta 2 rejects some raw system calls real Intel Macs take
+      - name: Run the APEs' x86_64 halves under Rosetta 2
+        if: matrix.os == 'macos-15'
+        shell: bash
+        run: |
+          arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+          ROSETTA=1 tests/cosmo/run.sh --run cosmo-out
+
   # ...and the universal Mac binaries built there run on both kinds of Mac, each half natively on one of them
   universal2-run:
     name: universal2 (${{ matrix.os }})
