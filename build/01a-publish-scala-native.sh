@@ -74,8 +74,21 @@ trap restore EXIT
 # nscplugin_3.10.1 and scala3lib 3.10.1+..., neither of which a 3.10.0 toolchain resolves.
 # No `!`: that would also force it onto the Scala 2 projects (scalalib2_13, whose jar scalalib3
 # copies specialized classes from), which then fail to compile.
+#
+# sbt's caches key the libraries' compiles on the compiler plugin's path, not its content: after
+# a change to nscplugin, both zinc and sbt's disk cache handed back nativelib/javalib/... compiled
+# by the old plugin. So this build has a disk cache of its own, and when the plugin's sources
+# change it starts over: that cache wiped, and `clean`.
+SBT_CACHE="$VENDOR/.scalino-sbt-cache"
+plugin_sources="$(find nscplugin/src -type f -print0 | sort -z | xargs -0 shasum | shasum | cut -d' ' -f1)"
+CLEAN=""
+if [[ "$(cat "$SBT_CACHE.nscplugin" 2>/dev/null)" != "$plugin_sources" ]]; then
+  rm -rf "$SBT_CACHE"
+  CLEAN="clean; "
+fi
 env -u GITHUB_REF_TYPE -u GITHUB_REF_NAME -u GITHUB_REF -u CI \
-  sbt --server -batch "++ $SCALA_VERSION; $(printf '%s/publishLocal; ' "${PROJECTS[@]}")"
+  sbt --server -batch "set Global / localCacheDirectory := file(\"$SBT_CACHE\"); ++ $SCALA_VERSION; $CLEAN$(printf '%s/publishLocal; ' "${PROJECTS[@]}")"
+echo "$plugin_sources" > "$SBT_CACHE.nscplugin"
 
 _TASTY_CLASSES="$(ls -d javalib/.3/target/scala-*/classes javalib/target/out/native*/scala-*/javalib/classes 2>/dev/null | head -1 || true)"
 if [[ -z "$_TASTY_CLASSES" ]]; then
