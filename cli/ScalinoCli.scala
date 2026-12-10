@@ -813,8 +813,10 @@ object ScalinoCli:
         directiveValues(line, "options", "option", "scalacOption", "scalacOptions").foreach(vs => options = options ++ vs)
         directiveValues(line, "test.scalacOption", "test.scalacOptions").foreach(vs => testOptions = testOptions ++ vs)
         directiveValues(line, "testFramework", "test.framework").foreach(_.headOption.foreach(v => testFramework = Some(v)))
-        directiveValues(line, "jar", "jars").foreach(vs => jars = jars ++ vs)
-        directiveValues(line, "resourceDir", "resourceDirs").foreach(vs => resourceDirs = resourceDirs ++ vs)
+        // Absolute and normalized: Scala Native's resource embedder names each file by its path inside
+        // the classpath entry, so `./resources` embedded `web/x` as `/.././resources/web/x`.
+        directiveValues(line, "jar", "jars").foreach(vs => jars = jars ++ vs.map(v => directivePath(src, v).toString))
+        directiveValues(line, "resourceDir", "resourceDirs").foreach(vs => resourceDirs = resourceDirs ++ vs.map(v => directivePath(src, v).toString))
         directiveValues(line, "repository", "repositories").foreach(vs => repositories = repositories ++ vs)
         directiveValues(line, "nativeMode").foreach(_.headOption.foreach(v => nativeMode = Some(v)))
         directiveValues(line, "nativeGc").foreach(_.headOption.foreach(v => nativeGc = Some(v)))
