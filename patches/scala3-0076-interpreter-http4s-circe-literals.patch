@@ -1,0 +1,257 @@
+diff --git a/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala b/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
+index 2f40787..99cb371 100644
+--- a/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
+@@ -209,8 +209,14 @@ object HostValueCalls:
+         r.map(d)
+       case _ => None
+ 
+-  /** `x.toByte`/`toShort`/`toChar`/`toInt`/`toLong`/`toFloat`/`toDouble` on any boxed numeric or `Char`. */
++  /** `x.toByte`/`toShort`/`toChar`/`toInt`/`toLong`/`toFloat`/`toDouble` on any boxed numeric or `Char`,
++   *  and the boxes' `xxxValue()` unboxings. */
+   def numericConversion(x: Object, name: String): Option[Object] =
++    // `java.lang.Boolean#booleanValue`/`Character#charValue`: unboxing, the value itself.
++    (x, name) match
++      case (b: java.lang.Boolean, "booleanValue") => return Some(b)
++      case (c: Character, "charValue") => return Some(c)
++      case _ =>
+     val n: Number | Null = x match
+       case n: Number => n
+       case c: Character => Integer.valueOf(c.charValue.toInt)
+@@ -224,4 +230,10 @@ object HostValueCalls:
+       case "toLong" => Some(java.lang.Long.valueOf(n.longValue))
+       case "toFloat" => Some(java.lang.Float.valueOf(n.floatValue))
+       case "toDouble" => Some(java.lang.Double.valueOf(n.doubleValue))
++      case "byteValue" => Some(java.lang.Byte.valueOf(n.byteValue))
++      case "shortValue" => Some(java.lang.Short.valueOf(n.shortValue))
++      case "intValue" => Some(Integer.valueOf(n.intValue))
++      case "longValue" => Some(java.lang.Long.valueOf(n.longValue))
++      case "floatValue" => Some(java.lang.Float.valueOf(n.floatValue))
++      case "doubleValue" => Some(java.lang.Double.valueOf(n.doubleValue))
+       case _ => None
+diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index ab13343..404cbdc 100644
+--- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+@@ -501,6 +501,12 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+         val callOwner = defStack.headOption.getOrElse(fnSym)
+         return interpretTree(dotty.tools.dotc.inlines.Inlines.inlineCall(tree)(using ctx.withOwner(callOwner)))
+       val rawArgs = if args.isEmpty then Nil else if args.tail.isEmpty then args.head else args.flatten
++      // `x.synchronized(body)` (`Stream.Cons#tail`): the interpreter runs on one thread.
++      if fnSym == defn.Object_synchronized && rawArgs.size == 1 then
++        fn match
++          case Select(qual, _) => interpretTree(qual)
++          case _ =>
++        return interpretTree(rawArgs.head)
+       // `Call`'s own extractor discards any `TypeApply` type arguments
+       // (`Call0`'s `case TypeApply(Call0(fn, argss), _) => Some((fn, argss))`)
+       // -- walk the ORIGINAL tree (before that extraction) to recover them,
+@@ -2658,7 +2664,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+    *  that can't be decided this way (traits, unknown classes, no reflection).
+    */
+   private def hostClassTest(v: Object, cls: Symbol)(using Context): Option[Boolean] =
+-    if v == null || !cls.exists || !cls.isClass || cls.is(Trait) || cls.is(JavaDefined) then None
++    // JDK exception classes and `java.lang` classes too. Otherwise every host value passed:
++    // `NonFatal`'s `case _: VirtualMachineError | ...` matched every host exception (so
++    // `Try(s.toInt)` let a `NumberFormatException` through, and jawn's `catch case _:
++    // IndexOutOfBoundsException` caught it), and `x.isInstanceOf[java.lang.Boolean]` held for an
++    // `Integer` (jsoniter-scala's compile-time evaluator).
++    if v == null || !cls.exists || !cls.isClass || cls.is(Trait) then None
++    else if cls.is(JavaDefined) && !(v.isInstanceOf[Throwable] && cls.derivesFrom(defn.ThrowableClass))
++      && !flatClassName(cls).startsWith("java.lang.") then None
+     else if v.isInstanceOf[InterpretedInstance] || v.isInstanceOf[ModuleValue] then None
+     else
+       val target = flatClassName(cls)
+@@ -2898,9 +2911,20 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+    *  position (`args.head`, `args(1)`, ...) need the survivors to stay in
+    *  their original relative order, which a plain `filterNot` also preserves.
+    */
++  /** A by-name constructor parameter's stored value, evaluated (see `bindNonErased`). */
++  private def forceByName(v: Object): Object = v match
++    case b: ByNameArg => b.force()
++    case v => v
++
+   private def bindNonErased(params: List[Symbol], rawArgs: List[Tree])(using Env): List[(Symbol, Object)] =
+     if params.size == rawArgs.size then
+-      params.zip(rawArgs).collect { case (p, t) if !t.isEmpty => (p, interpretTree(t)) }
++      // A by-name constructor parameter stays unevaluated (`Stream.Cons(hd, tl: => Stream[A])`:
++      // forcing `tl` here made `Stream.continually` recurse forever). Reads force it: the
++      // environment lookup and the param accessor reads below (`forceByName`).
++      params.zip(rawArgs).collect {
++        case (p, t) if !t.isEmpty =>
++          (p, if p.info.isInstanceOf[ExprType] then ByNameArg(() => interpretTree(t)) else interpretTree(t))
++      }
+     else
+       // Shouldn't normally happen (dotc emits one arg slot per formal param),
+       // but fall back to positional truncation rather than crash outright.
+@@ -3142,6 +3166,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+             Some(if isMutableModule then scala.collection.mutable.ArraySeq.make(a) else scala.collection.immutable.ArraySeq.unsafeWrapArray(a))
+           case _ => None
+       case ("Array", "apply") => Some(elems.toArray)
++      // Lazy collections run their own `from`: draining an infinite source never returns
++      // (circe's `json"..."` placeholders: `Stream.continually(uuid).distinct`).
++      case ("Stream" | "LazyList", "from") => None
+       case (name, "from") =>
+         // `List.from(xs)`/`Vector.from(xs)`/etc: `xs` can be a real host
+         // `Seq`/`Option`, a `::`/`Nil` chain built by INTERPRETING real
+@@ -3241,6 +3268,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+       args match
+         case (a: Array[Byte]) :: Nil => Some(java.nio.ByteBuffer.wrap(a))
+         case _ => None
++    else if fn.name.toString == "allocate" && fn.owner.name.toString.stripSuffix("$") == "ByteBuffer" && fn.owner.is(JavaDefined) then
++      args match
++        case (n: Integer) :: Nil => Some(java.nio.ByteBuffer.allocate(n.intValue))
++        case _ => None
++    else if fn.name.toString == "allocate" && fn.owner.name.toString.stripSuffix("$") == "CharBuffer" && fn.owner.is(JavaDefined) then
++      args match
++        case (n: Integer) :: Nil => Some(java.nio.CharBuffer.allocate(n.intValue))
++        case _ => None
+     // `Charset.forName("US-ASCII")` (scodec's `asciiBytes"..."`): a real, host charset.
+     else if fn.name.toString == "forName" && fn.owner.name.toString.stripSuffix("$") == "Charset" && fn.owner.is(JavaDefined) then
+       args match
+@@ -3276,6 +3311,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+       args match
+         case (a: FakeInstant) :: (b: FakeInstant) :: Nil => Some(FakeDuration(b.nanos - a.nanos))
+         case _ => None
++    // http4s's `uri"..."` literal parses with a `ThreadLocal.withInitial` cache.
++    else if fn.owner.is(JavaDefined) && fn.owner.name.toString.stripSuffix("$") == "ThreadLocal" && fn.name.toString == "withInitial" then
++      args match
++        case supplier :: Nil => Some(HostThreadLocal(supplier))
++        case _ => None
+     else if fn.owner.is(JavaDefined) && fn.owner.name.toString.stripSuffix("$") == "System" && fn.name.toString == "nanoTime" then
+       Some(java.lang.Long.valueOf(System.nanoTime()))
+     else if fn.owner.is(JavaDefined) && fn.owner.name.toString.stripSuffix("$") == "System" && fn.name.toString == "currentTimeMillis" then
+@@ -3432,6 +3472,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+         case ("Long", "parseLong", (s: String) :: Nil) => Some(java.lang.Long.valueOf(java.lang.Long.parseLong(s)))
+         case ("Long", "parseLong", (s: String) :: (radix: Integer) :: Nil) => Some(java.lang.Long.valueOf(java.lang.Long.parseLong(s, radix)))
+         case ("Long", "compare", (x: java.lang.Long) :: (y: java.lang.Long) :: Nil) => Some(Int.box(java.lang.Long.compare(x, y)))
++        // The JDK's answer for a null string, which `Try(...)` callers rely on: jawn's
++        // `Parser.maxDepth` is `Try(<unset system property>.toInt)` (circe's `json"..."`).
++        case ("Integer" | "Long" | "Short" | "Byte", "parseInt" | "parseLong" | "parseShort" | "parseByte" | "valueOf", null :: _) =>
++          throw new NumberFormatException("Cannot parse null string: null")
+         case (o, n, as) =>
+           throw new StopInterpretation(em"Interpreter (own implementation): java.lang.$o.$n has no intrinsic for argument classes ${as.map(a => if a == null then "null" else a.getClass.getName).mkString(", ")}", pos)
+     // `java.util.regex.Pattern.compile`/`.quote`: real JDK-native statics
+@@ -3578,7 +3622,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+               // literal macro validating via a real, interpreted
+               // `cats.Eval` trampoline) -- same reasoning `callUserDefDef`
+               // already uses `inst.outerEnv` for method bodies for.
+-              inst.fields.getOrElseUpdate(fn.name.toString, if uninitialized then defaultValueOf(fn.info) else interpretTree(vdef.rhs)(using bindThis(inst.outerEnv, fn.owner, inst)))
++              forceByName(inst.fields.getOrElseUpdate(fn.name.toString, if uninitialized then defaultValueOf(fn.info) else interpretTree(vdef.rhs)(using bindThis(inst.outerEnv, fn.owner, inst))))
+             // A value class's (`extends AnyVal`) own primary-constructor
+             // param accessor (e.g. `RichInt#self`): such an instance is
+             // never wrapped in an `InterpretedInstance` (it's represented
+@@ -3624,7 +3668,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+           // argument under the parameter's name when the instance was built.
+           receiver match
+             case inst: InterpretedInstance if inst.fields.contains(fn.name.toString) =>
+-              inst.fields(fn.name.toString)
++              forceByName(inst.fields(fn.name.toString))
+             case _ =>
+               // `fn` resolved to an ABSTRACT declaration (e.g. a trait
+               // method, since the call is statically typed against the
+@@ -4022,7 +4066,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+     // subject to the same simplification).
+     // `java.util.Random`/`java.security.SecureRandom`: real host objects, as their javalib bodies
+     // read the OS's entropy natively (circe's `json"..."` literal draws its placeholders from one).
+-    val ownerName = if fn.owner.is(JavaDefined) then fn.owner.fullName.toString else ""
++    // Also when javalib itself constructs one (`UUID.randomUUID`'s `csprng`): its own
++    // `SecureRandom.nextBytes` body asks `LinktimeInfo.isWindows`, which only the linker answers.
++    val ownerName =
++      if fn.owner.is(JavaDefined) || javalibOverlay.exists(_.isShadow(fn.owner)) then fn.owner.fullName.toString else ""
+     if ownerName == "java.security.SecureRandom" || ownerName == "java.util.Random" then
+       val args = rawArgs.map(interpretTree)
+       (ownerName, args) match
+@@ -4030,6 +4077,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+         case ("java.util.Random", Nil) => Some(new java.util.Random())
+         case ("java.util.Random", (seed: java.lang.Long) :: Nil) => Some(new java.util.Random(seed.longValue))
+         case _ => None
++    else if ownerName == "java.lang.ThreadLocal" && rawArgs.forall(_.isEmpty) then
++      Some(HostThreadLocal(null))
+     else if fn.owner == defn.SomeClass then
+       rawArgs.filterNot(_.isEmpty) match
+         case v :: Nil => Some(Some(interpretTree(v)))
+@@ -7501,6 +7550,19 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+         Some(Integer.valueOf(target.asInstanceOf[ReflectedJdkVersion].feature))
+       case "XmacroSettings" if args.isEmpty =>
+         Some(ctx.settings.XmacroSettings.value)
++      // A method of a host string or box (jsoniter-scala's compile-time evaluator of field-name
++      // mappers runs `s.toUpperCase` as `s.getClass.getMethod(..).invoke(s)`, and `+` on numbers
++      // as `Integer.sum`).
++      case "sum" if args.size == 2 && (target.isInstanceOf[Integer] || target.isInstanceOf[java.lang.Long]) =>
++        (args(0), args(1)) match
++          case (a: Integer, b: Integer) => Some(Integer.valueOf(a.intValue + b.intValue))
++          case (a: Number, b: Number) => Some(java.lang.Long.valueOf(a.longValue + b.longValue))
++          case _ => throw new NoSuchMethodException(name)
++      case _ if target.isInstanceOf[String] || target.isInstanceOf[Number] || target.isInstanceOf[Character] =>
++        val r = target match
++          case str: String => HostValueCalls.string(str, name, args)
++          case _ => if args.isEmpty then HostValueCalls.numericConversion(target, name) else None
++        r.orElse(throw new NoSuchMethodException(name))
+       case _ =>
+         val reflectCls = defn.QuotesClass.info.member(typeName("reflectModule")).symbol
+         val owners = defn.QuotesClass :: (if reflectCls.exists then reflectCls :: reflectCls.info.decls.toList.filter(_.isClass) else Nil)
+@@ -7803,6 +7865,17 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+       case (a: java.util.concurrent.atomic.AtomicBoolean, "getAndSet", (v: java.lang.Boolean) :: Nil) => Some(java.lang.Boolean.valueOf(a.getAndSet(v)))
+       case (a: java.util.concurrent.atomic.AtomicBoolean, "compareAndSet", (e: java.lang.Boolean) :: (v: java.lang.Boolean) :: Nil) => Some(java.lang.Boolean.valueOf(a.compareAndSet(e, v)))
+       case (a: java.util.concurrent.atomic.AtomicReference[Object @unchecked], "get", Nil) => Some(a.get())
++      case (t: HostThreadLocal, "get", Nil) =>
++        if !t.isSet then
++          t.value = t.initial match
++            case null => null
++            case f: Function0[Object @unchecked] => f()
++            case inst: InterpretedInstance => callInstanceMethodDirect(inst, "get", Nil)
++            case other => throw new StopInterpretation(em"ThreadLocal.withInitial: unsupported supplier ${other.getClass.getName}", pos)
++          t.isSet = true
++        Some(t.value)
++      case (t: HostThreadLocal, "set", v :: Nil) => t.value = v; t.isSet = true; Some(().asInstanceOf[Object])
++      case (t: HostThreadLocal, "remove", Nil) => t.value = null; t.isSet = false; Some(().asInstanceOf[Object])
+       case (a: java.util.concurrent.atomic.AtomicReference[Object @unchecked], "set", v :: Nil) => a.set(v); Some(().asInstanceOf[Object])
+       // A lambda SAM-converted to `Ordering`/`Comparator` is a bare closure here.
+       case (f: Function2[Object @unchecked, Object @unchecked, Object @unchecked] @unchecked, "compare", x :: y :: Nil) => Some(f(x, y))
+@@ -7836,6 +7909,31 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+       case (cs: java.nio.charset.Charset, "newEncoder", Nil) => Some(cs.newEncoder())
+       case (cs: java.nio.charset.Charset, "newDecoder", Nil) => Some(cs.newDecoder())
+       case (cs: java.nio.charset.Charset, "name", Nil) => Some(cs.name())
++      // http4s `UriCoding.encode`/`Uri.decode` (`uri"..."` literal). javalib's `Charset.encode`
++      // body would run `CharsetEncoder` setters on a host encoder.
++      case (cs: java.nio.charset.Charset, "encode", (str: String) :: Nil) => Some(cs.encode(str))
++      case (cs: java.nio.charset.Charset, "encode", (cb: java.nio.CharBuffer) :: Nil) => Some(cs.encode(cb))
++      case (cs: java.nio.charset.Charset, "decode", (bb: java.nio.ByteBuffer) :: Nil) => Some(cs.decode(bb))
++      case (cs: java.nio.charset.Charset, "displayName", Nil) => Some(cs.displayName())
++      case (b: java.nio.Buffer, "hasRemaining", Nil) => Some(Boolean.box(b.hasRemaining))
++      case (b: java.nio.Buffer, "remaining", Nil) => Some(Int.box(b.remaining()))
++      case (b: java.nio.Buffer, "position", Nil) => Some(Int.box(b.position()))
++      case (b: java.nio.Buffer, "position", (i: Integer) :: Nil) => b.position(i.intValue); Some(b)
++      case (b: java.nio.Buffer, "limit", Nil) => Some(Int.box(b.limit()))
++      case (b: java.nio.Buffer, "limit", (i: Integer) :: Nil) => b.limit(i.intValue); Some(b)
++      case (b: java.nio.Buffer, "capacity", Nil) => Some(Int.box(b.capacity()))
++      case (b: java.nio.Buffer, "flip", Nil) => b.flip(); Some(b)
++      case (b: java.nio.Buffer, "clear", Nil) => b.clear(); Some(b)
++      case (b: java.nio.Buffer, "rewind", Nil) => b.rewind(); Some(b)
++      case (bb: java.nio.ByteBuffer, "put", (v: java.lang.Byte) :: Nil) => bb.put(v.byteValue); Some(bb)
++      case (bb: java.nio.ByteBuffer, "put", (src: java.nio.ByteBuffer) :: Nil) => bb.put(src); Some(bb)
++      case (bb: java.nio.ByteBuffer, "put", (src: Array[Byte]) :: Nil) => bb.put(src); Some(bb)
++      case (cb: java.nio.CharBuffer, "get", Nil) => Some(Character.valueOf(cb.get()))
++      case (cb: java.nio.CharBuffer, "get", (i: Integer) :: Nil) => Some(Character.valueOf(cb.get(i.intValue)))
++      case (cb: java.nio.CharBuffer, "put", (c: Character) :: Nil) => cb.put(c.charValue); Some(cb)
++      case (cb: java.nio.CharBuffer, "put", (str: String) :: Nil) => cb.put(str); Some(cb)
++      case (cb: java.nio.CharBuffer, "length", Nil) => Some(Int.box(cb.length()))
++      case (cb: java.nio.CharBuffer, "charAt", (i: Integer) :: Nil) => Some(Character.valueOf(cb.charAt(i.intValue)))
+       case (e: java.nio.charset.CharsetEncoder, "encode", (cb: java.nio.CharBuffer) :: Nil) => Some(e.encode(cb))
+       case (e: java.nio.charset.CharsetDecoder, "decode", (bb: java.nio.ByteBuffer) :: Nil) => Some(e.decode(bb))
+       case (bb: java.nio.ByteBuffer, "remaining", Nil) => Some(Int.box(bb.remaining()))
+@@ -8745,6 +8843,13 @@ private def codeJarName(c: Class[?]): String =
+ final case class FakeInstant(nanos: Long)
+ final case class FakeDuration(nanos: Long)
+ 
++/** `java.lang.ThreadLocal`: `java.lang` classes get no javalib body, and macros run on a single
++ *  thread, so one slot is all it needs. `initial` is the `withInitial` supplier (a host closure or
++ *  an interpreted `Supplier`), null for `new ThreadLocal()`. */
++final class HostThreadLocal(val initial: Object):
++  var value: Object = null
++  var isSet = false
++
+ case class ModuleValue(moduleClass: Symbol)
+ 
+ /** A same-run object built by interpreting its constructor, instead of by

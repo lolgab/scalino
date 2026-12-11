@@ -24,4 +24,4 @@ EXCLUDE=(
   modules/tests/shared/src/test/scala-3/io/circe/FromProductSuite.scala
 )
 OPTIONS=(-language:implicitConversions)
-XFAIL='interpreter: the placeholders of the json literal (UUID.randomUUID and SecureRandom.nextBytes of javalib); every derives suite compiles'
+XFAIL='interpreter: a codec derived for an ADT declared inside a method gets an error type in its summonInline[Default[A]]; the json literal and the other derives suites compile'

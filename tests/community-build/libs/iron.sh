@@ -3,6 +3,4 @@ REPO=Iltotore/iron
 TAG=v3.4.1
 SOURCES=(main/test/src)
 DEPS=(io.github.iltotore::iron::3.4.1 com.lihaoyi::utest::0.9.5)
-XFAIL="hangs in the inliner's type map (Type.dealias); interpreter: ClassCastException EmptyTree -> Option in moduleConstructor"
-TIMEOUT=600 # hangs today; fail in 10 minutes, not 20
-SKIP='hangs in the inliner (Type.dealias); run it by name'
+XFAIL='one case: an extractor match inside a utest assert is reported as an unreachable case (on the JVM the expansion keeps it reachable)'

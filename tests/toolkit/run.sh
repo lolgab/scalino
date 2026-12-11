@@ -71,9 +71,10 @@ import com.monovore.decline.effect.*
 import fs2.io.file.{Files, Path}
 import io.circe.*
 import io.circe.syntax.*
+import org.http4s.implicits.*
 
-case class Pet(name: String, age: Int)
-given Codec[Pet] = Codec.forProduct2("name", "age")(Pet.apply)(p => (p.name, p.age))
+// derives and http4s's uri"..." literal run their macros on the interpreter
+case class Pet(name: String, age: Int) derives Codec.AsObject
 
 object Main extends CommandIOApp("pets", "Typelevel Toolkit smoke test"):
   def main: Opts[IO[ExitCode]] = Opts.option[String]("name", "a pet").withDefault("Rex").map { name =>
@@ -84,10 +85,11 @@ object Main extends CommandIOApp("pets", "Typelevel Toolkit smoke test"):
       text <- Files[IO].readUtf8(file).compile.string
       pets <- IO.fromEither(io.circe.jawn.decode[List[Pet]](text))
       _ <- IO.println(pets)
+      _ <- IO.println(uri"http://localhost:8080/a%20b?q=x%2By#f".path.segments.map(_.decoded()))
     yield ExitCode.Success
   }
 SCALA
 out="$("$SCALINO" run -q . -- --name Fido 2> log)" || { tail -20 log >&2; fail "toolkit typelevel:default: run"; }
-[[ "$out" == "List(Pet(Fido,3))" ]] || fail "toolkit typelevel:default: unexpected output: $out"
+[[ "$out" == $'List(Pet(Fido,3))\nVector(a b)' ]] || fail "toolkit typelevel:default: unexpected output: $out"
 
 echo "OK"

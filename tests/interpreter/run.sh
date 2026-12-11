@@ -40,6 +40,12 @@ object Counter:
   private var n = 0
   def next(): Int = { n += 1; n }
 
+class Lazy(n: Int, next: => Lazy):
+  def tail: Lazy = next
+  def num = n
+object Lazy:
+  def from(n: Int): Lazy = Lazy(n, from(n + 1))
+
 @main def run(args: String*): Unit =
   println(Color.values.toList)
   println(Color.valueOf("Green").ordinal)
@@ -69,6 +75,18 @@ object Counter:
   arr(1) = 7
   println(arr.toList)
   println(f"${math.sqrt(2.0)}%.3f ${(1 to 10).filter(_ % 3 == 0).sum}")
+  // by-name constructor params stay lazy; Stream/synchronized; JDK exception and box type tests
+  println(Lazy.from(1).tail.tail.num)
+  var g = 0
+  println(Stream.continually { g += 1; g }.distinct.dropWhile(_ < 3).head)
+  println(scala.util.Try("x".toInt).isFailure)
+  println(scala.util.Try(System.getProperty("no.such.prop").toInt).getOrElse(-2))
+  val boxed: Any = Integer.valueOf(3)
+  println(boxed.isInstanceOf[java.lang.Boolean])
+  try throw new NumberFormatException("nfe")
+  catch
+    case _: IndexOutOfBoundsException => println("wrong catch")
+    case e: NumberFormatException => println("caught " + e.getMessage)
   assert(areas.size == 2)
   sys.exit(4)
 EOF
@@ -87,6 +105,20 @@ printf 'package app\n\n@main\ndef hello =\n  println("hi from app")\n' > pkg/src
 out="$(cd pkg && "$SCALINO" run -q --interpret)"
 [[ "$out" == "hi from app" ]] || fail "@main in a package: got '$out'"
 echo "ok: @main in a package"
+
+# --- main inherited from a trait (`object Main extends IOApp`): runs on the object's instance ---
+mkdir inherited
+cat > inherited/Main.scala <<'EOF'
+trait Runner:
+  def body(args: List[String]): String
+  def main(args: Array[String]): Unit = println(body(args.toList))
+object Main extends Runner:
+  val greeting = "hi from"
+  def body(args: List[String]) = s"$greeting ${args.mkString(",")}"
+EOF
+out="$("$SCALINO" run inherited -q --interpret -- a b)"
+[[ "$out" == "hi from a,b" ]] || fail "inherited main: got '$out'"
+echo "ok: main inherited from a trait"
 
 # --- an uncaught exception: message on stderr, exit 1 ---
 mkdir boom

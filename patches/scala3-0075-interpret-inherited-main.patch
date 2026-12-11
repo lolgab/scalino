@@ -1,0 +1,54 @@
+diff --git a/compiler/src/dotty/tools/dotc/ScalinoInterpret.scala b/compiler/src/dotty/tools/dotc/ScalinoInterpret.scala
+index 211abeb..91b24cd 100644
+--- a/compiler/src/dotty/tools/dotc/ScalinoInterpret.scala
++++ b/compiler/src/dotty/tools/dotc/ScalinoInterpret.scala
+@@ -182,12 +182,15 @@ object ScalinoInterpret:
+     val simple = mainClass.substring(dot + 1)
+     def member(name: Name): Symbol = if owner.exists then owner.info.decl(name).symbol else NoSymbol
+     val moduleCls = member(simple.toTermName).moduleClass
+-    def mainIn(cls: Symbol): Symbol =
++    def mainIn(cls: Symbol, inherited: Boolean): Symbol =
+       if !cls.exists then NoSymbol
+-      else cls.info.decl(nme.main).alternatives.map(_.symbol).find(isMainMethod).getOrElse(NoSymbol)
+-    // `@main def f` generates a class `f` with a static `main`; an object's `main` is in its module class.
++      else
++        val d = if inherited then cls.info.member(nme.main) else cls.info.decl(nme.main)
++        d.alternatives.map(_.symbol).find(isMainMethod).getOrElse(NoSymbol)
++    // `@main def f` generates a class `f` with a static `main`; an object's `main` is in its module
++    // class, or inherited from a trait (`object Main extends IOApp`, `App`).
+     val cls = member(simple.toTypeName)
+-    val mainSym = mainIn(cls).orElse(mainIn(moduleCls))
++    val mainSym = mainIn(cls, inherited = false).orElse(mainIn(moduleCls, inherited = true))
+     if !mainSym.exists then
+       System.err.println(s"scalino-dotc --interpret: no main(Array[String]) method in $mainClass")
+       return 2
+@@ -201,7 +204,7 @@ object ScalinoInterpret:
+     try
+       Console.withOut(out.stream) {
+         Console.withErr(err.stream) {
+-          interpreter.runMain(mainSym, progArgs)
++          interpreter.runMain(mainSym, progArgs, if mainSym.owner == cls then NoSymbol else moduleCls)
+         }
+       }
+       0
+diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index d813a3a..b1548d1 100644
+--- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+@@ -176,13 +176,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+    *  is an object's `main` or the static one `@main` generates. A program exception escapes as
+    *  itself, or as `InterpretedThrow` when it is an interpreted (user-defined) exception class.
++   *  `moduleCls`: the object whose `main` runs, when `mainMethod` is inherited from a trait.
+    */
+-  final def runMain(mainMethod: Symbol, args: Array[String]): Unit =
++  final def runMain(mainMethod: Symbol, args: Array[String], moduleCls: Symbol = NoSymbol): Unit =
+     given Env = emptyEnv
+     programMode = true
+     InterpretedInstance.render = renderInstance
+     resolveExternalDefTree(mainMethod) match
+       case ddef: DefDef if !ddef.rhs.isEmpty =>
+-        val owner = mainMethod.owner
++        val owner = if moduleCls.exists then moduleCls else mainMethod.owner
+         val receiver = if owner.is(ModuleClass) then Some(interpretModuleAccess(owner.sourceModule)) else None
+         callUserDefDef(receiver, ddef, List(args), Nil)
+       case _ =>
