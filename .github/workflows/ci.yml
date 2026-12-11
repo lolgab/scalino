@@ -825,6 +825,8 @@ jobs:
   cosmo-run:
     name: cosmo (${{ matrix.os }})
     needs: cosmo
+    # without an `if`, a failed build of another platform upstream of cosmo (dotc's matrix) skips this job too
+    if: ${{ !cancelled() && needs.cosmo.result == 'success' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -854,6 +856,7 @@ jobs:
   universal2-run:
     name: universal2 (${{ matrix.os }})
     needs: cosmo
+    if: ${{ !cancelled() && needs.cosmo.result == 'success' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
