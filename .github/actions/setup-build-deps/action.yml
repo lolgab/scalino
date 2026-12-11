@@ -54,8 +54,8 @@ runs:
         # /usr/bin so `command -v clang` doesn't pick the distro clang.
         echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
 
-    - name: Install llvm-config/libLLVM (macOS)
-      if: runner.os == 'macOS'
+    - name: Install llvm-config/libLLVM (macOS arm64)
+      if: runner.os == 'macOS' && runner.arch == 'ARM64'
       shell: bash
       run: |
         # Xcode CLT ships clang/clang++ but not llvm-config/libLLVM. The direct LLVM-C codegen backend
@@ -64,6 +64,44 @@ runs:
         # pkg-config, used to find zstd's static .a, is preinstalled on the runners.
         brew install llvm
         echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+
+    # Homebrew builds no bottles for Intel Macs since September 2026: `brew install llvm` compiled LLVM
+    # and ten dependencies from source there, 5 hours and more, and the jobs timed out. conda-forge
+    # still publishes osx-64 LLVM, with the per-component static archives (~1 min, cached after).
+    # Same LLVM as the arm64 Macs get from Homebrew; bump the pin with the formula.
+    - name: Install LLVM from conda-forge (macOS x86_64)
+      if: runner.os == 'macOS' && runner.arch == 'X64'
+      uses: mamba-org/setup-micromamba@v2
+      with:
+        environment-name: llvm
+        create-args: llvmdev=23.1.7 zstd-static
+        cache-environment: true
+        init-shell: none
+
+    - name: Put llvm-config/libLLVM on the PATH (macOS x86_64)
+      if: runner.os == 'macOS' && runner.arch == 'X64'
+      shell: bash
+      run: |
+        # Only llvm-config and the static archives, not the environment's bin/ and lib/: its clang has a
+        # config file adding -L/-rpath for that lib/, and lib/ also holds libc++.dylib, libz.dylib and
+        # libLLVM.dylib, which build/04's -L<libdir> -lc++ would link into the released binary in place of
+        # the system ones (with an rpath into this runner). So Apple's clang compiles, the wrapper below
+        # answers --libdir with a directory of the libLLVM*.a alone, and pkg-config sees only zstd.
+        conda="$MAMBA_ROOT_PREFIX/envs/llvm"
+        llvm="$RUNNER_TEMP/llvm"
+        mkdir -p "$llvm/bin" "$llvm/lib/pkgconfig"
+        ln -s "$conda"/lib/libLLVM*.a "$llvm/lib/"
+        cp "$conda/lib/pkgconfig/libzstd.pc" "$llvm/lib/pkgconfig/"
+        cat > "$llvm/bin/llvm-config" <<EOF
+        #!/bin/bash
+        if [[ "\$*" == --libdir ]]; then echo "$llvm/lib"; else exec "$conda/bin/llvm-config" "\$@"; fi
+        EOF
+        chmod +x "$llvm/bin/llvm-config"
+        echo "$llvm/bin" >> "$GITHUB_PATH"
+        echo "PKG_CONFIG_PATH=$llvm/lib/pkgconfig" >> "$GITHUB_ENV"
+        "$llvm/bin/llvm-config" --version --libdir
+        "$llvm/bin/llvm-config" --link-static --system-libs
+        ls "$conda/lib/libzstd.a"
 
     - name: Locate clang (Windows)
       if: runner.os == 'Windows'
