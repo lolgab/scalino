@@ -59,7 +59,7 @@ index 6538f6cc7..7ce5143c5 100644
  
  int scalanative_z_partial_flush() { return Z_PARTIAL_FLUSH; }
 diff --git a/javalib/src/main/scala/java/lang/impl/PosixThread.scala b/javalib/src/main/scala/java/lang/impl/PosixThread.scala
-index 7490847d9..990309c11 100644
+index 7490847d9..78d8e29ba 100644
 --- a/javalib/src/main/scala/java/lang/impl/PosixThread.scala
 +++ b/javalib/src/main/scala/java/lang/impl/PosixThread.scala
 @@ -133,8 +133,11 @@ private[java] class PosixThread(
@@ -76,7 +76,20 @@ index 7490847d9..990309c11 100644
      }
    }
  
-@@ -358,6 +361,8 @@ private[java] class PosixThread(
+@@ -265,7 +268,11 @@ private[java] class PosixThread(
+       operation: String,
+       timeoutAllowed: Boolean = false
+   ): Unit =
+-    if (status != 0 && (!timeoutAllowed || status != ETIMEDOUT))
++    // Cosmopolitan's pthread_cond_wait/timedwait return EINTR (with the mutex
++    // reacquired) when a signal handler runs on the waiting thread. POSIX
++    // forbids that, but for park it is a spurious wakeup, which callers handle.
++    if (status != 0 && (!timeoutAllowed || status != ETIMEDOUT) &&
++        !(isCosmopolitan && status == EINTR))
+       throw new AssertionError(s"$operation: status=$status")
+ 
+   private def checkConditionIndex(
+@@ -358,6 +365,8 @@ private[java] class PosixThread(
      fromRawPtr(classFieldRawPtr(this, "unparkGuard"))
    )
  
@@ -85,7 +98,7 @@ index 7490847d9..990309c11 100644
    @inline private def priorityMapping(
        threadPriority: Int,
        schedulerPolicy: CInt
-@@ -374,7 +379,9 @@ private[java] class PosixThread(
+@@ -374,7 +383,9 @@ private[java] class PosixThread(
      errno = 0
      val minPriority = sched_get_priority_min(schedulerPolicy)
      val maxPriority = sched_get_priority_max(schedulerPolicy)
@@ -96,7 +109,7 @@ index 7490847d9..990309c11 100644
  
      val priorityRange = maxPriority - minPriority
      val javaPriorityRange = Thread.MAX_PRIORITY - Thread.MIN_PRIORITY
-@@ -536,7 +543,9 @@ private[lang] object PosixThread extends NativeThread.Companion {
+@@ -536,7 +547,9 @@ private[lang] object PosixThread extends NativeThread.Companion {
        // musl's default thread stack is 128K, glibc's 8M. Programs written for
        // glibc (deep recursion on pool threads, GC marking) overflow the former,
        // so a binary linked against an unmodified musl gets glibc's size.
