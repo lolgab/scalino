@@ -503,6 +503,10 @@ object ScalinoCli:
         pb.redirectErrorStream(true)
         // A value the user already exported wins, see linkerGcEnv.
         linkerGcEnv.foreach { case (k, v) => pb.environment().putIfAbsent(k, v) }
+        // Reuse lowered method bodies across relinks (patch scala-native-0019, tests/lower-cache):
+        // an edit of the http4s example relinks 26% faster (2.61s -> 1.92s save-to-served) for
+        // ~0.8GB more linkdriver RSS. SCALINO_LOWER_CACHE=0 turns it off.
+        pb.environment().putIfAbsent("SCALINO_LOWER_CACHE", "1")
         val proc = pb.start()
         val d = LongRunningLinker(
           argv,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end check of the opt-in Lower cache (SCALINO_LOWER_CACHE, patches/scala-native-0019):
+# End-to-end check of the Lower cache (SCALINO_LOWER_CACHE, patches/scala-native-0019, on by default under `-w`):
 # a `package -w` session applies a sequence of edits (literal, constant, new method and call, new
 # class, constant module, module with a field, override body, revert, body again, ... a first call of a
 # method of a class that is already loaded). After every
