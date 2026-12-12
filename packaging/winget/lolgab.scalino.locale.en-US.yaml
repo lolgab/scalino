@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: lolgab.scalino
-PackageVersion: 0.0.39
+PackageVersion: 0.0.40
 PackageLocale: en-US
 Publisher: Lorenzo Gabriele
 PublisherUrl: https://github.com/lolgab
@@ -22,6 +22,6 @@ Tags:
 - scala-js
 - compiler
 - build-tool
-ReleaseNotesUrl: https://github.com/lolgab/scalino/releases/tag/v0.0.39
+ReleaseNotesUrl: https://github.com/lolgab/scalino/releases/tag/v0.0.40
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0
