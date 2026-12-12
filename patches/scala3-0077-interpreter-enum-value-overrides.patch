@@ -1,0 +1,45 @@
+diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+--- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+@@ -4966,6 +4966,22 @@
+       m.exists && m.owner != defn.ObjectClass && !resolveExternalDefTree(m).isEmpty
+     case _ => false
+ 
++  /** An interpreted instance whose class has its own body for the nullary `name`, which the
++   *  generic intrinsics must leave to it: an enum value's synthetic `toString`/`productPrefix`
++   *  answer the case name `$new` got (microbench's `Platform.values.map(_.toString)`), a class's
++   *  own `toString` override its text. A case class's synthesized `toString` stays with the
++   *  intrinsic. */
++  private def hasInterpretedOverride(receiver: Object, name: TermName)(using Context): Boolean = receiver match
++    case inst: InterpretedInstance if inst.cls.isClass =>
++      val m = inst.cls.info.member(name).suchThat(s => s.is(Method) && s.info.firstParamTypes.isEmpty).symbol
++      m.exists && !m.owner.is(JavaDefined)
++        && m.owner != defn.AnyClass && m.owner != defn.ObjectClass && m.owner != defn.ProductClass
++        && !(m.is(Synthetic) && m.owner.is(Case))
++        && (resolveExternalDefTree(m) match
++          case ddef: DefDef => !ddef.rhs.isEmpty
++          case _ => false)
++    case _ => false
++
+   private def resolveExternalDefTree(sym: Symbol)(using Context): Tree =
+     if !sym.defTree.isEmpty then sym.defTree
+     else if javalibOverlay.exists(o => o.isShadow(sym) || (sym.is(JavaDefined) && !o.treeFor(sym).isEmpty)) then
+@@ -8099,7 +8115,8 @@
+       case (inst: InterpretedInstance, "productElement", (n: Integer) :: Nil) if inst.cls.isClass =>
+         val caseFields = inst.cls.asClass.classDenot.paramAccessors.filter(_.is(CaseAccessor))
+         Some(inst.fields(caseFields(n).name.toString))
+-      case (inst: InterpretedInstance, "productPrefix", Nil) => Some(inst.cls.name.toString)
++      case (inst: InterpretedInstance, "productPrefix", Nil) if !hasInterpretedOverride(inst, nme.productPrefix) =>
++        Some(inst.cls.name.toString)
+       // `StringBuilder` (built via `newStdlibCollection`'s real host
+       // object): `append` is the one method actually specific to it (not
+       // shared with the generic `Seq`-based intrinsics below, even though
+@@ -8694,7 +8711,7 @@
+         Some((c.charValue to end.charValue))
+       case (str: String, "repeat", (n: Integer) :: Nil) => Some(str.repeat(n))
+       case (r, "getClass", Nil) if r != null => Some(r.getClass)
+-      case (r, "toString", Nil) if !hasJavalibToString(r) => Some(r.toString)
++      case (r, "toString", Nil) if !hasJavalibToString(r) && !hasInterpretedOverride(r, nme.toString_) => Some(r.toString)
+       // `Throwable#getMessage`/`#getCause`: real JDK methods with no
+       // retained Scala source, needed by any interpreted `catch` handler
+       // that inspects the exception it caught (e.g. a curated real

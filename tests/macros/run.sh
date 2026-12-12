@@ -661,4 +661,30 @@ SCALA
 out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "ducktape config shapes: run"; }
 [[ "$out" == 'ab ab c list dep dt3.Color.Red.type nt two a<1>b<2>' ]] || fail "ducktape config shapes: unexpected output: $out"
 
+echo "== enum value toString/productPrefix and a toString override, from a dependency (microbench's suite[T])"
+# microbench's `suite[T]` macro reads `Platform.values.map(_.toString)`: the generic toString and
+# productPrefix intrinsics answered "$anon()"/"$anon" for the enum values' anonymous class instead of
+# running its synthetic overrides, and the benchmark binary died in `Platform.valueOf("$anon()")`.
+mkdir -p "$WORK/enumstr/lib" "$WORK/enumstr/app" && cd "$WORK/enumstr"
+cat > lib/Lib.scala <<'SCALA'
+package es
+import scala.quoted.*
+
+enum Color:
+  case Red, Green
+final class Named(n: String):
+  override def toString = s"Named($n!)"
+object Mac:
+  inline def names: String = ${ namesImpl }
+  def namesImpl(using Quotes): Expr[String] =
+    Expr(Color.values.toList.map(_.toString).mkString(",") + " " + Color.Green.productPrefix + " " +
+      Color.valueOf(Color.Red.toString).ordinal + " " + Named("x").toString)
+SCALA
+cat > app/Main.scala <<'SCALA'
+//> using dependsOn ../lib
+@main def main() = println(es.Mac.names)
+SCALA
+out="$(cd app && "$SCALINO" run -q . 2> log)" || { tail -20 app/log >&2; fail "enum value toString: run"; }
+[[ "$out" == 'Red,Green Green 0 Named(x!)' ]] || fail "enum value toString: unexpected output: $out"
+
 echo "OK"
