@@ -2,7 +2,39 @@
 
 What changed in each scalino release. The section for a version is the body of its GitHub release.
 
-## Unreleased
+## v0.0.40 (2026-12-12)
+
+### More macros compile
+
+The compiler runs macros on its own interpreter, and several popular libraries used something it didn't support yet:
+
+- http4s: `uri"..."` and `path"..."` literals.
+- circe: `json"..."` literals.
+- jsoniter-scala: field-name mappers such as `JsonCodecMaker.make(CodecMakerConfig.withFieldNameMapper(...))`.
+- iron: any use of it, even `val x: Int :| Positive = 5`, made the compiler hang.
+- A macro that wraps a parse in `Try`, or catches one exception type and lets others through, did the wrong thing: every exception matched any JDK exception class, so `Try("x".toInt)` never failed and `catch case _: IndexOutOfBoundsException` caught a `NumberFormatException`. circe, jawn and jsoniter-scala ran into this.
+
+The Typelevel toolkit test now derives a circe codec and builds a `uri"..."`, jsoniter-scala now passes the community build, and iron is in it again.
+
+### `run --interpret` with `IOApp`
+
+`scalino run --interpret` failed with "no main(Array[String]) method" on an `object Main extends IOApp.Simple`, or any object that inherits its `main` from a trait. It now finds it. A cats-effect program still needs threads, which the interpreter doesn't have, so scalino says so and links it instead.
+
+### Faster edits under `-w`
+
+`run -w` and `package -w` keep the lowered code of every method between links and only lower again what changed. Saving an edit to an http4s server and getting the new response back took 2.61s and now takes 1.92s. The linker uses about 0.8 GB more memory and the first link is 0.7s slower. `SCALINO_LOWER_CACHE=0` turns it off.
+
+### cats-effect
+
+- Fibers could hang forever on ARM64 (0% CPU, every worker parked). `getStackTrace` read the stack trace without a lock, so a thread could see the array another thread had just stored before its elements, and return nulls. cats-effect gets and sets the trace of every exception it raises, the null frame threw a `NullPointerException` that killed the fiber, and `parTraverse_` waited for it. Scala Native's main branch has the same bug.
+- A lambda that captures nothing is now created once, as on the JVM, instead of on every evaluation. A cats-effect benchmark allocates 22.5% fewer objects.
+
+### Fixes
+
+- The linker failed now and then with an `IllegalMonitorStateException` while unpacking jars. `f(a).synchronized { ... }` called `f` three times, and nothing held on to the locked object, so the linker's compacting collector could move it while it was locked. In your programs the receiver of `synchronized` is now evaluated once too.
+- `//> using resourceDir` and `//> using jar` are resolved beside the file that declares them, like other paths. Before, a relative `resourceDir` was taken from where scalino ran and its files were embedded under the wrong name, so `getResourceAsStream` returned null.
+- Nix: `mkScalinoApp` no longer strips its output, which cut a cosmo binary in half.
+- `cosmo`: `Thread.park` could throw an `AssertionError` when a signal arrived while the thread was waiting.
 
 ### Cosmopolitan on Intel Macs and under Rosetta
 
