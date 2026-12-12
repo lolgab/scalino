@@ -208,14 +208,12 @@ jobs:
           path: assets
 
       - name: Unpack
-        shell: bash
+        # PowerShell: Git Bash on the Windows images no longer ships unzip (v0.0.40's smoke failed on it)
+        shell: pwsh
         run: |
-          # RUNNER_TEMP is D:\a\_temp: bash mangles the backslashes, so work in the POSIX form and hand GITHUB_PATH the Windows one
-          t="$(cygpath -u "$RUNNER_TEMP")"
-          mkdir -p "$t/unpacked"
-          unzip -q assets/scalino-*-windows-${{ matrix.arch }}.zip -d "$t/unpacked"
-          d="$(echo "$t"/unpacked/scalino-*-windows-${{ matrix.arch }})"
-          cygpath -w "$d" >> "$GITHUB_PATH"
+          $u = Join-Path $env:RUNNER_TEMP unpacked
+          Expand-Archive -Path (Get-Item assets/scalino-*-windows-${{ matrix.arch }}.zip).FullName -DestinationPath $u
+          (Get-Item (Join-Path $u scalino-*-windows-${{ matrix.arch }})).FullName >> $env:GITHUB_PATH
 
       - name: Smoke test -- plain program
         shell: bash
