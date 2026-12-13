@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/ScalinoInterpret.scala b/compiler/src/dotty/tools/dotc/ScalinoInterpret.scala
-index e0855fde..211abeb8 100644
+index e0855fde5..211abeb8a 100644
 --- a/compiler/src/dotty/tools/dotc/ScalinoInterpret.scala
 +++ b/compiler/src/dotty/tools/dotc/ScalinoInterpret.scala
 @@ -172,9 +172,13 @@ object ScalinoInterpret:
@@ -19,7 +19,7 @@ index e0855fde..211abeb8 100644
      val moduleCls = member(simple.toTermName).moduleClass
 diff --git a/compiler/src/dotty/tools/dotc/ScalinoLineReader.scala b/compiler/src/dotty/tools/dotc/ScalinoLineReader.scala
 new file mode 100644
-index 00000000..c5e84939
+index 000000000..c5e84939b
 --- /dev/null
 +++ b/compiler/src/dotty/tools/dotc/ScalinoLineReader.scala
 @@ -0,0 +1,469 @@
@@ -493,7 +493,7 @@ index 00000000..c5e84939
 +      if p.waitFor() == 0 then Some(new String(bytes.toByteArray, UTF_8).trim) else None
 +    catch case _: Exception => None
 diff --git a/compiler/src/dotty/tools/dotc/ScalinoRepl.scala b/compiler/src/dotty/tools/dotc/ScalinoRepl.scala
-index abfd4d1c..239ffe97 100644
+index abfd4d1cf..239ffe97c 100644
 --- a/compiler/src/dotty/tools/dotc/ScalinoRepl.scala
 +++ b/compiler/src/dotty/tools/dotc/ScalinoRepl.scala
 @@ -11,11 +11,14 @@ import core.StdNames.nme
@@ -863,10 +863,10 @@ index abfd4d1c..239ffe97 100644
    private def typeOf(state: State, expr: String, out: PrintStream): Unit =
      state.line += 1
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-index a07dc11b..14af6055 100644
+index cf30f0afb..3625481e7 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -2666,6 +2666,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -2667,6 +2667,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      def elems: scala.collection.Seq[Object] = args match
        case (s: scala.collection.Seq[Object] @unchecked) :: Nil => s
        case (s: scala.collection.Seq[Object] @unchecked) :: _ => s

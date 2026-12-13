@@ -70,8 +70,8 @@ trap restore EXIT
 # sticks), and its JVM even after the JDK under it was upgraded in place.
 #
 # `++ $SCALA_VERSION` builds the Scala 3 modules with our Scala instead of the newest one Scala
-# Native supports (ScalaVersions.scala3): at the v0.5.13 tag that is 3.10.1, which publishes
-# nscplugin_3.10.1 and scala3lib 3.10.1+..., neither of which a 3.10.0 toolchain resolves.
+# Native supports (ScalaVersions.scala3), which publishes nscplugin_<that version> and scala3lib
+# <that version>+...: neither resolves for a toolchain on another Scala (at the v0.5.13 tag both are 3.10.1).
 # No `!`: that would also force it onto the Scala 2 projects (scalalib2_13, whose jar scalalib3
 # copies specialized classes from), which then fail to compile.
 #

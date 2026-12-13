@@ -1,7 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index 300962144..f2a3daa81 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -4966,6 +4966,22 @@
+@@ -4967,6 +4967,22 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        m.exists && m.owner != defn.ObjectClass && !resolveExternalDefTree(m).isEmpty
      case _ => false
  
@@ -24,7 +25,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
    private def resolveExternalDefTree(sym: Symbol)(using Context): Tree =
      if !sym.defTree.isEmpty then sym.defTree
      else if javalibOverlay.exists(o => o.isShadow(sym) || (sym.is(JavaDefined) && !o.treeFor(sym).isEmpty)) then
-@@ -8099,7 +8115,8 @@
+@@ -8101,7 +8117,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        case (inst: InterpretedInstance, "productElement", (n: Integer) :: Nil) if inst.cls.isClass =>
          val caseFields = inst.cls.asClass.classDenot.paramAccessors.filter(_.is(CaseAccessor))
          Some(inst.fields(caseFields(n).name.toString))
@@ -34,7 +35,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        // `StringBuilder` (built via `newStdlibCollection`'s real host
        // object): `append` is the one method actually specific to it (not
        // shared with the generic `Seq`-based intrinsics below, even though
-@@ -8694,7 +8711,7 @@
+@@ -8696,7 +8713,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          Some((c.charValue to end.charValue))
        case (str: String, "repeat", (n: Integer) :: Nil) => Some(str.repeat(n))
        case (r, "getClass", Nil) if r != null => Some(r.getClass)

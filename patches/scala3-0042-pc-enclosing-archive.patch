@@ -1,7 +1,8 @@
 diff --git a/presentation-compiler/src/main/dotty/tools/pc/PcDefinitionProvider.scala b/presentation-compiler/src/main/dotty/tools/pc/PcDefinitionProvider.scala
+index 444c70018..95ea0478f 100644
 --- a/presentation-compiler/src/main/dotty/tools/pc/PcDefinitionProvider.scala
 +++ b/presentation-compiler/src/main/dotty/tools/pc/PcDefinitionProvider.scala
-@@ -248,7 +248,7 @@
+@@ -248,7 +248,7 @@ class PcDefinitionProvider(
      try
        val file = symbol.associatedFile
        val backedByJavaBase =

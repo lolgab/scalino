@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/core/tasty/TreeUnpickler.scala b/compiler/src/dotty/tools/dotc/core/tasty/TreeUnpickler.scala
-index 16cc83bc13..30fadcb5f0 100644
+index cc5d8ca81..0f974ca9b 100644
 --- a/compiler/src/dotty/tools/dotc/core/tasty/TreeUnpickler.scala
 +++ b/compiler/src/dotty/tools/dotc/core/tasty/TreeUnpickler.scala
 @@ -508,6 +508,25 @@ class TreeUnpickler(reader: TastyReader,

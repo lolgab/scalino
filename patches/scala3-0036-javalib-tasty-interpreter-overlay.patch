@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/core/tasty/DottyUnpickler.scala b/compiler/src/dotty/tools/dotc/core/tasty/DottyUnpickler.scala
-index b043023f3f..72082e02a1 100644
+index 5ca69ef42..ff829d088 100644
 --- a/compiler/src/dotty/tools/dotc/core/tasty/DottyUnpickler.scala
 +++ b/compiler/src/dotty/tools/dotc/core/tasty/DottyUnpickler.scala
 @@ -7,7 +7,8 @@ import Contexts.*, SymDenotations.*,  Decorators.*
@@ -24,7 +24,7 @@ index b043023f3f..72082e02a1 100644
      posUnpicklerOpt: Option[PositionUnpickler],
      commentUnpicklerOpt: Option[CommentUnpickler],
 diff --git a/compiler/src/dotty/tools/dotc/core/tasty/TreeUnpickler.scala b/compiler/src/dotty/tools/dotc/core/tasty/TreeUnpickler.scala
-index 30fadcb5f0..ecd86570a5 100644
+index 0f974ca9b..bc7e9bfb5 100644
 --- a/compiler/src/dotty/tools/dotc/core/tasty/TreeUnpickler.scala
 +++ b/compiler/src/dotty/tools/dotc/core/tasty/TreeUnpickler.scala
 @@ -97,6 +97,33 @@ class TreeUnpickler(reader: TastyReader,
@@ -102,14 +102,14 @@ index 30fadcb5f0..ecd86570a5 100644
            }
          case THIS =>
            ThisType.raw(readType().asInstanceOf[TypeRef])
-@@ -695,13 +738,14 @@ class TreeUnpickler(reader: TastyReader,
+@@ -700,13 +743,14 @@ class TreeUnpickler(reader: TastyReader,
                newSymbol(ctx.owner, name, flags, completer, privateWithin, coord)
          }
        registerSym(start, sym)
 +      if detached && ctx.owner.is(Package) then detachedTops((ctx.owner, sym.name)) = sym
        val annotOwner =
          if sym.owner.isClass then newLocalDummy(sym.owner) else sym.owner
-       sym.annotations = annotFns.map(_(annotOwner))
+       sym.annotations = annotFns.map(_(annotOwner)).toList
        if sym.isOpaqueAlias then sym.setFlag(Deferred)
        val isScala2MacroDefinedInScala3 = flags.is(Macro, butNot = Inline) && flags.is(Erased)
        ctx.owner match {
@@ -118,7 +118,7 @@ index 30fadcb5f0..ecd86570a5 100644
            // Enter all members of classes that are not Scala 2 macros.
            //
            // For `StringContext`, enter `s`, `f` and `raw`
-@@ -997,7 +1041,7 @@ class TreeUnpickler(reader: TastyReader,
+@@ -1006,7 +1050,7 @@ class TreeUnpickler(reader: TastyReader,
              // be missing from the Tasty file. So we check explicitly for that.
              def isCodefined = roots.contains(companion.denot) == seenRoots.contains(companion)
  
@@ -127,7 +127,7 @@ index 30fadcb5f0..ecd86570a5 100644
              TypeDef(readTemplate(using localCtx))
            }
            else {
-@@ -1352,8 +1396,10 @@ class TreeUnpickler(reader: TastyReader,
+@@ -1361,8 +1405,10 @@ class TreeUnpickler(reader: TastyReader,
  
        def completeSelect(name: Name, sig: Signature, target: Name): Select =
          val qual = readTree()
@@ -141,7 +141,7 @@ index 30fadcb5f0..ecd86570a5 100644
              val qualType = qual.tpe.widenIfUnstable
 diff --git a/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala b/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
 new file mode 100644
-index 0000000000..5187f88f8f
+index 000000000..5187f88f8
 --- /dev/null
 +++ b/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
 @@ -0,0 +1,135 @@
@@ -282,7 +282,7 @@ index 0000000000..5187f88f8f
 +      case _ => None
 diff --git a/compiler/src/dotty/tools/dotc/quoted/JavalibOverlay.scala b/compiler/src/dotty/tools/dotc/quoted/JavalibOverlay.scala
 new file mode 100644
-index 0000000000..cf22cfb332
+index 000000000..cf22cfb33
 --- /dev/null
 +++ b/compiler/src/dotty/tools/dotc/quoted/JavalibOverlay.scala
 @@ -0,0 +1,210 @@

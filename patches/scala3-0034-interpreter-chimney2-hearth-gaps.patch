@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/transform/MacroAnnotations.scala b/compiler/src/dotty/tools/dotc/transform/MacroAnnotations.scala
-index 3c8a842794..8c297213c9 100644
+index 3c8a84279..8c297213c 100644
 --- a/compiler/src/dotty/tools/dotc/transform/MacroAnnotations.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/MacroAnnotations.scala
 @@ -13,7 +13,9 @@ import core.MacroClassLoader
@@ -79,7 +79,7 @@ index 3c8a842794..8c297213c9 100644
  
    /** Check that this tree can be added by the macro annotation */
 diff --git a/compiler/src/dotty/tools/dotc/transform/Splicer.scala b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
-index 057bf108d8..6745dd7cf4 100644
+index 8424ea677..4383b9529 100644
 --- a/compiler/src/dotty/tools/dotc/transform/Splicer.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
 @@ -62,7 +62,11 @@ object Splicer {
@@ -95,7 +95,7 @@ index 057bf108d8..6745dd7cf4 100644
      if Thread.currentThread().getName == "scalino-macro" then body
      else
        try macroThread.submit(new Callable[T] { def call(): T = body }).get()
-@@ -472,7 +476,10 @@ object Splicer {
+@@ -493,7 +497,10 @@ object Splicer {
              if Interpreter.debugEnabled then
                Console.err.println(s"[resolveNestedSplices] expr.show=${expr.show} envKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
              val exprImpl = resolve(interpretTree(expr), 8)

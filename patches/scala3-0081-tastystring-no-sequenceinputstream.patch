@@ -1,0 +1,33 @@
+diff --git a/compiler/src/dotty/tools/dotc/quoted/TastyString.scala b/compiler/src/dotty/tools/dotc/quoted/TastyString.scala
+index 24834f12..33e17792 100644
+--- a/compiler/src/dotty/tools/dotc/quoted/TastyString.scala
++++ b/compiler/src/dotty/tools/dotc/quoted/TastyString.scala
+@@ -1,9 +1,6 @@
+ package dotty.tools.dotc.quoted
+ 
+-import java.io.{ByteArrayInputStream, SequenceInputStream}
+-import java.nio.charset.StandardCharsets
+ import java.util.Base64
+-import scala.jdk.CollectionConverters.*
+ 
+ /** Utils for String representation of TASTY */
+ object TastyString {
+@@ -18,14 +15,10 @@ object TastyString {
+   }
+ 
+   /** Decode the List of Strings into TASTY bytes */
+-  def unpickle(strings: List[String]): Array[Byte] = {
+-    val stream = new SequenceInputStream(
+-      strings.map(s => new ByteArrayInputStream(s.getBytes(StandardCharsets.UTF_8))).iterator.asJavaEnumeration
+-    )
+-    val result = Base64.getDecoder().wrap(stream)
+-    try result.readAllBytes()
+-    finally result.close()
+-  }
++  def unpickle(strings: List[String]): Array[Byte] =
++    // Each piece is a slice of one Base64 string, so decoding their concatenation is the same as
++    // decoding them as a stream; Scala Native's javalib has no SequenceInputStream to stream them with.
++    Base64.getDecoder().decode(strings.mkString)
+ 
+   /** Decode the Strings into TASTY bytes */
+   def unpickle(string: String): Array[Byte] =

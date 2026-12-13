@@ -1,7 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index 4c9af23cb..29d2c980c 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -1096,7 +1096,10 @@
+@@ -1096,7 +1096,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
            // type.
            Some(env.updated(b.symbol, rawScrutType))
          case _ =>
@@ -13,7 +14,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
              .map(solved => solved.foldLeft(env)((e, kv) => e.updated(kv._1, kv._2)))
      case QuotePattern(bindings, body, _) =>
        // `case '{ ... } =>` (matching an `Expr[?]` scrutinee structurally --
-@@ -2203,9 +2206,11 @@
+@@ -2204,9 +2207,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     *  solution found for each, not cross-checked for consistency; not
     *  currently needed by any pattern actually hit).
     */
@@ -27,7 +28,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      val result = patType match
        case tr: TypeRef if bindingSyms.contains(tr.symbol) =>
          Some(Map(tr.symbol -> scrutType))
-@@ -2222,7 +2227,7 @@
+@@ -2223,7 +2228,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          scrutType.baseType(pat.tycon.typeSymbol) match
            case st: AppliedType if st.args.size == pat.args.size =>
              pat.args.lazyZip(st.args).foldLeft(Option(Map.empty[Symbol, Type])) { (accOpt, pr) =>
@@ -36,7 +37,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
              }
            case _ => None
        case _ =>
-@@ -4360,7 +4365,14 @@
+@@ -4361,7 +4366,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        t.body.iterator.map(findTemplate(_, target)).collectFirst { case Some(x) => x }
      case vd: ValOrDefDef => findTemplate(vd.rhs, target)
      case Block(stats, expr) => (stats.iterator ++ Iterator.single(expr)).map(findTemplate(_, target)).collectFirst { case Some(t) => t }
@@ -52,7 +53,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
  
    /** `object Foo extends Foo(a, b, ...)` (a common "default instance"
     *  pattern for config-like case classes, e.g. jsoniter-scala's
-@@ -4512,7 +4524,11 @@
+@@ -4513,7 +4525,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      case inst: InterpretedInstance if inst.cls.isClass =>
        val caseCls = inst.cls.asClass.baseClasses.find(_.is(Case)).getOrElse(inst.cls)
        val caseFields = caseCls.asClass.classDenot.paramAccessors.filter(_.is(CaseAccessor))

@@ -1,19 +1,6 @@
-diff --git a/language-server/src/dotty/tools/languageserver/DottyClient.scala b/language-server/src/dotty/tools/languageserver/DottyClient.scala
-deleted file mode 100644
-index c0b7c3c155..0000000000
---- a/language-server/src/dotty/tools/languageserver/DottyClient.scala
-+++ /dev/null
-@@ -1,6 +0,0 @@
--package dotty.tools.languageserver
--
--/**
--  * A `LanguageClient` that regroups all language server features
--  */
--trait DottyClient extends worksheet.WorksheetClient
-\ No newline at end of file
 diff --git a/language-server/src/dotty/tools/languageserver/Lsp.scala b/language-server/src/dotty/tools/languageserver/Lsp.scala
 new file mode 100644
-index 0000000000..91f201b723
+index 000000000..91f201b72
 --- /dev/null
 +++ b/language-server/src/dotty/tools/languageserver/Lsp.scala
 @@ -0,0 +1,956 @@
@@ -973,42 +960,3 @@ index 0000000000..91f201b723
 +    }
 +  }
 +}
-diff --git a/language-server/src/dotty/tools/languageserver/config/ProjectConfig.java b/language-server/src/dotty/tools/languageserver/config/ProjectConfig.java
-deleted file mode 100644
-index e1f55554dc..0000000000
---- a/language-server/src/dotty/tools/languageserver/config/ProjectConfig.java
-+++ /dev/null
-@@ -1,33 +0,0 @@
--package dotty.tools.languageserver.config;
--
--import java.io.File;
--
--import com.fasterxml.jackson.annotation.*;
--
--public class ProjectConfig {
--  public final String id;
--  public final String compilerVersion;
--  public final String[] compilerArguments;
--  public final File[] sourceDirectories;
--  public final File[] dependencyClasspath;
--  public final File classDirectory;
--  public final String[] projectDependencies;
--
--  @JsonCreator
--  public ProjectConfig(
--      @JsonProperty("id") String id,
--      @JsonProperty("compilerVersion") String compilerVersion,
--      @JsonProperty("compilerArguments") String[] compilerArguments,
--      @JsonProperty("sourceDirectories") File[] sourceDirectories,
--      @JsonProperty("dependencyClasspath") File[] dependencyClasspath,
--      @JsonProperty("classDirectory") File classDirectory,
--      @JsonProperty("projectDependencies") String[] projectDependencies) {
--     this.id = id;
--     this.compilerVersion = compilerVersion;
--     this.compilerArguments = compilerArguments;
--     this.sourceDirectories = sourceDirectories;
--     this.dependencyClasspath = dependencyClasspath;
--     this.classDirectory = classDirectory;
--     this.projectDependencies = projectDependencies;
--  }
--}

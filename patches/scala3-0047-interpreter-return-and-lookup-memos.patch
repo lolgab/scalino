@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-index ca1f52c..2b118a1 100644
+index d109b6b0b..a8e14e04d 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 @@ -223,7 +223,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
@@ -133,7 +133,7 @@ index ca1f52c..2b118a1 100644
          if !curatedOwner then None else matchConcreteUnapply0(qual)
        def matchConcreteUnapply0(qual: Tree): Option[Object => Option[List[Object]]] =
            qual.symbol.name.toString.stripSuffix("$") match
-@@ -2509,14 +2559,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -2510,14 +2560,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
          case "List" => Some(source.toList)
          case "Vector" => Some(source.toVector)
          case "Seq" | "IndexedSeq" => Some(source.toSeq)
@@ -151,7 +151,7 @@ index ca1f52c..2b118a1 100644
            else Some(scala.collection.immutable.ArraySeq.unsafeWrapArray(source.toArray))
          case _ => None
      // `moduleClass.name` alone can't tell `scala.collection.mutable.Map`/
-@@ -2527,7 +2577,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -2528,7 +2578,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
      // `mutable.Map.empty` (e.g. `groupBy`'s own real accumulator) hands
      // back something that crashes the moment real code calls a mutation
      // method (`addOne`/`+=`) on it, since it isn't actually `Growable`.
@@ -160,7 +160,7 @@ index ca1f52c..2b118a1 100644
      (moduleClass.name.toString.stripSuffix("$"), fn.name.toString) match
        case ("List", "apply") => Some(elems.toList)
        case ("List", "empty") => Some(Nil)
-@@ -2901,7 +2951,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -2902,7 +2952,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
      // crash seen via `List#partition`'s `super.partition(p)` re-resolving
      // straight back to `List#partition` itself instead of `SeqOps`'s
      // generic default).
@@ -169,7 +169,7 @@ index ca1f52c..2b118a1 100644
      // An abstract `def` implemented by a `val` of some superclass (`protected
      // def XMacroSettings` in `trait Definitions`, `protected val
      // XMacroSettings` in `DefinitionsPlatform`): `overridingSymbol` doesn't
-@@ -3207,7 +3257,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3208,7 +3258,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
      // node wrapping the body to catch it (that wrapping is a later-phase
      // lowering detail, not present in this pre-lowering retained tree), so
      // the method's own call frame has to be the catch point.
@@ -178,7 +178,7 @@ index ca1f52c..2b118a1 100644
      catch case LabeledReturn(label, value) if label == ddef.symbol => value
  
    /** Binds `this` for `owner`'s body -- and, if `value` is one of our own
-@@ -3302,6 +3352,20 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3303,6 +3353,20 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
     *  derivation calls them once per field.
     */
    private val allMemberSymbolsCache = mutable.HashMap.empty[Symbol, List[Symbol]]
@@ -199,7 +199,7 @@ index ca1f52c..2b118a1 100644
    private def allMemberSymbols(s: Symbol)(using Context): List[Symbol] =
      allMemberSymbolsCache.getOrElseUpdate(s, {
        val prefix = if s.isClass then s.asClass.thisType else s.denot.namedType
-@@ -3458,7 +3522,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3459,7 +3523,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
          case ("AtomicReference", Nil) => Some(new java.util.concurrent.atomic.AtomicReference[Object]())
          case ("AtomicReference", v :: Nil) => Some(new java.util.concurrent.atomic.AtomicReference[Object](v))
          case _ => None
@@ -208,7 +208,7 @@ index ca1f52c..2b118a1 100644
        case "scala.collection.mutable.HashMap" | "scala.collection.mutable.Map" =>
          Some(mutable.HashMap.empty[Object, Object])
        case "scala.collection.mutable.ArrayBuffer" | "scala.collection.mutable.Buffer" =>
-@@ -3879,7 +3943,15 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3880,7 +3944,15 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
      case Call(fn, _) => fn.symbol.isConstructor && fn.symbol.owner != defn.ObjectClass
      case _ => false
  
@@ -224,7 +224,7 @@ index ca1f52c..2b118a1 100644
      // `ClassSymbol#rootTree` only ever returns a real tree for a TOP-LEVEL
      // class (its own doc comment says so outright; a `TreeProvider` is only
      // ever wired up for those during TASTy loading) -- for a synthetic LOCAL
-@@ -5918,7 +5990,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -5920,7 +5992,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
          // class -- references `SeqOps.this`). Binding only the concrete
          // class leaves every ancestor `This` unresolved.
          val withParams = bindThis(params.zip(args).foldLeft(emptyEnv)((e, pv) => e.updated(pv._1, pv._2)), inst.cls, inst)

@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-index 2b118a1..c59c987 100644
+index a8e14e04d..251c1a3c8 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 @@ -256,7 +256,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
@@ -11,7 +11,7 @@ index 2b118a1..c59c987 100644
              tree.srcPos)
  
      // `super.foo(...)`: the receiver value is just the same `this` --
-@@ -3322,6 +3322,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3323,6 +3323,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
    private def classNotFound(name: String): ClassNotFoundException =
      new ClassNotFoundException(name) with scala.util.control.NoStackTrace
  
@@ -26,7 +26,7 @@ index 2b118a1..c59c987 100644
    /** An `Env` that also answers `this` lookups for every base class of the receivers bound by
     *  `bindThis`, without one entry per base class. `thisBinds` holds `(class, receiver)`, newest
     *  first. Lookups give the same answer as the eager fill-gaps-only fold this replaces: an
-@@ -3660,7 +3668,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3661,7 +3669,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
              // The outer instance's own enclosing instances (`Type.Ctor1.Bounded` ->
              // `Ctor1` -> `Type` -> `TypeConstructors.this`) are visible too.
              outer match

@@ -1,5 +1,5 @@
 diff --git a/presentation-compiler/src/main/dotty/tools/pc/HoverProvider.scala b/presentation-compiler/src/main/dotty/tools/pc/HoverProvider.scala
-index cae32298..87cbe7c6 100644
+index cae32298f..87cbe7c66 100644
 --- a/presentation-compiler/src/main/dotty/tools/pc/HoverProvider.scala
 +++ b/presentation-compiler/src/main/dotty/tools/pc/HoverProvider.scala
 @@ -119,7 +119,13 @@ object HoverProvider:
@@ -18,7 +18,7 @@ index cae32298..87cbe7c6 100644
        val untpdPath = Interactive.resolveTypedOrUntypedPath(enclosing, pos)(using ctx)
        val derivesClauseSymbolOpt = untpdPath match
 diff --git a/presentation-compiler/src/main/dotty/tools/pc/MetalsInteractive.scala b/presentation-compiler/src/main/dotty/tools/pc/MetalsInteractive.scala
-index c00a45ec..904d1152 100644
+index c00a45ec3..904d11523 100644
 --- a/presentation-compiler/src/main/dotty/tools/pc/MetalsInteractive.scala
 +++ b/presentation-compiler/src/main/dotty/tools/pc/MetalsInteractive.scala
 @@ -107,6 +107,58 @@ object MetalsInteractive:
@@ -107,7 +107,7 @@ index c00a45ec..904d1152 100644
        case NamedArg(name, _) :: Apply(fn, _) :: _ =>
          val funSym = fn.symbol
 diff --git a/presentation-compiler/src/main/dotty/tools/pc/PcSymbolSearch.scala b/presentation-compiler/src/main/dotty/tools/pc/PcSymbolSearch.scala
-index 3f851529..bc58b47b 100644
+index 3f8515292..bc58b47be 100644
 --- a/presentation-compiler/src/main/dotty/tools/pc/PcSymbolSearch.scala
 +++ b/presentation-compiler/src/main/dotty/tools/pc/PcSymbolSearch.scala
 @@ -142,6 +142,15 @@ trait PcSymbolSearch:

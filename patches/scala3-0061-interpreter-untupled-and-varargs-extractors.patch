@@ -1,7 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index c742cb332..4c9af23cb 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -1048,6 +1048,10 @@
+@@ -1048,6 +1048,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      case Ident(nme.WILDCARD) => Some(env)
      case Bind(_, body) => matchPattern(body, scrutinee, bindingSyms).map(_.updated(pat.symbol, scrutinee))
      case Literal(Constant(c)) => if c.asInstanceOf[AnyRef] == scrutinee then Some(env) else None
@@ -12,7 +13,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      case Typed(Ident(nme.WILDCARD), tpt) =>
        if matchesRuntimeType(scrutinee, tpt.tpe) then Some(env) else None
      case Typed(inner, _) => matchPattern(inner, scrutinee, bindingSyms)
-@@ -1796,7 +1800,32 @@
+@@ -1797,7 +1801,32 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        // doesBacktrack(p)`) recurses on the SAME value forever (reached
        // through http4s's `uri"..."` literal macro).
        def bindIdentityExtracted(extracted: Object): Option[List[Object]] =
@@ -46,16 +47,16 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        def genericUserUnapply(t: Tree): Option[Object => Option[List[Object]]] =
          val unapplySym = fun.symbol
          if !unapplySym.exists then None
-@@ -1914,6 +1943,12 @@
-           unapply(scrutinee) match
-             case Some(extracted) if extracted.size == patterns.size =>
+@@ -1917,6 +1946,12 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
                patterns.zip(extracted).foldLeft(Option(env)) { (envOpt, pv) =>
-+                envOpt.flatMap(e => matchPattern(pv._1, pv._2, bindingSyms)(using e))
-+              }
+                 envOpt.flatMap(e => matchPattern(pv._1, pv._2, bindingSyms)(using e))
+               }
 +            // One extracted value for several patterns: a tuple, untupled (`case Right(code, action)`
 +            // on a `Right[(Code, Action)]`, monocle's Focus parser), as `genericUserUnapply` does.
 +            case Some(single :: Nil) if patterns.size > 1 && productElements(single, patterns.size).isDefined =>
 +              patterns.zip(productElements(single, patterns.size).get).foldLeft(Option(env)) { (envOpt, pv) =>
-                 envOpt.flatMap(e => matchPattern(pv._1, pv._2, bindingSyms)(using e))
-               }
++                envOpt.flatMap(e => matchPattern(pv._1, pv._2, bindingSyms)(using e))
++              }
              // `unapplySeq`'s own varargs/`_*` pattern shape (e.g.
+             // `case SomeRegex(_*) =>`, matching a `Regex#unapplySeq`
+             // result): a SINGLE pattern slot that binds the WHOLE

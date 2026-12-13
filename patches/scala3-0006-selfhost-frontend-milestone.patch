@@ -1,6 +1,6 @@
 diff --git a/compiler/src/dotty/tools/dotc/core/SymExtensions.scala b/compiler/src/dotty/tools/dotc/core/SymExtensions.scala
 new file mode 100644
-index 0000000000..e7796f1721
+index 000000000..e7796f172
 --- /dev/null
 +++ b/compiler/src/dotty/tools/dotc/core/SymExtensions.scala
 @@ -0,0 +1,91 @@
@@ -96,7 +96,7 @@ index 0000000000..e7796f1721
 +  end symExtensions
 +}
 diff --git a/compiler/src/dotty/tools/dotc/core/SymUtils.scala b/compiler/src/dotty/tools/dotc/core/SymUtils.scala
-index c439214391..021f579a1c 100644
+index c43921439..021f579a1 100644
 --- a/compiler/src/dotty/tools/dotc/core/SymUtils.scala
 +++ b/compiler/src/dotty/tools/dotc/core/SymUtils.scala
 @@ -18,7 +18,6 @@ import Phases.*
@@ -134,7 +134,7 @@ index c439214391..021f579a1c 100644
      /** The `ConstantType` of a val known to be `isConstrExprFinalVal`.
       *
 diff --git a/compiler/src/dotty/tools/dotc/core/unpickleScala2/Scala2Unpickler.scala b/compiler/src/dotty/tools/dotc/core/unpickleScala2/Scala2Unpickler.scala
-index 07bf41ed1f..c90eaa80e8 100644
+index 07bf41ed1..c90eaa80e 100644
 --- a/compiler/src/dotty/tools/dotc/core/unpickleScala2/Scala2Unpickler.scala
 +++ b/compiler/src/dotty/tools/dotc/core/unpickleScala2/Scala2Unpickler.scala
 @@ -13,7 +13,6 @@ import NameKinds.{Scala2MethodNameKinds, SuperAccessorName, ExpandedName}
@@ -162,30 +162,11 @@ index 07bf41ed1f..c90eaa80e8 100644
          else if args.nonEmpty then
            tycon.safeAppliedTo(EtaExpandIfHK(sym.typeParams, args.map(translateTempPoly)))
          else if (sym.typeParams.nonEmpty) tycon.etaExpand
-diff --git a/compiler/src/dotty/tools/dotc/parsing/Parsers.scala b/compiler/src/dotty/tools/dotc/parsing/Parsers.scala
-index 161275146c..e34d3d4dad 100644
---- a/compiler/src/dotty/tools/dotc/parsing/Parsers.scala
-+++ b/compiler/src/dotty/tools/dotc/parsing/Parsers.scala
-@@ -749,12 +749,12 @@ object Parsers {
-     var possibleColonOffset: Int = -1
- 
-     def testChar(idx: Int, p: Char => Boolean): Boolean = {
--      val txt = source.content
-+      val txt = source.content()
-       idx >= 0 && idx < txt.length && p(txt(idx))
-     }
- 
-     def testChar(idx: Int, c: Char): Boolean = {
--      val txt = source.content
-+      val txt = source.content()
-       idx >= 0 && idx < txt.length && txt(idx) == c
-     }
- 
 diff --git a/compiler/src/dotty/tools/dotc/plugins/Plugin.scala b/compiler/src/dotty/tools/dotc/plugins/Plugin.scala
-index b2a4122bc1..23428b6249 100644
+index 0eaa72f6a..23428b624 100644
 --- a/compiler/src/dotty/tools/dotc/plugins/Plugin.scala
 +++ b/compiler/src/dotty/tools/dotc/plugins/Plugin.scala
-@@ -87,27 +87,27 @@ object Plugin {
+@@ -87,28 +87,27 @@ object Plugin {
  
    /** Create a class loader with the specified locations plus
     *  the loader that loaded the Scala compiler.
@@ -214,6 +195,7 @@ index b2a4122bc1..23428b6249 100644
 +   *  below and docs/findings.md's "Blocker 2"/"frontend-only smoke test"): a plugin must be
 +   *  baked into the same build as dotc itself, not loaded by name at runtime.
     */
+-  @nowarn("msg=Catching NoClassDefFoundError can lead to unexpected behavior") // backwards compat
 -  def load(classname: String, loader: ClassLoader): Try[AnyClass] = {
 -    try
 -      Success[AnyClass](loader.loadClass(classname))
@@ -228,7 +210,7 @@ index b2a4122bc1..23428b6249 100644
  
    /** Load all plugins specified by the arguments.
     *  Each location of `paths` must be a valid plugin archive or exploded archive.
-@@ -201,8 +201,16 @@ object Plugin {
+@@ -202,8 +201,16 @@ object Plugin {
  
    /** Instantiate a plugin class, given the class and
     *  the compiler it is to be used in.
@@ -247,7 +229,7 @@ index b2a4122bc1..23428b6249 100644
  
  class PluginLoadException(val path: String, message: String, cause: Exception | Null) extends Exception(message, cause) {
 diff --git a/compiler/src/dotty/tools/dotc/reporting/WConf.scala b/compiler/src/dotty/tools/dotc/reporting/WConf.scala
-index 80d2ac0fab..efe9a18e86 100644
+index 80d2ac0fa..efe9a18e8 100644
 --- a/compiler/src/dotty/tools/dotc/reporting/WConf.scala
 +++ b/compiler/src/dotty/tools/dotc/reporting/WConf.scala
 @@ -26,10 +26,10 @@ enum MessageFilter:
@@ -266,7 +248,7 @@ index 80d2ac0fab..efe9a18e86 100644
        message match
 diff --git a/compiler/src/dotty/tools/dotc/sbt/DependencyTypes.scala b/compiler/src/dotty/tools/dotc/sbt/DependencyTypes.scala
 new file mode 100644
-index 0000000000..4a738b9fef
+index 000000000..4a738b9fe
 --- /dev/null
 +++ b/compiler/src/dotty/tools/dotc/sbt/DependencyTypes.scala
 @@ -0,0 +1,22 @@
@@ -294,7 +276,7 @@ index 0000000000..4a738b9fef
 +  case Default, PatMatTarget
 diff --git a/compiler/src/dotty/tools/dotc/sbt/interfaces/IncrementalCallback.java b/compiler/src/dotty/tools/dotc/sbt/interfaces/IncrementalCallback.java
 deleted file mode 100644
-index ebdb1b7b24..0000000000
+index ebdb1b7b2..000000000
 --- a/compiler/src/dotty/tools/dotc/sbt/interfaces/IncrementalCallback.java
 +++ /dev/null
 @@ -1,46 +0,0 @@
@@ -346,7 +328,7 @@ index ebdb1b7b24..0000000000
 -}
 diff --git a/compiler/src/dotty/tools/dotc/sbt/interfaces/IncrementalCallback.scala b/compiler/src/dotty/tools/dotc/sbt/interfaces/IncrementalCallback.scala
 new file mode 100644
-index 0000000000..8edbaf1eb6
+index 000000000..8edbaf1eb
 --- /dev/null
 +++ b/compiler/src/dotty/tools/dotc/sbt/interfaces/IncrementalCallback.scala
 @@ -0,0 +1,44 @@
@@ -396,7 +378,7 @@ index 0000000000..8edbaf1eb6
 +}
 diff --git a/compiler/src/dotty/tools/dotc/sbt/interfaces/ProgressCallback.java b/compiler/src/dotty/tools/dotc/sbt/interfaces/ProgressCallback.java
 deleted file mode 100644
-index 39f5ca3996..0000000000
+index 39f5ca399..000000000
 --- a/compiler/src/dotty/tools/dotc/sbt/interfaces/ProgressCallback.java
 +++ /dev/null
 @@ -1,21 +0,0 @@
@@ -423,7 +405,7 @@ index 39f5ca3996..0000000000
 -}
 diff --git a/compiler/src/dotty/tools/dotc/sbt/interfaces/ProgressCallback.scala b/compiler/src/dotty/tools/dotc/sbt/interfaces/ProgressCallback.scala
 new file mode 100644
-index 0000000000..7bfa770c1e
+index 000000000..7bfa770c1
 --- /dev/null
 +++ b/compiler/src/dotty/tools/dotc/sbt/interfaces/ProgressCallback.scala
 @@ -0,0 +1,28 @@
@@ -456,10 +438,10 @@ index 0000000000..7bfa770c1e
 +  def progress(current: Int, total: Int, currPhase: String, nextPhase: String): Boolean = true
 +}
 diff --git a/compiler/src/dotty/tools/dotc/transform/CheckUnused.scala b/compiler/src/dotty/tools/dotc/transform/CheckUnused.scala
-index a7bca31d75..d82596134d 100644
+index e4d81845d..20b6adaa4 100644
 --- a/compiler/src/dotty/tools/dotc/transform/CheckUnused.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/CheckUnused.scala
-@@ -1024,16 +1024,13 @@ object CheckUnused:
+@@ -1023,16 +1023,13 @@ object CheckUnused:
            () // just recurse into args
          else
            if unapplied.exists && unapplied.owner == defn.Quotes_reflectModule then
@@ -485,7 +467,7 @@ index a7bca31d75..d82596134d 100644
  
 diff --git a/compiler/src/dotty/tools/dotc/transform/CollectEntryPoints.scala b/compiler/src/dotty/tools/dotc/transform/CollectEntryPoints.scala
 new file mode 100644
-index 0000000000..6ed2669611
+index 000000000..6ed266961
 --- /dev/null
 +++ b/compiler/src/dotty/tools/dotc/transform/CollectEntryPoints.scala
 @@ -0,0 +1,50 @@
@@ -540,7 +522,7 @@ index 0000000000..6ed2669611
 +  val name: String = "Collect entry points"
 +  val description: String = "collect all entry points and save them in the context"
 diff --git a/compiler/src/dotty/tools/dotc/transform/Constructors.scala b/compiler/src/dotty/tools/dotc/transform/Constructors.scala
-index 984f3061dd..f960caf232 100644
+index 984f3061d..f960caf23 100644
 --- a/compiler/src/dotty/tools/dotc/transform/Constructors.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/Constructors.scala
 @@ -367,10 +367,11 @@ class Constructors extends MiniPhase with IdentityDenotTransformer { thisPhase =
@@ -560,7 +542,7 @@ index 984f3061dd..f960caf232 100644
        }
        else cpy.DefDef(constr)(rhs = Block(finalConstrStats, unitLiteral))
 diff --git a/compiler/src/dotty/tools/dotc/transform/Dependencies.scala b/compiler/src/dotty/tools/dotc/transform/Dependencies.scala
-index 041359f0f8..62da8821cc 100644
+index 041359f0f..62da8821c 100644
 --- a/compiler/src/dotty/tools/dotc/transform/Dependencies.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/Dependencies.scala
 @@ -9,8 +9,6 @@ import collection.mutable.{LinkedHashMap, LinkedHashSet}
@@ -572,21 +554,8 @@ index 041359f0f8..62da8821cc 100644
  /** Exposes the dependencies of the `root` tree in three functions or maps:
   *  `freeVars`, `tracked`, and `logicalOwner`.
   */
-diff --git a/compiler/src/dotty/tools/dotc/transform/InstrumentCoverage.scala b/compiler/src/dotty/tools/dotc/transform/InstrumentCoverage.scala
-index 659d7bb729..bc438a4626 100644
---- a/compiler/src/dotty/tools/dotc/transform/InstrumentCoverage.scala
-+++ b/compiler/src/dotty/tools/dotc/transform/InstrumentCoverage.scala
-@@ -292,7 +292,7 @@ class InstrumentCoverage extends MacroTransform with IdentityDenotTransformer:
-         // +1 to account for the line number starting at 1
-         // the internal line number is 0-base https://github.com/scala/scala3/blob/18ada516a85532524a39a962b2ddecb243c65376/compiler/src/dotty/tools/dotc/util/SourceFile.scala#L173-L176
-         line = pos.line + 1,
--        desc = sourceFile.content.slice(pos.start, pos.end).mkString,
-+        desc = sourceFile.content().slice(pos.start, pos.end).mkString,
-         symbolName = tree.symbol.name.toSimpleName.show,
-         treeName = tree.getClass.getSimpleName,
-         branch,
 diff --git a/compiler/src/dotty/tools/dotc/transform/Memoize.scala b/compiler/src/dotty/tools/dotc/transform/Memoize.scala
-index 0b4d4c7dbf..60e344656e 100644
+index 0b4d4c7db..60e344656 100644
 --- a/compiler/src/dotty/tools/dotc/transform/Memoize.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/Memoize.scala
 @@ -16,8 +16,6 @@ import Flags.*
@@ -613,22 +582,21 @@ index 0b4d4c7dbf..60e344656e 100644
        if sym.isGetter then
          if sym.isConstExprFinalVal then
 diff --git a/compiler/src/dotty/tools/dotc/transform/TreeChecker.scala b/compiler/src/dotty/tools/dotc/transform/TreeChecker.scala
-index e95a3826f0..68aa470837 100644
+index 89b9a28de..9283b5bfd 100644
 --- a/compiler/src/dotty/tools/dotc/transform/TreeChecker.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/TreeChecker.scala
-@@ -26,6 +26,10 @@ import staging.StagingLevel
- import inlines.Inlines.inInlineMethod
+@@ -27,6 +27,9 @@ import inlines.Inlines.inInlineMethod
  import cc.RetainingAnnotation
  
+ import scala.annotation.nowarn
 +import dotty.tools.dotc.core.SymExtensions.symExtensions
 +
 +import scala.util.control.NonFatal
-+
+ 
  /** Run by -Ycheck option after a given phase, this class retypes all syntax trees
   *  and verifies that the type of each tree node so obtained conforms to the type found in the tree node.
-  *  It also performs the following checks:
 diff --git a/compiler/src/dotty/tools/dotc/typer/Implicits.scala b/compiler/src/dotty/tools/dotc/typer/Implicits.scala
-index 04ac34c1a1..34d7a3d71e 100644
+index f559513eb..38bd9f693 100644
 --- a/compiler/src/dotty/tools/dotc/typer/Implicits.scala
 +++ b/compiler/src/dotty/tools/dotc/typer/Implicits.scala
 @@ -2,7 +2,6 @@ package dotty.tools
@@ -637,9 +605,9 @@ index 04ac34c1a1..34d7a3d71e 100644
  
 -import backend.sjs.JSDefinitions
  import core.*
- import ast.{TreeTypeMap, untpd, tpd}
+ import ast.{TreeTypeMap, tpd, untpd}
  import util.Spans.*
-@@ -736,8 +735,10 @@ trait ImplicitRunInfo:
+@@ -737,8 +736,10 @@ trait ImplicitRunInfo:
              // `A | Unit` to `js.UndefOrOps[A]`. To keep this conversion in scope
              // in Scala 3, where we re-interpret `js.|` as a real union, we inject
              // it in the scope of `Unit`.
@@ -653,7 +621,7 @@ index 04ac34c1a1..34d7a3d71e 100644
              if sym.isClass then
                for p <- t.parents do companions ++= iscopeRefs(p)
 diff --git a/compiler/src/dotty/tools/dotc/typer/ImportSuggestions.scala b/compiler/src/dotty/tools/dotc/typer/ImportSuggestions.scala
-index fcc8b3f32e..30330d3a9a 100644
+index fcc8b3f32..30330d3a9 100644
 --- a/compiler/src/dotty/tools/dotc/typer/ImportSuggestions.scala
 +++ b/compiler/src/dotty/tools/dotc/typer/ImportSuggestions.scala
 @@ -2,7 +2,6 @@ package dotty.tools
@@ -739,21 +707,8 @@ index fcc8b3f32e..30330d3a9a 100644
        reduceTimeBudget(((System.currentTimeMillis() - start) min Int.MaxValue).toInt)
    end importSuggestions
  
-diff --git a/compiler/src/dotty/tools/dotc/typer/Migrations.scala b/compiler/src/dotty/tools/dotc/typer/Migrations.scala
-index 7b8708560c..13d2e834de 100644
---- a/compiler/src/dotty/tools/dotc/typer/Migrations.scala
-+++ b/compiler/src/dotty/tools/dotc/typer/Migrations.scala
-@@ -167,7 +167,7 @@ trait Migrations:
-     val ptSpan = pt.args.head.span
-     ptSpan.exists
-     && tree.span.exists
--    && ctx.source.content
-+    && ctx.source.content()
-       .slice(tree.span.end, ptSpan.start)
-       .exists(_ == '(')
- 
 diff --git a/compiler/src/dotty/tools/dotc/typer/Synthesizer.scala b/compiler/src/dotty/tools/dotc/typer/Synthesizer.scala
-index a3f89506ff..308b04ed96 100644
+index a3f89506f..308b04ed9 100644
 --- a/compiler/src/dotty/tools/dotc/typer/Synthesizer.scala
 +++ b/compiler/src/dotty/tools/dotc/typer/Synthesizer.scala
 @@ -19,7 +19,7 @@ import ast.tpd
@@ -766,7 +721,7 @@ index a3f89506ff..308b04ed96 100644
  
  /** Synthesize terms for special classes */
 diff --git a/compiler/src/dotty/tools/dotc/typer/Typer.scala b/compiler/src/dotty/tools/dotc/typer/Typer.scala
-index 968a994dcd..2a7fc1e6ac 100644
+index 41705ff88..0b3d05824 100644
 --- a/compiler/src/dotty/tools/dotc/typer/Typer.scala
 +++ b/compiler/src/dotty/tools/dotc/typer/Typer.scala
 @@ -2,7 +2,6 @@ package dotty.tools
@@ -790,34 +745,34 @@ index 968a994dcd..2a7fc1e6ac 100644
                // Just like Scala2Unpickler reinterprets Scala.js pseudo-unions
                // as real union types, we want references to `A | B` in sources
                // to be typed as a real union even if `js.|` has been imported,
-diff --git a/compiler/src/dotty/tools/dotc/util/Signatures.scala b/compiler/src/dotty/tools/dotc/util/Signatures.scala
-index dc0f9baade..7352393080 100644
---- a/compiler/src/dotty/tools/dotc/util/Signatures.scala
-+++ b/compiler/src/dotty/tools/dotc/util/Signatures.scala
-@@ -296,7 +296,7 @@ object Signatures {
-     for
-       previousArg <- untpdArgs.lift(previousArgIndex)
-       nextArg = untpdArgs.lift(previousArgIndex + 1)
--      text = ctx.source.content.slice(previousArg.span.end - 1, nextArg.map(_.span.start).getOrElse(span.end))
-+      text = ctx.source.content().slice(previousArg.span.end - 1, nextArg.map(_.span.start).getOrElse(span.end))
-       commaIndex = text.indexOf(',')
-       if commaIndex != -1
-     yield
+diff --git a/compiler/src/dotty/tools/dotc/util/SourceFile.scala b/compiler/src/dotty/tools/dotc/util/SourceFile.scala
+index 24e9d2ba7..de3975228 100644
+--- a/compiler/src/dotty/tools/dotc/util/SourceFile.scala
++++ b/compiler/src/dotty/tools/dotc/util/SourceFile.scala
+@@ -214,7 +214,7 @@ class SourceFile (val file: AbstractFile | Null, sourceRoot: AbstractFile, codec
+ 
+   /** The content of the line containing position `offset` */
+   def lineContent(offset: Int): String =
+-    textContent.substring(startOfLine(offset), nextLine(offset))
++    textContent().substring(startOfLine(offset), nextLine(offset))
+ 
+   /** The column corresponding to `offset`, starting at 0 */
+   def column(offset: Int): Int = {
 diff --git a/compiler/src/dotty/tools/dotc/util/SourcePosition.scala b/compiler/src/dotty/tools/dotc/util/SourcePosition.scala
-index e7ad54d6ce..c86b03863f 100644
+index a631fbc02..60855a5f5 100644
 --- a/compiler/src/dotty/tools/dotc/util/SourcePosition.scala
 +++ b/compiler/src/dotty/tools/dotc/util/SourcePosition.scala
 @@ -34,7 +34,7 @@ extends SrcPos, interfaces.SourcePosition, Showable:
  
-   /** Extracts the lines from the underlying source file as `Array[Char]`*/
-   def linesSlice: Array[Char] =
--    source.content.slice(source.startOfLine(start), source.nextLine(end))
-+    source.content().slice(source.startOfLine(start), source.nextLine(end))
+   /** Extracts the lines from the underlying source file as a `String`*/
+   def linesSlice: String =
+-    source.textContent.substring(source.startOfLine(start), source.nextLine(end))
++    source.textContent().substring(source.startOfLine(start), source.nextLine(end))
  
    /** The lines of the position */
    def lines: Range = {
 diff --git a/compiler/src/dotty/tools/io/Path.scala b/compiler/src/dotty/tools/io/Path.scala
-index 02d4deeb4b..a34f7891c3 100644
+index 02d4deeb4..a34f7891c 100644
 --- a/compiler/src/dotty/tools/io/Path.scala
 +++ b/compiler/src/dotty/tools/io/Path.scala
 @@ -6,7 +6,7 @@
@@ -841,7 +796,7 @@ index 02d4deeb4b..a34f7891c3 100644
     *  the type of the new component implies the type of the result.
 diff --git a/interfaces/src/dotty/tools/dotc/interfaces/AbstractFile.java b/interfaces/src/dotty/tools/dotc/interfaces/AbstractFile.java
 deleted file mode 100644
-index 286e7b2cf5..0000000000
+index 286e7b2cf..000000000
 --- a/interfaces/src/dotty/tools/dotc/interfaces/AbstractFile.java
 +++ /dev/null
 @@ -1,24 +0,0 @@
@@ -871,7 +826,7 @@ index 286e7b2cf5..0000000000
 -}
 diff --git a/interfaces/src/dotty/tools/dotc/interfaces/AbstractFile.scala b/interfaces/src/dotty/tools/dotc/interfaces/AbstractFile.scala
 new file mode 100644
-index 0000000000..51d3195029
+index 000000000..51d319502
 --- /dev/null
 +++ b/interfaces/src/dotty/tools/dotc/interfaces/AbstractFile.scala
 @@ -0,0 +1,32 @@
@@ -911,7 +866,7 @@ diff --git a/interfaces/src/dotty/tools/dotc/interfaces/CompilerCallback.java b/
 similarity index 75%
 rename from interfaces/src/dotty/tools/dotc/interfaces/CompilerCallback.java
 rename to interfaces/src/dotty/tools/dotc/interfaces/CompilerCallback.scala
-index 25696f7404..f06fcc3872 100644
+index 25696f740..f06fcc387 100644
 --- a/interfaces/src/dotty/tools/dotc/interfaces/CompilerCallback.java
 +++ b/interfaces/src/dotty/tools/dotc/interfaces/CompilerCallback.scala
 @@ -1,4 +1,4 @@
@@ -951,7 +906,7 @@ diff --git a/interfaces/src/dotty/tools/dotc/interfaces/Diagnostic.java b/interf
 similarity index 57%
 rename from interfaces/src/dotty/tools/dotc/interfaces/Diagnostic.java
 rename to interfaces/src/dotty/tools/dotc/interfaces/Diagnostic.scala
-index 19878a2fa1..be959fb154 100644
+index 19878a2fa..be959fb15 100644
 --- a/interfaces/src/dotty/tools/dotc/interfaces/Diagnostic.java
 +++ b/interfaces/src/dotty/tools/dotc/interfaces/Diagnostic.scala
 @@ -1,7 +1,6 @@
@@ -1002,7 +957,7 @@ index 19878a2fa1..be959fb154 100644
  }
 diff --git a/interfaces/src/dotty/tools/dotc/interfaces/DiagnosticRelatedInformation.java b/interfaces/src/dotty/tools/dotc/interfaces/DiagnosticRelatedInformation.java
 deleted file mode 100644
-index 3ebea03f43..0000000000
+index 3ebea03f4..000000000
 --- a/interfaces/src/dotty/tools/dotc/interfaces/DiagnosticRelatedInformation.java
 +++ /dev/null
 @@ -1,6 +0,0 @@
@@ -1014,7 +969,7 @@ index 3ebea03f43..0000000000
 -}
 diff --git a/interfaces/src/dotty/tools/dotc/interfaces/DiagnosticRelatedInformation.scala b/interfaces/src/dotty/tools/dotc/interfaces/DiagnosticRelatedInformation.scala
 new file mode 100644
-index 0000000000..5e8c3934e4
+index 000000000..5e8c3934e
 --- /dev/null
 +++ b/interfaces/src/dotty/tools/dotc/interfaces/DiagnosticRelatedInformation.scala
 @@ -0,0 +1,7 @@
@@ -1029,7 +984,7 @@ diff --git a/interfaces/src/dotty/tools/dotc/interfaces/ReporterResult.java b/in
 similarity index 61%
 rename from interfaces/src/dotty/tools/dotc/interfaces/ReporterResult.java
 rename to interfaces/src/dotty/tools/dotc/interfaces/ReporterResult.scala
-index f75519db2d..46dedca48f 100644
+index f75519db2..46dedca48 100644
 --- a/interfaces/src/dotty/tools/dotc/interfaces/ReporterResult.java
 +++ b/interfaces/src/dotty/tools/dotc/interfaces/ReporterResult.scala
 @@ -1,18 +1,20 @@
@@ -1063,7 +1018,7 @@ diff --git a/interfaces/src/dotty/tools/dotc/interfaces/SimpleReporter.java b/in
 similarity index 67%
 rename from interfaces/src/dotty/tools/dotc/interfaces/SimpleReporter.java
 rename to interfaces/src/dotty/tools/dotc/interfaces/SimpleReporter.scala
-index f4c80c0cf9..50787bfbfb 100644
+index f4c80c0cf..50787bfbf 100644
 --- a/interfaces/src/dotty/tools/dotc/interfaces/SimpleReporter.java
 +++ b/interfaces/src/dotty/tools/dotc/interfaces/SimpleReporter.scala
 @@ -1,4 +1,4 @@
@@ -1087,35 +1042,57 @@ index f4c80c0cf9..50787bfbfb 100644
 -  void report(Diagnostic diag);
 +  def report(diag: Diagnostic): Unit
  }
-diff --git a/interfaces/src/dotty/tools/dotc/interfaces/SourceFile.java b/interfaces/src/dotty/tools/dotc/interfaces/SourceFile.scala
-similarity index 52%
-rename from interfaces/src/dotty/tools/dotc/interfaces/SourceFile.java
-rename to interfaces/src/dotty/tools/dotc/interfaces/SourceFile.scala
-index 6c72a5125b..1f1bb37d50 100644
+diff --git a/interfaces/src/dotty/tools/dotc/interfaces/SourceFile.java b/interfaces/src/dotty/tools/dotc/interfaces/SourceFile.java
+deleted file mode 100644
+index bc8187851..000000000
 --- a/interfaces/src/dotty/tools/dotc/interfaces/SourceFile.java
-+++ b/interfaces/src/dotty/tools/dotc/interfaces/SourceFile.scala
-@@ -1,11 +1,13 @@
++++ /dev/null
+@@ -1,18 +0,0 @@
 -package dotty.tools.dotc.interfaces;
+-
+-/** A source file.
+- *
+- *  User code should not implement this interface, but it may have to
+- *  manipulate objects of this type.
+- */
+-public interface SourceFile extends AbstractFile {
+-  /** @return The content of this file as seen by the compiler.
+-   *  @deprecated This method is less efficient than `textContent` given the compiler implementation. */
+-  @Deprecated(since="3.10")
+-  char[] content();
+-
+-  /** @return The text contents of this file as seen by the compiler. */
+-  default String textContent() {
+-    return new String(content());
+-  }
+-}
+diff --git a/interfaces/src/dotty/tools/dotc/interfaces/SourceFile.scala b/interfaces/src/dotty/tools/dotc/interfaces/SourceFile.scala
+new file mode 100644
+index 000000000..45ebda573
+--- /dev/null
++++ b/interfaces/src/dotty/tools/dotc/interfaces/SourceFile.scala
+@@ -0,0 +1,16 @@
 +package dotty.tools.dotc.interfaces
- 
- /** A source file.
-  *
-  *  User code should not implement this interface, but it may have to
-  *  manipulate objects of this type.
++
++/** A source file.
++ *
++ *  User code should not implement this interface, but it may have to
++ *  manipulate objects of this type.
 + *
 + *  Ported from `SourceFile.java` -- see AbstractFile.scala's doc comment.
-  */
--public interface SourceFile extends AbstractFile {
++ */
 +trait SourceFile extends AbstractFile {
-   /** @return The content of this file as seen by the compiler. */
--  char[] content();
++  /** @return The content of this file as seen by the compiler. */
 +  def content(): Array[Char]
- }
++
++  /** @return The text contents of this file as seen by the compiler. */
++  def textContent(): String = new String(content())
++}
 diff --git a/interfaces/src/dotty/tools/dotc/interfaces/SourcePosition.java b/interfaces/src/dotty/tools/dotc/interfaces/SourcePosition.scala
 similarity index 72%
 rename from interfaces/src/dotty/tools/dotc/interfaces/SourcePosition.java
 rename to interfaces/src/dotty/tools/dotc/interfaces/SourcePosition.scala
-index 8e0d1c5a2e..c29f3cf6c3 100644
+index 8e0d1c5a2..c29f3cf6c 100644
 --- a/interfaces/src/dotty/tools/dotc/interfaces/SourcePosition.java
 +++ b/interfaces/src/dotty/tools/dotc/interfaces/SourcePosition.scala
 @@ -1,4 +1,4 @@

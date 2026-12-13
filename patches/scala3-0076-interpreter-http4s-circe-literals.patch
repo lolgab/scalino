@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala b/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
-index 2f40787..99cb371 100644
+index 2f407874a..99cb37101 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
 @@ -209,8 +209,14 @@ object HostValueCalls:
@@ -30,7 +30,7 @@ index 2f40787..99cb371 100644
 +      case "doubleValue" => Some(java.lang.Double.valueOf(n.doubleValue))
        case _ => None
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-index ab13343..404cbdc 100644
+index f59e52cd4..300962144 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 @@ -501,6 +501,12 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
@@ -46,7 +46,7 @@ index ab13343..404cbdc 100644
        // `Call`'s own extractor discards any `TypeApply` type arguments
        // (`Call0`'s `case TypeApply(Call0(fn, argss), _) => Some((fn, argss))`)
        // -- walk the ORIGINAL tree (before that extraction) to recover them,
-@@ -2658,7 +2664,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -2659,7 +2665,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     *  that can't be decided this way (traits, unknown classes, no reflection).
     */
    private def hostClassTest(v: Object, cls: Symbol)(using Context): Option[Boolean] =
@@ -62,7 +62,7 @@ index ab13343..404cbdc 100644
      else if v.isInstanceOf[InterpretedInstance] || v.isInstanceOf[ModuleValue] then None
      else
        val target = flatClassName(cls)
-@@ -2898,9 +2911,20 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -2899,9 +2912,20 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     *  position (`args.head`, `args(1)`, ...) need the survivors to stay in
     *  their original relative order, which a plain `filterNot` also preserves.
     */
@@ -84,7 +84,7 @@ index ab13343..404cbdc 100644
      else
        // Shouldn't normally happen (dotc emits one arg slot per formal param),
        // but fall back to positional truncation rather than crash outright.
-@@ -3142,6 +3166,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -3143,6 +3167,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
              Some(if isMutableModule then scala.collection.mutable.ArraySeq.make(a) else scala.collection.immutable.ArraySeq.unsafeWrapArray(a))
            case _ => None
        case ("Array", "apply") => Some(elems.toArray)
@@ -94,7 +94,7 @@ index ab13343..404cbdc 100644
        case (name, "from") =>
          // `List.from(xs)`/`Vector.from(xs)`/etc: `xs` can be a real host
          // `Seq`/`Option`, a `::`/`Nil` chain built by INTERPRETING real
-@@ -3241,6 +3268,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -3242,6 +3269,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        args match
          case (a: Array[Byte]) :: Nil => Some(java.nio.ByteBuffer.wrap(a))
          case _ => None
@@ -109,7 +109,7 @@ index ab13343..404cbdc 100644
      // `Charset.forName("US-ASCII")` (scodec's `asciiBytes"..."`): a real, host charset.
      else if fn.name.toString == "forName" && fn.owner.name.toString.stripSuffix("$") == "Charset" && fn.owner.is(JavaDefined) then
        args match
-@@ -3276,6 +3311,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -3277,6 +3312,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        args match
          case (a: FakeInstant) :: (b: FakeInstant) :: Nil => Some(FakeDuration(b.nanos - a.nanos))
          case _ => None
@@ -121,7 +121,7 @@ index ab13343..404cbdc 100644
      else if fn.owner.is(JavaDefined) && fn.owner.name.toString.stripSuffix("$") == "System" && fn.name.toString == "nanoTime" then
        Some(java.lang.Long.valueOf(System.nanoTime()))
      else if fn.owner.is(JavaDefined) && fn.owner.name.toString.stripSuffix("$") == "System" && fn.name.toString == "currentTimeMillis" then
-@@ -3432,6 +3472,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -3433,6 +3473,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          case ("Long", "parseLong", (s: String) :: Nil) => Some(java.lang.Long.valueOf(java.lang.Long.parseLong(s)))
          case ("Long", "parseLong", (s: String) :: (radix: Integer) :: Nil) => Some(java.lang.Long.valueOf(java.lang.Long.parseLong(s, radix)))
          case ("Long", "compare", (x: java.lang.Long) :: (y: java.lang.Long) :: Nil) => Some(Int.box(java.lang.Long.compare(x, y)))
@@ -132,7 +132,7 @@ index ab13343..404cbdc 100644
          case (o, n, as) =>
            throw new StopInterpretation(em"Interpreter (own implementation): java.lang.$o.$n has no intrinsic for argument classes ${as.map(a => if a == null then "null" else a.getClass.getName).mkString(", ")}", pos)
      // `java.util.regex.Pattern.compile`/`.quote`: real JDK-native statics
-@@ -3578,7 +3622,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -3579,7 +3623,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
                // literal macro validating via a real, interpreted
                // `cats.Eval` trampoline) -- same reasoning `callUserDefDef`
                // already uses `inst.outerEnv` for method bodies for.
@@ -141,7 +141,7 @@ index ab13343..404cbdc 100644
              // A value class's (`extends AnyVal`) own primary-constructor
              // param accessor (e.g. `RichInt#self`): such an instance is
              // never wrapped in an `InterpretedInstance` (it's represented
-@@ -3624,7 +3668,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -3625,7 +3669,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
            // argument under the parameter's name when the instance was built.
            receiver match
              case inst: InterpretedInstance if inst.fields.contains(fn.name.toString) =>
@@ -150,7 +150,7 @@ index ab13343..404cbdc 100644
              case _ =>
                // `fn` resolved to an ABSTRACT declaration (e.g. a trait
                // method, since the call is statically typed against the
-@@ -4022,7 +4066,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -4023,7 +4067,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      // subject to the same simplification).
      // `java.util.Random`/`java.security.SecureRandom`: real host objects, as their javalib bodies
      // read the OS's entropy natively (circe's `json"..."` literal draws its placeholders from one).
@@ -162,7 +162,7 @@ index ab13343..404cbdc 100644
      if ownerName == "java.security.SecureRandom" || ownerName == "java.util.Random" then
        val args = rawArgs.map(interpretTree)
        (ownerName, args) match
-@@ -4030,6 +4077,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -4031,6 +4078,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          case ("java.util.Random", Nil) => Some(new java.util.Random())
          case ("java.util.Random", (seed: java.lang.Long) :: Nil) => Some(new java.util.Random(seed.longValue))
          case _ => None
@@ -171,7 +171,7 @@ index ab13343..404cbdc 100644
      else if fn.owner == defn.SomeClass then
        rawArgs.filterNot(_.isEmpty) match
          case v :: Nil => Some(Some(interpretTree(v)))
-@@ -7501,6 +7550,19 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -7503,6 +7552,19 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          Some(Integer.valueOf(target.asInstanceOf[ReflectedJdkVersion].feature))
        case "XmacroSettings" if args.isEmpty =>
          Some(ctx.settings.XmacroSettings.value)
@@ -191,7 +191,7 @@ index ab13343..404cbdc 100644
        case _ =>
          val reflectCls = defn.QuotesClass.info.member(typeName("reflectModule")).symbol
          val owners = defn.QuotesClass :: (if reflectCls.exists then reflectCls :: reflectCls.info.decls.toList.filter(_.isClass) else Nil)
-@@ -7803,6 +7865,17 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -7805,6 +7867,17 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        case (a: java.util.concurrent.atomic.AtomicBoolean, "getAndSet", (v: java.lang.Boolean) :: Nil) => Some(java.lang.Boolean.valueOf(a.getAndSet(v)))
        case (a: java.util.concurrent.atomic.AtomicBoolean, "compareAndSet", (e: java.lang.Boolean) :: (v: java.lang.Boolean) :: Nil) => Some(java.lang.Boolean.valueOf(a.compareAndSet(e, v)))
        case (a: java.util.concurrent.atomic.AtomicReference[Object @unchecked], "get", Nil) => Some(a.get())
@@ -209,7 +209,7 @@ index ab13343..404cbdc 100644
        case (a: java.util.concurrent.atomic.AtomicReference[Object @unchecked], "set", v :: Nil) => a.set(v); Some(().asInstanceOf[Object])
        // A lambda SAM-converted to `Ordering`/`Comparator` is a bare closure here.
        case (f: Function2[Object @unchecked, Object @unchecked, Object @unchecked] @unchecked, "compare", x :: y :: Nil) => Some(f(x, y))
-@@ -7836,6 +7909,31 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -7838,6 +7911,31 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        case (cs: java.nio.charset.Charset, "newEncoder", Nil) => Some(cs.newEncoder())
        case (cs: java.nio.charset.Charset, "newDecoder", Nil) => Some(cs.newDecoder())
        case (cs: java.nio.charset.Charset, "name", Nil) => Some(cs.name())
@@ -241,7 +241,7 @@ index ab13343..404cbdc 100644
        case (e: java.nio.charset.CharsetEncoder, "encode", (cb: java.nio.CharBuffer) :: Nil) => Some(e.encode(cb))
        case (e: java.nio.charset.CharsetDecoder, "decode", (bb: java.nio.ByteBuffer) :: Nil) => Some(e.decode(bb))
        case (bb: java.nio.ByteBuffer, "remaining", Nil) => Some(Int.box(bb.remaining()))
-@@ -8745,6 +8843,13 @@ private def codeJarName(c: Class[?]): String =
+@@ -8747,6 +8845,13 @@ private def codeJarName(c: Class[?]): String =
  final case class FakeInstant(nanos: Long)
  final case class FakeDuration(nanos: Long)
  

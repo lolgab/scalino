@@ -11,5 +11,5 @@ package scala.scalanative.nir
 // file's SCALA_NATIVE_VERSION/SCALA_VERSION ever changes.
 object ScalaNativeBuildInfo {
   val version: String = "0.5.13-SNAPSHOT"
-  val scalaVersion: String = "3.10.0"
+  val scalaVersion: String = "3.10.1"
 }

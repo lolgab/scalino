@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/backend/sjs/JSCodeGen.scala b/compiler/src/dotty/tools/backend/sjs/JSCodeGen.scala
-index b8f0a763f8..a130a7d16c 100644
+index df6f73e43..44f443618 100644
 --- a/compiler/src/dotty/tools/backend/sjs/JSCodeGen.scala
 +++ b/compiler/src/dotty/tools/backend/sjs/JSCodeGen.scala
 @@ -305,7 +305,9 @@ class JSCodeGen()(using genCtx: Context) {
@@ -14,7 +14,7 @@ index b8f0a763f8..a130a7d16c 100644
        val generatedCaseInsensitiveNames =
          generatedClasses.map(caseInsensitiveNameOf).toSet
 diff --git a/compiler/src/dotty/tools/backend/sjs/ScopedVar.scala b/compiler/src/dotty/tools/backend/sjs/ScopedVar.scala
-index 42e859f582..6520f321ae 100644
+index 42e859f58..6520f321a 100644
 --- a/compiler/src/dotty/tools/backend/sjs/ScopedVar.scala
 +++ b/compiler/src/dotty/tools/backend/sjs/ScopedVar.scala
 @@ -11,7 +11,7 @@ final class ScopedVar[A <: AnyRef] private (init: A | Null, internal: Boolean) {
@@ -27,7 +27,7 @@ index 42e859f582..6520f321ae 100644
    def :=(newValue: A): Assignment[A] = new Assignment(this, newValue)
  
 diff --git a/compiler/src/dotty/tools/dotc/core/SymUtils.scala b/compiler/src/dotty/tools/dotc/core/SymUtils.scala
-index 021f579a1c..c439214391 100644
+index 021f579a1..c43921439 100644
 --- a/compiler/src/dotty/tools/dotc/core/SymUtils.scala
 +++ b/compiler/src/dotty/tools/dotc/core/SymUtils.scala
 @@ -18,6 +18,7 @@ import Phases.*
@@ -65,7 +65,7 @@ index 021f579a1c..c439214391 100644
      /** The `ConstantType` of a val known to be `isConstrExprFinalVal`.
       *
 diff --git a/compiler/src/dotty/tools/dotc/core/unpickleScala2/Scala2Unpickler.scala b/compiler/src/dotty/tools/dotc/core/unpickleScala2/Scala2Unpickler.scala
-index c90eaa80e8..07bf41ed1f 100644
+index c90eaa80e..07bf41ed1 100644
 --- a/compiler/src/dotty/tools/dotc/core/unpickleScala2/Scala2Unpickler.scala
 +++ b/compiler/src/dotty/tools/dotc/core/unpickleScala2/Scala2Unpickler.scala
 @@ -13,6 +13,7 @@ import NameKinds.{Scala2MethodNameKinds, SuperAccessorName, ExpandedName}
@@ -94,7 +94,7 @@ index c90eaa80e8..07bf41ed1f 100644
            tycon.safeAppliedTo(EtaExpandIfHK(sym.typeParams, args.map(translateTempPoly)))
          else if (sym.typeParams.nonEmpty) tycon.etaExpand
 diff --git a/compiler/src/dotty/tools/dotc/transform/Constructors.scala b/compiler/src/dotty/tools/dotc/transform/Constructors.scala
-index f960caf232..984f3061dd 100644
+index f960caf23..984f3061d 100644
 --- a/compiler/src/dotty/tools/dotc/transform/Constructors.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/Constructors.scala
 @@ -367,11 +367,10 @@ class Constructors extends MiniPhase with IdentityDenotTransformer { thisPhase =
@@ -114,7 +114,7 @@ index f960caf232..984f3061dd 100644
        }
        else cpy.DefDef(constr)(rhs = Block(finalConstrStats, unitLiteral))
 diff --git a/compiler/src/dotty/tools/dotc/transform/Memoize.scala b/compiler/src/dotty/tools/dotc/transform/Memoize.scala
-index 60e344656e..0b4d4c7dbf 100644
+index 60e344656..0b4d4c7db 100644
 --- a/compiler/src/dotty/tools/dotc/transform/Memoize.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/Memoize.scala
 @@ -16,6 +16,8 @@ import Flags.*
@@ -141,7 +141,7 @@ index 60e344656e..0b4d4c7dbf 100644
        if sym.isGetter then
          if sym.isConstExprFinalVal then
 diff --git a/compiler/src/dotty/tools/dotc/transform/sjs/JUnitBootstrappers.scala b/compiler/src/dotty/tools/dotc/transform/sjs/JUnitBootstrappers.scala
-index b7a179ac75..e8973770df 100644
+index b7a179ac7..e8973770d 100644
 --- a/compiler/src/dotty/tools/dotc/transform/sjs/JUnitBootstrappers.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/sjs/JUnitBootstrappers.scala
 @@ -173,7 +173,8 @@ class JUnitBootstrappers extends MiniPhase {
@@ -155,7 +155,7 @@ index b7a179ac75..e8973770df 100644
      ClassDef(classSym, constr, defs)
    }
 diff --git a/compiler/src/dotty/tools/dotc/typer/Implicits.scala b/compiler/src/dotty/tools/dotc/typer/Implicits.scala
-index 34d7a3d71e..04ac34c1a1 100644
+index 38bd9f693..f559513eb 100644
 --- a/compiler/src/dotty/tools/dotc/typer/Implicits.scala
 +++ b/compiler/src/dotty/tools/dotc/typer/Implicits.scala
 @@ -2,6 +2,7 @@ package dotty.tools
@@ -164,9 +164,9 @@ index 34d7a3d71e..04ac34c1a1 100644
  
 +import backend.sjs.JSDefinitions
  import core.*
- import ast.{TreeTypeMap, untpd, tpd}
+ import ast.{TreeTypeMap, tpd, untpd}
  import util.Spans.*
-@@ -735,10 +736,8 @@ trait ImplicitRunInfo:
+@@ -736,10 +737,8 @@ trait ImplicitRunInfo:
              // `A | Unit` to `js.UndefOrOps[A]`. To keep this conversion in scope
              // in Scala 3, where we re-interpret `js.|` as a real union, we inject
              // it in the scope of `Unit`.
@@ -180,7 +180,7 @@ index 34d7a3d71e..04ac34c1a1 100644
              if sym.isClass then
                for p <- t.parents do companions ++= iscopeRefs(p)
 diff --git a/compiler/src/dotty/tools/dotc/typer/ImportSuggestions.scala b/compiler/src/dotty/tools/dotc/typer/ImportSuggestions.scala
-index 30330d3a9a..e01627ccf6 100644
+index 30330d3a9..e01627ccf 100644
 --- a/compiler/src/dotty/tools/dotc/typer/ImportSuggestions.scala
 +++ b/compiler/src/dotty/tools/dotc/typer/ImportSuggestions.scala
 @@ -2,6 +2,7 @@ package dotty.tools
@@ -206,7 +206,7 @@ index 30330d3a9a..e01627ccf6 100644
  
      def nestedRoots(site: Type, parentSymbols: Set[Symbol])(using Context): List[Symbol] =
 diff --git a/compiler/src/dotty/tools/dotc/typer/Typer.scala b/compiler/src/dotty/tools/dotc/typer/Typer.scala
-index 2a7fc1e6ac..968a994dcd 100644
+index 0b3d05824..41705ff88 100644
 --- a/compiler/src/dotty/tools/dotc/typer/Typer.scala
 +++ b/compiler/src/dotty/tools/dotc/typer/Typer.scala
 @@ -2,6 +2,7 @@ package dotty.tools

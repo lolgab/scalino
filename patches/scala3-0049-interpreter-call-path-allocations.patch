@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-index c59c987..dec8299 100644
+index 251c1a3c8..b1847e72b 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 @@ -181,7 +181,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
@@ -135,7 +135,7 @@ index c59c987..dec8299 100644
            else (receiver, fn) match
              case (inst: InterpretedInstance, sel: Select) =>
                val argCount = rawArgs.size
-@@ -2459,16 +2462,29 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -2460,16 +2463,29 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
      val args = rawArgs.filterNot(_.isEmpty)
      val paramInfos = if fn.exists then flattenParamInfos(fn.info) else Nil
      if paramInfos.size == args.size then
@@ -170,7 +170,7 @@ index c59c987..dec8299 100644
        resolveExternalDefTree(fn) match
          // `moduleClass` (not `None`) as the receiver: a top-level object's
          // own method can still reference `this` internally (e.g. to call a
-@@ -2958,10 +2974,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -2959,10 +2975,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
      // see through the def/val difference, so look the `val` up by name.
      val dispatchFn =
        if dispatchFn0 == fn && !staticDispatch && fn.is(Deferred) && fn.isTerm && concreteCls.exists && concreteCls.isClass then
@@ -182,7 +182,7 @@ index c59c987..dec8299 100644
        else dispatchFn0
      // The nested `object` implementing `fn`, when `fn` is a plain (non-method)
      // member -- either `dispatchFn` itself, or, when `overridingSymbol` didn't
-@@ -2970,13 +2983,18 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -2971,13 +2984,18 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
      lazy val moduleImpl: Symbol =
        if dispatchFn.is(Module) then dispatchFn
        else if fn.isTerm && !fn.is(Method) && concreteCls.exists && concreteCls.isClass then
@@ -205,7 +205,7 @@ index c59c987..dec8299 100644
        resolveExternalDefTree(dispatchFn) match
          case ddef: DefDef if !ddef.rhs.isEmpty => callUserDefDef(Some(receiver), ddef, args, typeArgs)
          // A nested `object` member, reached through the `val` it compiles to
-@@ -3172,7 +3190,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3173,7 +3191,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
                          // same-signature scan both correctly handle the
                          // *simpler* covariant-return case above.
                          scan(matchSignature = true).orElse(scan(matchSignature = false)).getOrElse(NoSymbol)
@@ -214,7 +214,7 @@ index c59c987..dec8299 100644
                        Console.err.println(s"[abstractDispatch] receiver=${receiver.getClass.getSimpleName} fn=${fn.showLocated} concreteCls=$concreteCls overriding=$overriding concrete=$concrete concreteTree=${resolveExternalDefTree(concrete).getClass.getSimpleName} baseClasses=${concreteCls.asClass.baseClasses}")
                      resolveExternalDefTree(concrete) match
                        case ddef: DefDef if !ddef.rhs.isEmpty => callUserDefDef(Some(receiver), ddef, args)
-@@ -3374,6 +3392,29 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3375,6 +3393,29 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
    private val overridingCache = mutable.HashMap.empty[(Symbol, Symbol), Symbol]
    private def overridingOrSelf(fn: Symbol, cls: ClassSymbol)(using Context): Symbol =
      overridingCache.getOrElseUpdate((fn, cls), fn.overridingSymbol(cls).orElse(fn))
@@ -244,7 +244,7 @@ index c59c987..dec8299 100644
    private def allMemberSymbols(s: Symbol)(using Context): List[Symbol] =
      allMemberSymbolsCache.getOrElseUpdate(s, {
        val prefix = if s.isClass then s.asClass.thisType else s.denot.namedType
-@@ -3560,7 +3601,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3561,7 +3602,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
  
    private def interpretNew(fn: Symbol, rawArgs: List[Tree], newType: Type = NoType)(using Env): Object =
      newCount += 1
@@ -253,7 +253,7 @@ index c59c987..dec8299 100644
        Console.err.println(s"[newWatchdog] news=$newCount cls=${fn.owner.showLocated} type=${newType.show.take(80)} depth=${defStack.size} frames=${defStack.take(6).map(_.showLocated).mkString(" <- ")}")
      if debugEnabled then
        val dt = fn.owner.primaryConstructor.defTree
-@@ -3673,10 +3714,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3674,10 +3715,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
                  envKeys(outerEnv).foldLeft(bound)((e, k) => if e.contains(k) then e else e.updated(k, outerEnv(k)))
                case _ => bound
            case None =>
@@ -266,7 +266,7 @@ index c59c987..dec8299 100644
          env0
  
    private def interpretNewFromTree(fn0: Symbol, rawArgs: List[Tree], newType: Type = NoType, existing: InterpretedInstance = null)(using Env): Object =
-@@ -4486,13 +4527,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -4487,13 +4528,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
      def findQuotes(candidates: List[Object]): Option[QuotesImpl] =
        (receiver.toList ::: candidates).collectFirst { case q: QuotesImpl => q }
  
@@ -284,7 +284,7 @@ index c59c987..dec8299 100644
        return quotesApiFallthrough(fn, args)
      fn.name.toString match
        case "reflect" if fn.owner == defn.QuotesClass =>
-@@ -4635,7 +4677,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -4636,7 +4678,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
            val pickled = args(0).asInstanceOf[String | List[String]]
            val types = args(1).asInstanceOf[Seq[scala.quoted.Type[?]] | Null]
            val res = q.unpickleTypeV2(pickled, types)
@@ -293,7 +293,7 @@ index c59c987..dec8299 100644
              Console.err.println(s"[unpickleTypeDiag] types=${if types == null then "null" else types.map(t => t match { case ti: scala.quoted.runtime.impl.TypeImpl => ti.typeTree.tpe.show; case o => String.valueOf(o) }).mkString("[", "; ", "]")} result=${res match { case ti: scala.quoted.runtime.impl.TypeImpl => ti.typeTree.tpe.show; case o => String.valueOf(o) }}")
            res.asInstanceOf[Object]
          }
-@@ -5582,9 +5624,16 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -5584,9 +5626,16 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
    /** An owner's name and its name without the module `$`, computed once per symbol: the guards of
     *  `interpretQuotesApi` read them on every call, and `Name.toString` allocates.
     */
@@ -313,7 +313,7 @@ index c59c987..dec8299 100644
  
    /** Every case of `moduleConstructor` is keyed by a `*Module` owner; the other calls have no
     *  tuple tests to go through.
-@@ -6138,7 +6187,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -6140,7 +6189,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
      case f: Function2[Object @unchecked, Object @unchecked, Object @unchecked] @unchecked => (x: Object, y: Object) => f(x, y).asInstanceOf[Integer].intValue
      case other =>
        val compareSym = requiredClass("scala.math.Ordering").info.member(termName("compare")).symbol
@@ -322,7 +322,7 @@ index c59c987..dec8299 100644
          Console.err.println(s"[cmpDiag] receiver=${other.getClass.getName} concrete=${receiverConcreteClass(other)} ${other match { case i: InterpretedInstance => "fields=" + i.fields.keys.mkString(","); case m: ModuleValue => "module=" + m.moduleClass; case _ => "" }}")
        (x: Object, y: Object) => callWithValues(other, compareSym, List(x, y)).asInstanceOf[Integer].intValue
  
-@@ -7380,6 +7429,9 @@ object Interpreter:
+@@ -7382,6 +7431,9 @@ object Interpreter:
    // compile into one that hadn't finished after 15+ minutes. The env var can't
    // change mid-run, so computing this once is always correct, not just a
    // Scala-Native-specific workaround.
@@ -332,7 +332,7 @@ index c59c987..dec8299 100644
    private val debugOn: Boolean = sys.env.contains("SCALINO_INTERP_DEBUG")
    /** `SCALINO_INTERP_DEBUG_FN=name`: only trace while inside an interpreted call of method `name`. */
    private val debugFn: String = sys.env.getOrElse("SCALINO_INTERP_DEBUG_FN", null)
-@@ -7414,7 +7466,20 @@ object Interpreter:
+@@ -7416,7 +7468,20 @@ object Interpreter:
       *  It returns a TermRef containing field accessed or a method reference and the arguments passed to it.
       */
      def unapply(arg: Tree)(using Context): Option[(RefTree, List[List[Tree]])] =
@@ -355,10 +355,10 @@ index c59c987..dec8299 100644
      private object Call0 {
        def unapply(arg: Tree)(using Context): Option[(RefTree, List[List[Tree]])] = arg match {
 diff --git a/compiler/src/dotty/tools/dotc/transform/Splicer.scala b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
-index 6745dd7..e5a145d 100644
+index 4383b9529..c10794e88 100644
 --- a/compiler/src/dotty/tools/dotc/transform/Splicer.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
-@@ -387,7 +387,10 @@ object Splicer {
+@@ -408,7 +408,10 @@ object Splicer {
          val earlyTypeBindings = env.iterator.collect { case (sym, tp: Type) if sym.isType => (sym, tp) }.toList
          val body1b =
            if earlyTypeBindings.isEmpty then body1
@@ -370,7 +370,7 @@ index 6745dd7..e5a145d 100644
          val body1c = body1b.changeNonLocalOwners(ctx.owner)
          // The "without level 0 splices" assumption above doesn't always hold:
          // a derivation macro can build a quote wrapping a class whose OWN
-@@ -418,7 +421,9 @@ object Splicer {
+@@ -439,7 +442,9 @@ object Splicer {
            Console.err.println(s"[quoteTypeBindings] body2=${body2.show} typeBindings=${typeBindings.map((s, t) => s"$s(${System.identityHashCode(s)})->${t.show}")} fullEnvKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
          val body3 =
            if typeBindings.isEmpty then body2
@@ -381,7 +381,7 @@ index 6745dd7..e5a145d 100644
          if Interpreter.debugEnabled then
            Console.err.println(s"[quoteBody3] body2.show=${body2.show} body3.show=${body3.show} body3.tpe=${body3.tpe.show}")
          new ExprImpl(Inlined(EmptyTree, Nil, body3.changeNonLocalOwners(ctx.owner)).withSpan(body3.span), SpliceScope.getCurrent)
-@@ -435,7 +440,8 @@ object Splicer {
+@@ -456,7 +461,8 @@ object Splicer {
          val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList
          // Also path-dependent types (`init.Underlying`, with `init` an
          // interpreted value): see `Interpreter#resolveDependentType`.

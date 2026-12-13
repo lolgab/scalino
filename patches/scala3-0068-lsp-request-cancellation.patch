@@ -1,13 +1,58 @@
+diff --git a/language-server/src/dotty/tools/languageserver/Lsp.scala b/language-server/src/dotty/tools/languageserver/Lsp.scala
+index 5e517f6c3..7e1f01a15 100644
+--- a/language-server/src/dotty/tools/languageserver/Lsp.scala
++++ b/language-server/src/dotty/tools/languageserver/Lsp.scala
+@@ -145,6 +145,10 @@ object Lsp {
+    *  we never need to know if it's a number or a string. */
+   final case class IncomingEnvelope(method: String, idRaw: Array[Byte], paramsRaw: Array[Byte])
+ 
++  /** `$/cancelRequest` params: the raw JSON of the cancelled request's `id`, compared byte-wise
++   *  (as a string) with `IncomingEnvelope.idRaw`. */
++  final case class CancelParams(idRaw: Array[Byte])
++
+   // ==========================================================================
+   // Codecs -- one hand-written JsonValueCodec per type above, no macros.
+   // ==========================================================================
+@@ -1168,6 +1172,28 @@ object Lsp {
+ 
+   // -- Incoming envelope (method + raw id + raw params) --------------------
+ 
++  given cancelParamsCodec: JsonValueCodec[CancelParams] = new JsonValueCodec[CancelParams] {
++    def nullValue: CancelParams = null
++    def decodeValue(in: JsonReader, default: CancelParams): CancelParams =
++      if (in.isNextToken('{')) {
++        var idRaw: Array[Byte] = null
++        if (!in.isNextToken('}')) {
++          in.rollbackToken()
++          var continue = true
++          while (continue) {
++            in.readKeyAsString() match {
++              case "id" => idRaw = in.readRawValAsBytes()
++              case _ => skipVal(in)
++            }
++            continue = in.isNextToken(',')
++          }
++          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
++        }
++        CancelParams(idRaw)
++      } else in.readNullOrTokenError(default, '{')
++    def encodeValue(x: CancelParams, out: JsonWriter): Unit = ???
++  }
++
+   given incomingEnvelopeCodec: JsonValueCodec[IncomingEnvelope] = new JsonValueCodec[IncomingEnvelope] {
+     def nullValue: IncomingEnvelope = null
+     def decodeValue(in: JsonReader, default: IncomingEnvelope): IncomingEnvelope =
 diff --git a/language-server/src/dotty/tools/languageserver/Main.scala b/language-server/src/dotty/tools/languageserver/Main.scala
+index 340f355b6..931358718 100644
 --- a/language-server/src/dotty/tools/languageserver/Main.scala
 +++ b/language-server/src/dotty/tools/languageserver/Main.scala
-@@ -45,7 +45,21 @@
+@@ -45,6 +45,20 @@ object Log {
  object Main {
  
    private val InternalErrorCode = -32603
 +  private val RequestCancelledCode = -32800
 +  private val ContentModifiedCode = -32801
- 
++
 +  /** Requests an editor re-sends for every document version (VS Code: after each keystroke).
 +   *  One still queued behind a later `didChange`/`didClose` of its document is answered with
 +   *  `ContentModified` instead of being computed: typing fast queued a full typecheck per
@@ -19,11 +64,10 @@ diff --git a/language-server/src/dotty/tools/languageserver/Main.scala b/languag
 +    "textDocument/inlayHint",
 +    "textDocument/codeAction",
 +    "textDocument/documentHighlight")
-+
+ 
    /** How long the server waits with no incoming message before shutting
     *  itself down (`System.exit(0)`, same path as an explicit `exit`
-    *  notification). IDE clients (vscode-languageclient, Zed, Neovim's
-@@ -92,8 +106,8 @@
+@@ -92,8 +106,8 @@ object Main {
  
      def sendResult(idRaw: Array[Byte], resultBytes: Array[Byte]): Unit =
        writeFramed(writeToArray(ResponseEnvelope(idRaw, resultBytes)))
@@ -34,7 +78,7 @@ diff --git a/language-server/src/dotty/tools/languageserver/Main.scala b/languag
      def sendNotification(method: String, paramsBytes: Array[Byte]): Unit =
        writeFramed(writeToArray(NotificationEnvelope(method, paramsBytes)))
      // Error type = 1, see ShowMessageParams's doc comment (Lsp.scala) --
-@@ -140,11 +154,36 @@
+@@ -140,11 +154,36 @@ object Main {
        idleChecker.start()
      }
  
@@ -71,7 +115,7 @@ diff --git a/language-server/src/dotty/tools/languageserver/Main.scala b/languag
        try {
          Log(s"-> ${env.method}")
          env.method match {
-@@ -228,7 +267,6 @@
+@@ -228,7 +267,6 @@ object Main {
            case "textDocument/codeAction" =>
              val params = readFromArray(env.paramsRaw)(using codeActionParamsCodec)
              sendResult(env.idRaw, writeToArray(server.codeAction(params))(using codeActionListCodec))
@@ -79,7 +123,7 @@ diff --git a/language-server/src/dotty/tools/languageserver/Main.scala b/languag
            case other =>
              Log(s"<- $other UNSUPPORTED")
              if (isRequest) sendError(env.idRaw, s"Unsupported method: $other")
-@@ -240,6 +278,9 @@
+@@ -240,6 +278,9 @@ object Main {
            t.printStackTrace()
            if (isRequest) sendError(env.idRaw, s"${t.getClass.getName}: ${t.getMessage}")
            else sendShowMessage(s"scalino-lsp: ${env.method} failed: ${t.getClass.getName}: ${t.getMessage}")
@@ -89,7 +133,7 @@ diff --git a/language-server/src/dotty/tools/languageserver/Main.scala b/languag
        }
      }
  
-@@ -295,6 +336,21 @@
+@@ -295,6 +336,21 @@ object Main {
            if (env.method == "exit") {
              Log("-> exit")
              System.exit(0)
@@ -111,46 +155,3 @@ diff --git a/language-server/src/dotty/tools/languageserver/Main.scala b/languag
            } else {
              queue.put(() => handle(env))
            }
-diff --git a/language-server/src/dotty/tools/languageserver/Lsp.scala b/language-server/src/dotty/tools/languageserver/Lsp.scala
---- a/language-server/src/dotty/tools/languageserver/Lsp.scala
-+++ b/language-server/src/dotty/tools/languageserver/Lsp.scala
-@@ -144,6 +144,10 @@
-    *  exact raw JSON bytes of `id`, echoed back verbatim in the response --
-    *  we never need to know if it's a number or a string. */
-   final case class IncomingEnvelope(method: String, idRaw: Array[Byte], paramsRaw: Array[Byte])
-+
-+  /** `$/cancelRequest` params: the raw JSON of the cancelled request's `id`, compared byte-wise
-+   *  (as a string) with `IncomingEnvelope.idRaw`. */
-+  final case class CancelParams(idRaw: Array[Byte])
- 
-   // ==========================================================================
-   // Codecs -- one hand-written JsonValueCodec per type above, no macros.
-@@ -1167,6 +1171,28 @@
-   }
- 
-   // -- Incoming envelope (method + raw id + raw params) --------------------
-+
-+  given cancelParamsCodec: JsonValueCodec[CancelParams] = new JsonValueCodec[CancelParams] {
-+    def nullValue: CancelParams = null
-+    def decodeValue(in: JsonReader, default: CancelParams): CancelParams =
-+      if (in.isNextToken('{')) {
-+        var idRaw: Array[Byte] = null
-+        if (!in.isNextToken('}')) {
-+          in.rollbackToken()
-+          var continue = true
-+          while (continue) {
-+            in.readKeyAsString() match {
-+              case "id" => idRaw = in.readRawValAsBytes()
-+              case _ => skipVal(in)
-+            }
-+            continue = in.isNextToken(',')
-+          }
-+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
-+        }
-+        CancelParams(idRaw)
-+      } else in.readNullOrTokenError(default, '{')
-+    def encodeValue(x: CancelParams, out: JsonWriter): Unit = ???
-+  }
- 
-   given incomingEnvelopeCodec: JsonValueCodec[IncomingEnvelope] = new JsonValueCodec[IncomingEnvelope] {
-     def nullValue: IncomingEnvelope = null

@@ -1,7 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/Main.scala b/compiler/src/dotty/tools/dotc/Main.scala
+index 60a17ec0d..1ad95ab6b 100644
 --- a/compiler/src/dotty/tools/dotc/Main.scala
 +++ b/compiler/src/dotty/tools/dotc/Main.scala
-@@ -3,9 +3,23 @@
+@@ -3,9 +3,23 @@ package dotc
  
  /** Main class of the `dotc` batch compiler. `--daemon` as the first argument starts scalino's
   *  compile server instead (`ScalinoDaemon`), `--interpret` runs a compiled program through the
@@ -27,9 +28,10 @@ diff --git a/compiler/src/dotty/tools/dotc/Main.scala b/compiler/src/dotty/tools
      else if args.nonEmpty && args(0) == "--interpret" then ScalinoInterpret.run(args.drop(1))
      else if args.nonEmpty && args(0) == "--repl" then ScalinoRepl.run(args.drop(1))
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index 447cf5627..bfdb976af 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -2617,6 +2617,39 @@
+@@ -2618,6 +2618,39 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
            Some(found)
          catch case _: Throwable => None
  
@@ -69,7 +71,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
    /** `v` against `Array[T]` (`case xs: Array[AnyRef] =>`, `isInstanceOf[Array[Int]]`):
     *  a real host array, which is a JVM array here but a
     *  `scala.scalanative.runtime.XyzArray` when the interpreter itself runs as a
-@@ -2753,6 +2786,10 @@
+@@ -2754,6 +2787,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          // `FallibilityRefiner.run(plan) match { case p: Plan[..] => ..; case None => .. }`
          // took the `Plan` branch with `None`.
          else if isStdlibHostValue(v) && cls.exists && cls.isClass && !flatClassName(cls).startsWith("java.") && !flatClassName(cls).startsWith("scala.") then false
@@ -80,7 +82,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
          else true
        if debugEnabled then
          Console.err.println(s"[matchesRuntimeType] v.getClass=${if v == null then "null" else v.getClass} tpe=${tpe.show} cls=$cls cls.exists=${cls.exists} cls.isClass=${cls.isClass} actual=$actual actual.exists=${actual.exists} baseClasses=${if actual.exists && actual.isClass then actual.asClass.baseClasses else Nil} result=$result")
-@@ -4912,10 +4949,36 @@
+@@ -4913,10 +4950,36 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
                  superFn.symbol.isConstructor && superFn.symbol.owner.is(Abstract) && superArgss.flatten.forall(_.isEmpty)
                case _ => false =>
            ModuleValue(fn.moduleClass)
@@ -118,9 +120,10 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
     *  the primitive types (used by reflection-driven code, e.g.
     *  `ArrayBuilder`'s dispatch on `tag.runtimeClass`) -- no Scala source,
 diff --git a/compiler/src/dotty/tools/dotc/transform/Splicer.scala b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
+index 9d29fce92..53407e7ad 100644
 --- a/compiler/src/dotty/tools/dotc/transform/Splicer.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
-@@ -503,7 +503,14 @@
+@@ -524,7 +524,14 @@ object Splicer {
              // The same `Expr` can be spliced several times in one quote: give each use its own
              // copy of the definitions it contains (a shared `Bind`/`ValDef` symbol defined at
              // two places confuses later phases, e.g. PatternMatcher/LambdaLift).

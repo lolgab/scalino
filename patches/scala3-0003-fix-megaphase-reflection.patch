@@ -1,13 +1,13 @@
 diff --git a/compiler/src/dotty/tools/dotc/transform/MegaPhase.scala b/compiler/src/dotty/tools/dotc/transform/MegaPhase.scala
-index 871cab52d0..5190ebbdcb 100644
+index 3a4ef21d8..5190ebbdc 100644
 --- a/compiler/src/dotty/tools/dotc/transform/MegaPhase.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/MegaPhase.scala
-@@ -494,22 +494,36 @@ class MegaPhase(val miniPhases: Array[MiniPhase]) extends Phase {
+@@ -494,22 +494,37 @@ class MegaPhase(val miniPhases: Array[MiniPhase]) extends Phase {
  
    // Initialization code
  
--  /** Class#getDeclaredMethods is slow, so we cache its output */
--  private val clsMethodsCache = new java.util.IdentityHashMap[Class[?], Array[java.lang.reflect.Method | Null]]
+-  /** Class#getDeclaredMethods is slow, and we want to search by name, so we cache its output */
+-  private val clsMethodsCache = new java.util.IdentityHashMap[Class[?], Set[String]]
 -
    /** Does `phase` contain a redefinition of method `name`?
     *  (which is a method of MiniPhase)
@@ -34,10 +34,10 @@ index 871cab52d0..5190ebbdcb 100644
        else {
 -        var clsMethods = clsMethodsCache.get(cls)
 -        if (clsMethods == null) {
--          clsMethods = cls.getDeclaredMethods
+-          clsMethods = cls.getDeclaredMethods.map(_.getName).toSet
 -          clsMethodsCache.put(cls, clsMethods)
 -        }
--        clsMethods.nn.exists(_.nn.getName == name) ||
+-        clsMethods(name) || hasRedefinedMethod(cls.getSuperclass.nn)
 +        val declared = MiniPhaseOverrides.declaredMethodNames.getOrElse(cls.getName, null)
 +        if (declared == null)
 +          throw new MatchError(
@@ -45,6 +45,7 @@ index 871cab52d0..5190ebbdcb 100644
 +            "GenMiniPhaseOverrides.java must be re-run (it's out of date " +
 +            "with the compiler/nscplugin classes this binary was built from)")
 +        declared.contains(name) ||
-         hasRedefinedMethod(cls.getSuperclass.nn)
++        hasRedefinedMethod(cls.getSuperclass.nn)
        }
      hasRedefinedMethod(phase.getClass)
+   }

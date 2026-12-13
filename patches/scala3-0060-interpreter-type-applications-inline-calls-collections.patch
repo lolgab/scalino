@@ -1,7 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index 622a83ab0..c742cb332 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -490,6 +490,15 @@
+@@ -490,6 +490,15 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      case Call(fn, args) =>
        // Read once: `Tree.symbol` recomputes the denotation of a `Select`.
        val fnSym = fn.symbol
@@ -17,7 +18,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        val rawArgs = if args.isEmpty then Nil else if args.tail.isEmpty then args.head else args.flatten
        // `Call`'s own extractor discards any `TypeApply` type arguments
        // (`Call0`'s `case TypeApply(Call0(fn, argss), _) => Some((fn, argss))`)
-@@ -2052,6 +2061,21 @@
+@@ -2053,6 +2062,21 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
              }
            }
          case _ => None
@@ -39,7 +40,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      case Select(patQual, patName) =>
        scrutTree match
          case Select(scrutQual, scrutName) if patName == scrutName => matchQuoteBodyTree(patQual, scrutQual, scope, bindingSyms, termAliases)
-@@ -2076,13 +2100,15 @@
+@@ -2077,13 +2101,15 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
    /** A quote pattern's type with the enclosing interpreted method's (and class's) type parameters
     *  replaced by what they are bound to: the `T` of `case '{ $m: Mirror.ProductOf[T] }` in a
     *  `def derivedImpl[T: Type]` is the type being derived, not an abstract type no scrutinee
@@ -58,7 +59,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      val substituted = if bindings.isEmpty then tp else tp.subst(bindings.map(_._1), bindings.map(_._2))
      resolveDependentType(substituted)
  
-@@ -2808,6 +2834,7 @@
+@@ -2809,6 +2835,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          case "Map" if fullNameOf(moduleClass).startsWith("scala.collection.mutable.") => Some(mutable.Map.from(source.map(_.asInstanceOf[(Object, Object)])))
          case "Map" => Some(source.map(_.asInstanceOf[(Object, Object)]).toMap)
          case "ListMap" => Some(scala.collection.immutable.ListMap.from(source.map(asObjectPair)))
@@ -66,7 +67,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
          case "Array" => Some(source.toArray)
          case "ArraySeq" =>
            if fullNameOf(moduleClass).startsWith("scala.collection.mutable.") then Some(scala.collection.mutable.ArraySeq.make(source.toArray))
-@@ -2839,6 +2866,10 @@
+@@ -2840,6 +2867,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        case ("Map", "empty") => Some(Map.empty[Object, Object])
        case ("ListMap", "apply") => Some(scala.collection.immutable.ListMap.from(elems.map(asObjectPair)))
        case ("ListMap", "empty") => Some(scala.collection.immutable.ListMap.empty[Object, Object])
@@ -77,7 +78,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        // `Array.copyOf`/`Array.copy`, reached via `ArrayOps#toIndexedSeq`: the
        // real bodies go through `ClassTag#newArray`/`getComponentType` and
        // produced an array of `()`.
-@@ -4419,6 +4450,10 @@
+@@ -4420,6 +4451,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      case _: mutable.ArrayBuffer[Object @unchecked] => requiredClass("scala.collection.mutable.ArrayBuffer")
      case _: mutable.HashSet[Object @unchecked] => requiredClass("scala.collection.mutable.HashSet")
      case _: scala.collection.immutable.Set[Object @unchecked] => requiredClass("scala.collection.immutable.Set")
@@ -88,7 +89,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      case _: scala.collection.immutable.Seq[Object @unchecked] => defn.SeqClass
      case _ => NoSymbol
  
-@@ -4437,8 +4472,11 @@
+@@ -4438,8 +4473,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
    private def productElements(v: Object, arity: Int)(using Context): Option[List[Object]] = v match
      case p: Product if p.productArity == arity =>
        Some((0 until arity).map(i => p.productElement(i).asInstanceOf[Object]).toList)
@@ -101,7 +102,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        if caseFields.size == arity then Some(caseFields.map(f => inst.fields(f.name.toString))) else None
      case _ => None
  
-@@ -4497,6 +4535,24 @@
+@@ -4498,6 +4536,24 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        inst.fields("head") :: asObjectList(inst.fields("next"))
      case _ => Nil
  
@@ -126,7 +127,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
    /** A `List[Tree]` argument of a reflect API call, as a real list of trees (see `asObjectList`). */
    private def treeList(v: Object): List[Tree] = asObjectList(v).asInstanceOf[List[Tree]]
  
-@@ -7303,10 +7359,22 @@
+@@ -7305,10 +7361,22 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          Some(scala.util.Right(loaded))
        case _ => None
  
@@ -149,7 +150,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        // `x.getClass.getMethod(name, ...).invoke(target, args*)`: hearth's way
        // of calling `@experimental` `quotes.reflect` members (`freshName`,
        // `SymbolMethods#tree`, `CompilationInfo#XmacroSettings`, ...) without
-@@ -7743,8 +7811,18 @@
+@@ -7745,8 +7813,18 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        case (m: collection.immutable.Map[Object, Object] @unchecked, "updated" | "+", (k: Object) :: (v: Object) :: Nil) => Some(m.updated(k, v))
        case (m: collection.immutable.Map[Object, Object] @unchecked, "filter", (f: Function1[Object, Object] @unchecked) :: Nil) =>
          Some(m.filter(f(_).asInstanceOf[Boolean]))

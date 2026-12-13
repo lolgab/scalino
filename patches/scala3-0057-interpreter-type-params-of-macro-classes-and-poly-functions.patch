@@ -1,7 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala b/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
+index 1e76c7588..2f407874a 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
-@@ -25,6 +25,20 @@
+@@ -25,6 +25,20 @@ object HostValueCalls:
    private def box(b: Boolean): Object = java.lang.Boolean.valueOf(b)
    private def box(i: Int): Object = Integer.valueOf(i)
  
@@ -23,9 +24,10 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala b/compile
      (name, args) match
        case ("length", Nil) => Some(box(s.length))
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index cffbf49c4..5b620c530 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -681,7 +681,16 @@
+@@ -681,7 +681,16 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
            // `SCALINO_INTERP_DEBUG=1`: the value was a real `Function2`, not
            // `Function1`). Applying each ORIGINAL group as one call, with
            // the group's own arity, avoids that.
@@ -43,7 +45,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        else if quotedTypeGivenValue(tree.symbol).isDefined then
          quotedTypeGivenValue(tree.symbol).get
        else if (tree.symbol.is(InlineProxy))
-@@ -706,11 +715,42 @@
+@@ -706,11 +715,42 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
                val cands = inst.cls.info.member(sel.name).alternatives.map(_.symbol).filter(_.is(Method))
                cands.find(c => c.denot.paramSymss.flatten.count(_.isTerm) == argCount).orElse(cands.headOption).getOrElse(NoSymbol)
              case _ => NoSymbol
@@ -87,7 +89,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      // General N-ary closures (e.g. the 3-arg `termHole` callback PickleQuotes
      // generates for a quote's nested splices: `(idx, holeArgs, quotes) => ...`).
      // Not executed now -- returned as a real Scala closure for the real
-@@ -750,6 +790,22 @@
+@@ -750,6 +790,22 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     *  them entirely, only keeping `fn`/the term `args`. See `callUserDefDef`
     *  for why these need recovering at all.
     */
@@ -110,7 +112,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
    private def callTypeArgs(tree: Tree): List[Type] = tree match
      case Apply(fun, _) => callTypeArgs(fun)
      case TypeApply(_, targs) => targs.map(_.tpe)
-@@ -1966,7 +2022,7 @@
+@@ -1967,7 +2023,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        // pattern type variables (`h`) to whatever concrete type made the
        // test succeed -- `unifyPatternType` does that structurally, and `h`'s
        // binding is later read back via `quotedTypeGivenValue`.
@@ -119,11 +121,10 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
          matchPattern(subPat, new scala.quoted.runtime.impl.ExprImpl(scrutTree, scope), bindingSyms)(using solved.foldLeft(env)((e, kv) => e.updated(kv._1, kv._2)))
        }
      case Typed(patExpr, _) =>
-@@ -2013,6 +2069,19 @@
-       // params -- see `termAliases` above): match by symbol identity (or by
+@@ -2015,6 +2071,19 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        // alias, for a pattern-bound lambda param), not structurally.
        if pat.symbol.exists && matchesSymbol(pat.symbol, scrutTree.symbol, termAliases) then Some(env) else None
-+
+ 
 +  /** A quote pattern's type with the enclosing interpreted method's (and class's) type parameters
 +   *  replaced by what they are bound to: the `T` of `case '{ $m: Mirror.ProductOf[T] }` in a
 +   *  `def derivedImpl[T: Type]` is the type being derived, not an abstract type no scrutinee
@@ -136,10 +137,11 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
 +    val bindings = env.iterator.collect { case (sym, t: Type) if sym.isType && !bindingSyms.contains(sym) => (sym, t) }.toList
 +    val substituted = if bindings.isEmpty then tp else tp.subst(bindings.map(_._1), bindings.map(_._2))
 +    resolveDependentType(substituted)
- 
++
    private def matchesSymbol(patSym: Symbol, scrutSym: Symbol, termAliases: Map[Symbol, Symbol]): Boolean =
      patSym == scrutSym || termAliases.get(patSym).contains(scrutSym)
-@@ -3504,7 +3573,31 @@
+ 
+@@ -3505,7 +3574,31 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          case e => new ThisEnv(e, (cls, value) :: Nil)
        // Also the type parameters of its parents: `object D extends TableDispatch[Op]` runs
        // `TableDispatch`'s own methods, whose quotes mention `T` -- which must read as `Op`.
@@ -172,7 +174,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      else withOwner
  
    /** Thrown for every `Class.forName` probe (e.g. `ClassValueCompat`'s feature test); only its
-@@ -3544,7 +3637,7 @@
+@@ -3545,7 +3638,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        new ThisEnv(m.updated(key, value.asInstanceOf[Object]), thisBinds)
      def removed(key: Symbol): Map[Symbol, Object] = new ThisEnv(m.removed(key), thisBinds)
  
@@ -181,7 +183,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
  
    /** The symbols of `allMembers` of `s`'s this-type (or named type), memoized for this
     *  macro expansion: `Symbol.methodMember(name)`, `fieldMembers` etc. each scan them, and a
-@@ -3598,10 +3691,11 @@
+@@ -3599,10 +3692,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      val prefix = if s.isClass then s.asClass.thisType else s.denot.namedType
      prefix.allMembers.iterator.map(_.symbol).toList
  
@@ -196,7 +198,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      inheritedTypeParamCache.getOrElseUpdate(cls,
        cls.asClass.baseClasses.tail.flatMap { base =>
          if !base.isClass || base.asClass.typeParams.isEmpty then Nil
-@@ -3609,7 +3703,7 @@
+@@ -3610,7 +3704,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
            cls.typeRef.baseType(base) match
              case AppliedType(_, args) if args.size == base.asClass.typeParams.size =>
                base.asClass.typeParams.zip(args).collect {
@@ -205,7 +207,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
                }
              case _ => Nil
        })
-@@ -3631,7 +3725,17 @@
+@@ -3632,7 +3726,17 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      // instead (`fn.owner.showFullName` is still fine for non-root types
      // like the `scala.collection.mutable.*` ones below, which aren't
      // subject to the same simplification).
@@ -224,7 +226,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        rawArgs.filterNot(_.isEmpty) match
          case v :: Nil => Some(Some(interpretTree(v)))
          case _ => None
-@@ -4457,6 +4561,7 @@
+@@ -4458,6 +4562,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
    private def hostValueCall(receiver: Object, fn: Symbol, args: List[Object]): Option[Object] =
      receiver match
        case s: String => HostValueCalls.string(s, fn.name.toString, args)
@@ -232,7 +234,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        // A static Java method reached with its module as the receiver (see `interpretJavaReflectionIntrinsic`'s call site).
        case _: ModuleValue => hostResourceStatic(fn, args)
        case _ =>
-@@ -4877,7 +4982,9 @@
+@@ -4878,7 +4983,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          // not this call's receiver. dotc's own `Tree#show` (this compiler's
          // normal pretty-printer) is what QuotesImpl's real TreeMethods#show
          // renders through anyway.
@@ -243,7 +245,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
  
        case "show" if (receiver.toList ::: args).exists(_.isInstanceOf[scala.quoted.runtime.impl.ExprImpl]) =>
          // `Expr#show(self)` -- unlike every other `XMethods` extension bag,
-@@ -4890,7 +4997,7 @@
+@@ -4891,7 +4998,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          // `reflect.Printer.TreeCode.show(reflect.asTerm(self))`, i.e. just
          // the wrapped tree's own real `.show` -- same as `TreeMethods#show`
          // just above.
@@ -252,7 +254,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
  
        case name if ownerName == "reflectModule" && args.isEmpty =>
          // Any zero-arg accessor directly under `quotes.reflect` (the
-@@ -4987,8 +5094,10 @@
+@@ -4988,8 +5095,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        // object Symbol ~L2665, object Flags ~L3160) one case at a time.
        // -----------------------------------------------------------------
  
@@ -264,7 +266,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        case "dealias" if ownerName == "TypeReprMethods" =>
          args.headOption.collect { case t: Type => t.dealias }
        case "widen" if ownerName == "TypeReprMethods" =>
-@@ -6898,7 +7007,17 @@
+@@ -6900,7 +7009,17 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          // real body -- declared on `SeqOps`, not the concrete `ofRef`/etc
          // class -- references `SeqOps.this`). Binding only the concrete
          // class leaves every ancestor `This` unresolved.
@@ -283,7 +285,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
          returnedValue(interpretTree(methodBody(ddef))(using withParams))
        case _ => throw new StopInterpretation(em"Interpreter (own implementation): cannot call $methodName directly on ${inst.toString}", pos)
  
-@@ -8168,6 +8287,8 @@
+@@ -8170,6 +8289,8 @@ case class ModuleValue(moduleClass: Symbol)
   */
  final class InterpretedInstance(val cls: Symbol, val outerEnv: Map[Symbol, Object])(using Context):
    val fields: mutable.Map[String, Object] = mutable.Map.empty

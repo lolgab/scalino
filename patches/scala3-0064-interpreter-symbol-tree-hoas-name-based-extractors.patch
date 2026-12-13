@@ -1,7 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index 1872e0e3c..447cf5627 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -1874,10 +1874,24 @@
+@@ -1875,10 +1875,24 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
                    val actual = receiverConcreteClass(v)
                    actual.exists && (actual == pc || (actual.isClass && actual.asClass.baseClasses.contains(pc)))
                  case None => true
@@ -28,7 +29,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
                  else
                    callUserDefDef(Some(receiver), ddef, leadingArgs ::: (v :: trailingArgs)) match
                      case opt: Option[Object @unchecked] @unchecked =>
-@@ -1945,7 +1959,18 @@
+@@ -1946,7 +1960,18 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
              case (Some(curated), None) => Some(curated)
              case (None, generic) => generic
          else curatedUnapply.orElse(genericUserUnapply(fun))
@@ -48,7 +49,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
          case Some(unapply) =>
            unapply(scrutinee) match
              case Some(extracted) if extracted.size == patterns.size =>
-@@ -2024,6 +2049,15 @@
+@@ -2025,6 +2050,15 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
    private def matchQuoteBodyTree(pat: Tree, scrutTree: Tree, scope: scala.quoted.runtime.impl.Scope, bindingSyms: Set[Symbol], termAliases: Map[Symbol, Symbol] = Map.empty)(using env: Env): Option[Env] =
      if debugMatchEnabled then
        Console.err.println(s"[matchQuoteBodyTree] pat=${pat.getClass.getSimpleName}(${pat.show}) scrutTree=${scrutTree.getClass.getSimpleName}(${scrutTree.show})")
@@ -64,7 +65,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      pat match
      case Block(Nil, patExpr) =>
        // A single-expression body written with braces (e.g. a lambda's
-@@ -2058,6 +2092,25 @@
+@@ -2059,6 +2093,25 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
            val newAliases = termAliases ++ patDef.termParamss.flatten.map(_.symbol).zip(scrutDef.termParamss.flatten.map(_.symbol))
            matchQuoteBodyTree(patDef.rhs, scrutDef.rhs, scope, bindingSyms, newAliases)
          case _ => None
@@ -90,7 +91,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      case sp @ SplicePattern(subPat, _, _) =>
        // A splice pattern's own type ascription (e.g. the `Encoder[h]` in
        // `'{ $head: Encoder[h] }`) is NOT a separate `Typed` node anywhere in
-@@ -2132,6 +2185,11 @@
+@@ -2133,6 +2186,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          // below) rather than failing outright on a structural mismatch
          // that doesn't reflect a real difference.
          case _ => if pat.symbol.exists && matchesSymbol(pat.symbol, scrutTree.symbol, termAliases) then Some(env) else None
@@ -102,7 +103,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      case _ =>
        // A leaf reference (e.g. `StringContext`'s own `Ident`/module select,
        // or a reference to one of an enclosing `closureDef` pattern's own
-@@ -2215,10 +2273,18 @@
+@@ -2216,10 +2274,18 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      // Only the expression's own type is widened: a type argument keeps its singleton type
      // (skunk's `'{ $e: Encoder[t] }` on an `Encoder[ps.type]` binds `t` to `ps.type`).
      val scrutType = (if topLevel then scrutType0.widenTermRefExpr else scrutType0).dealias
@@ -124,7 +125,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
          // The scrutinee's own type constructor need not be IDENTICAL to the
          // pattern's (e.g. porcupine's `Codec[String] <: Encoder[String]`,
          // matched against a pattern's `Encoder[t]`) -- `Type#baseType` finds
-@@ -2499,6 +2565,37 @@
+@@ -2500,6 +2566,37 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      case _: Function0[?] | _: Function1[?, ?] | _: Function2[?, ?, ?] => true
      case _ => false
  
@@ -162,7 +163,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
    /** For a real host object `v` (not one of our own interpreted wrappers) and
     *  a concrete class `cls` of the standard library: whether `v`'s class is
     *  `cls` or a subclass, by walking the superclass chain by name. `None` when
-@@ -2651,6 +2748,11 @@
+@@ -2652,6 +2749,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          // e: MioTimeoutException` must not swallow, say, a `ClassCastException`
          // (hearth would then report any failure as "Macro timed out").
          else if v.isInstanceOf[Throwable] && !v.isInstanceOf[InterpretedInstance] && cls.exists && cls.isClass && !cls.is(Trait) && !flatClassName(cls).startsWith("java.") && !flatClassName(cls).startsWith("scala.") then false
@@ -174,7 +175,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
          else true
        if debugEnabled then
          Console.err.println(s"[matchesRuntimeType] v.getClass=${if v == null then "null" else v.getClass} tpe=${tpe.show} cls=$cls cls.exists=${cls.exists} cls.isClass=${cls.isClass} actual=$actual actual.exists=${actual.exists} baseClasses=${if actual.exists && actual.isClass then actual.asClass.baseClasses else Nil} result=$result")
-@@ -3078,6 +3180,19 @@
+@@ -3079,6 +3181,19 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        Some(java.lang.Long.valueOf(System.nanoTime()))
      else if fn.owner.is(JavaDefined) && fn.owner.name.toString.stripSuffix("$") == "System" && fn.name.toString == "currentTimeMillis" then
        Some(java.lang.Long.valueOf(System.currentTimeMillis()))
@@ -194,7 +195,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      // `sys.addShutdownHook(...)` (hearth's `TerminationObserver` registers one
      // to notice Ctrl+C): the interpreted macro never outlives the compiler
      // process, so a hook can never fire for it -- nothing to register.
-@@ -5419,13 +5534,15 @@
+@@ -5421,13 +5536,15 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          args.headOption.collect { case s: Symbol => s.denot.moduleClass }
        case "declarations" if ownerName == "SymbolMethods" =>
          args.headOption.collect { case s: Symbol => s.denot.typeRef.info.decls.toList }
@@ -216,7 +217,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        case "annotations" if ownerName == "SymbolMethods" =>
          args.headOption.collect { case s: Symbol =>
            s.denot.annotations.flatMap {
-@@ -6855,6 +6972,15 @@
+@@ -6857,6 +6974,15 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          Some(T.PolyType(asObjectList(names).map(_.toString.toTypeName))(pt => asObjectList(bounds(pt)).asInstanceOf[List[T.TypeBounds]], pt => res(pt).asInstanceOf[Type]))
        case ("TypeLambdaModule", "apply", names :: (bounds: Function1[Object, Object] @unchecked) :: (res: Function1[Object, Object] @unchecked) :: Nil) =>
          Some(T.HKTypeLambda(asObjectList(names).map(_.toString.toTypeName))(tl => asObjectList(bounds(tl)).asInstanceOf[List[T.TypeBounds]], tl => res(tl).asInstanceOf[Type]))
@@ -232,7 +233,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        case ("MatchCaseModule", "apply", (pat: Type) :: (rhs: Type) :: Nil) => Some(T.AppliedType(defn.MatchCaseClass.typeRef, List(pat, rhs)))
        case ("FlexibleTypeModule", "apply", (tp: Type) :: Nil) => Some(T.FlexibleType(tp))
        case _ => reflectModules(owner, name, args)
-@@ -7457,6 +7583,16 @@
+@@ -7459,6 +7585,16 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        // name; `invoke` resolves it against the real Quotes API.
        case (_, "getMethod" | "getDeclaredMethod", (name: String) :: _) if fn.owner.name.toString == "Class" && fn.owner.is(JavaDefined) =>
          Some(ReflectedApiMethod(name))
@@ -249,7 +250,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        // `ctx.getClass.getProtectionDomain.getCodeSource.getLocation.toString`:
        // hearth's way of reading the Scala version off the jar a class was
        // loaded from. A self-hosted native compiler has no jars, so answer
-@@ -8190,6 +8326,7 @@
+@@ -8192,6 +8328,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        case (b: mutable.Builder[Object, Object] @unchecked, "addOne" | "+=", (v: Object) :: Nil) => b += v; Some(b)
        case (b: mutable.Builder[Object, Object] @unchecked, "result", Nil) => Some(b.result())
        case (b: mutable.Growable[Object] @unchecked, "addOne" | "+=", (v: Object) :: Nil) => b += v; Some(b)
@@ -258,9 +259,10 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        // ...): real JVM primitive bytecode instructions (`i2l`, `i2c`, ...)
        // with no method body of their own to interpret, ever -- same story
 diff --git a/compiler/src/dotty/tools/dotc/transform/Splicer.scala b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
+index b8ad6e427..9d29fce92 100644
 --- a/compiler/src/dotty/tools/dotc/transform/Splicer.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
-@@ -384,7 +384,8 @@
+@@ -405,7 +405,8 @@ object Splicer {
          // later application (on the fully-resolved `body2`, where such
          // term-level references are already actual values, not `Ident`
          // trees) is unaffected either way and is left as-is.
@@ -270,7 +272,7 @@ diff --git a/compiler/src/dotty/tools/dotc/transform/Splicer.scala b/compiler/sr
          val body1b =
            if earlyTypeBindings.isEmpty then body1
            else
-@@ -416,7 +417,7 @@
+@@ -437,7 +438,7 @@ object Splicer {
          // every such binding throughout the copied tree before wrapping it,
          // the same way inlining substitutes a type parameter for its
          // argument.
@@ -279,7 +281,7 @@ diff --git a/compiler/src/dotty/tools/dotc/transform/Splicer.scala b/compiler/sr
          if Interpreter.debugEnabled then
            Console.err.println(s"[quoteTypeBindings] body2=${body2.show} typeBindings=${typeBindings.map((s, t) => s"$s(${System.identityHashCode(s)})->${t.show}")} fullEnvKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
          val body3 =
-@@ -437,7 +438,7 @@
+@@ -458,7 +459,7 @@ object Splicer {
          // solved to, but the tree itself still names the symbol. Substitute,
          // as the term-quote case above does, so the resulting `Type[T]`
          // carries the real type (it's what `case '[List[t]]` then matches).

@@ -1,5 +1,5 @@
 diff --git a/presentation-compiler/src/main/dotty/tools/pc/PcInlayHintsProvider.scala b/presentation-compiler/src/main/dotty/tools/pc/PcInlayHintsProvider.scala
-index 115f4f26..f39e972d 100644
+index b6abd8a49..fdbd12036 100644
 --- a/presentation-compiler/src/main/dotty/tools/pc/PcInlayHintsProvider.scala
 +++ b/presentation-compiler/src/main/dotty/tools/pc/PcInlayHintsProvider.scala
 @@ -194,13 +194,24 @@ class PcInlayHintsProvider(

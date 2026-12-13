@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/classpath/ClassPath.scala b/compiler/src/dotty/tools/dotc/classpath/ClassPath.scala
-index 630ccab4..64d25856 100644
+index cb648346c..64d25856f 100644
 --- a/compiler/src/dotty/tools/dotc/classpath/ClassPath.scala
 +++ b/compiler/src/dotty/tools/dotc/classpath/ClassPath.scala
 @@ -7,7 +7,7 @@ import dotty.tools.dotc
@@ -15,14 +15,14 @@ index 630ccab4..64d25856 100644
   * A representation of the compiler's class- or sourcepath.
   */
  trait ClassPath {
--  def asURLs: Seq[URL] = Seq.empty
+-  def asURLs: Iterable[URL] = Seq.empty
 +  // java.net.URL does not exist on Scala Native (patches/scala3-0006)
 +  def asURLs: Seq[URI] = Seq.empty
    def hasPackage(pkg: String): Boolean = false
    def packages(inPackage: String): Iterable[String] = Seq.empty
    def classes(inPackage: String): Iterable[BinaryFileEntry] = Seq.empty
 diff --git a/compiler/src/dotty/tools/dotc/config/ScalaSettingsProperties.scala b/compiler/src/dotty/tools/dotc/config/ScalaSettingsProperties.scala
-index 2f93bdec..4336c53d 100644
+index 245a00038..d22d8b260 100644
 --- a/compiler/src/dotty/tools/dotc/config/ScalaSettingsProperties.scala
 +++ b/compiler/src/dotty/tools/dotc/config/ScalaSettingsProperties.scala
 @@ -2,7 +2,7 @@ package dotty.tools.dotc
@@ -35,10 +35,10 @@ index 2f93bdec..4336c53d 100644
  object ScalaSettingsProperties:
  
 diff --git a/compiler/src/dotty/tools/dotc/core/Symbols.scala b/compiler/src/dotty/tools/dotc/core/Symbols.scala
-index a867ada6..0dd62807 100644
+index 2b4ac088d..85e6d30ea 100644
 --- a/compiler/src/dotty/tools/dotc/core/Symbols.scala
 +++ b/compiler/src/dotty/tools/dotc/core/Symbols.scala
-@@ -595,8 +595,9 @@ object Symbols extends SymUtils {
+@@ -593,8 +593,9 @@ object Symbols extends SymUtils {
        try
          val jarPath: java.nio.file.Path | Null = file match
            case null => null
@@ -51,7 +51,7 @@ index a867ada6..0dd62807 100644
          if jarPath == null then NoSource
          else
 diff --git a/compiler/src/dotty/tools/dotc/interactive/LogicalSourcePath.scala b/compiler/src/dotty/tools/dotc/interactive/LogicalSourcePath.scala
-index 0d5775c9..2d28346e 100644
+index 0d5775c9d..2d28346eb 100644
 --- a/compiler/src/dotty/tools/dotc/interactive/LogicalSourcePath.scala
 +++ b/compiler/src/dotty/tools/dotc/interactive/LogicalSourcePath.scala
 @@ -4,7 +4,7 @@ import dotty.tools.dotc.classpath.SourceFileEntry
@@ -63,24 +63,11 @@ index 0d5775c9..2d28346e 100644
  
  /**
   * A ClassPath implementation that can find sources regardless of the directory where they're declared.
-diff --git a/compiler/src/dotty/tools/dotc/parsing/Parsers.scala b/compiler/src/dotty/tools/dotc/parsing/Parsers.scala
-index e34d3d4d..4db2d454 100644
---- a/compiler/src/dotty/tools/dotc/parsing/Parsers.scala
-+++ b/compiler/src/dotty/tools/dotc/parsing/Parsers.scala
-@@ -3082,7 +3082,7 @@ object Parsers {
-               val span = Span(start, in.lastOffset)
-               warning(IllegalLiteral(), start)
-               unpatch(ctx.compilationUnit.source, span)
--              val text = new String(source.content, start, span.end - start)
-+              val text = new String(source.content(), start, span.end - start)
-               patch(span, s"($text)")
-             case _ =>
-           in.nextToken()
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-index f90e3633..cca42f74 100644
+index 440ffd1aa..784ae1766 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -4728,13 +4728,13 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -4730,13 +4730,13 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
            case (s: Symbol) :: (name: String) :: Nil =>
              val prefix = if s.isClass then s.asClass.thisType else s.denot.namedType
              Some(prefix.allMembers.iterator.map(_.symbol).filter(sym =>
@@ -97,7 +84,7 @@ index f90e3633..cca42f74 100644
        case "declaredMethod" if ownerName == "SymbolMethods" =>
          args match
 diff --git a/compiler/src/dotty/tools/dotc/quoted/JavalibOverlay.scala b/compiler/src/dotty/tools/dotc/quoted/JavalibOverlay.scala
-index cf22cfb3..c4a25785 100644
+index cf22cfb33..c4a25785d 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/JavalibOverlay.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/JavalibOverlay.scala
 @@ -101,7 +101,7 @@ final class JavalibOverlay(root: AbstractFile):
@@ -116,27 +103,14 @@ index cf22cfb3..c4a25785 100644
 -      Option(AbstractFile.getDirectory(dotty.tools.io.File(path))).map(new JavalibOverlay(_))
 +      Option(AbstractFile.getDirectory(dotty.tools.io.File(path).jpath, ctx.settings.javaOutputVersion.value)).map(new JavalibOverlay(_))
      }
-diff --git a/compiler/src/dotty/tools/dotc/rewrites/Rewrites.scala b/compiler/src/dotty/tools/dotc/rewrites/Rewrites.scala
-index c47d22c4..8ed0f0d6 100644
---- a/compiler/src/dotty/tools/dotc/rewrites/Rewrites.scala
-+++ b/compiler/src/dotty/tools/dotc/rewrites/Rewrites.scala
-@@ -74,7 +74,7 @@ object Rewrites {
- 
-     def writeBack(): Unit =
-       assert(source.file != null, "Cannot rewrite nonexistent file!")
--      val chars = apply(source.content)
-+      val chars = apply(source.content())
-       val osw = OutputStreamWriter(source.file.output, UTF_8)
-       try osw.write(chars, 0, chars.length)
-       finally osw.close()
 diff --git a/compiler/src/dotty/tools/dotc/sbt/ExtractDependencies.scala b/compiler/src/dotty/tools/dotc/sbt/ExtractDependencies.scala
-index a2dcc455..fa7db020 100644
+index 3185e5b66..4fb847e40 100644
 --- a/compiler/src/dotty/tools/dotc/sbt/ExtractDependencies.scala
 +++ b/compiler/src/dotty/tools/dotc/sbt/ExtractDependencies.scala
-@@ -18,7 +18,7 @@ import dotty.tools.dotc.core.Types.*
+@@ -19,7 +19,7 @@ import dotty.tools.dotc.core.Types.*
  import dotty.tools.dotc.typer.Applications.*
  import dotty.tools.dotc.util.{NoSourcePosition, SrcPos}
- import dotty.tools.io
+ import dotty.tools.{io, printOnAssertionError}
 -import dotty.tools.io.{AbstractFile, PlainFile, ZipArchive, NoAbstractFile, FileExtension}
 +import dotty.tools.io.{AbstractFile, PlainFile, ZipArchive, FileExtension}
  import DependencyContext.*
@@ -144,7 +118,7 @@ index a2dcc455..fa7db020 100644
  import scala.collection.{Set, mutable}
 diff --git a/compiler/src/dotty/tools/io/ClassPath.scala b/compiler/src/dotty/tools/io/ClassPath.scala
 deleted file mode 100644
-index b5261d02..00000000
+index b5261d025..000000000
 --- a/compiler/src/dotty/tools/io/ClassPath.scala
 +++ /dev/null
 @@ -1,217 +0,0 @@
@@ -366,7 +340,7 @@ index b5261d02..00000000
 -@deprecated("shim for sbt's compiler interface", since = "2.12.0")
 -sealed abstract class JavaClassPath
 diff --git a/compiler/src/dotty/tools/io/VirtualDirectory.scala b/compiler/src/dotty/tools/io/VirtualDirectory.scala
-index 60cad23a..e09fad6e 100644
+index 60cad23ad..e09fad6e7 100644
 --- a/compiler/src/dotty/tools/io/VirtualDirectory.scala
 +++ b/compiler/src/dotty/tools/io/VirtualDirectory.scala
 @@ -6,7 +6,7 @@ package dotty.tools.io
@@ -388,7 +362,7 @@ index 60cad23a..e09fad6e 100644
    override def output: OutputStream = sys.error("directories cannot be written")
  
 diff --git a/compiler/src/dotty/tools/io/VirtualFile.scala b/compiler/src/dotty/tools/io/VirtualFile.scala
-index 08242b25..ddee108a 100644
+index 08242b255..ddee108a2 100644
 --- a/compiler/src/dotty/tools/io/VirtualFile.scala
 +++ b/compiler/src/dotty/tools/io/VirtualFile.scala
 @@ -31,7 +31,7 @@ class VirtualFile(override val path: String, initialContents: Array[Byte]) exten
@@ -401,7 +375,7 @@ index 08242b25..ddee108a 100644
    /** Always returns true, even if jpath is a non-existing file. */
    override def exists: Boolean = true
 diff --git a/compiler/src/dotty/tools/io/ZipArchive.scala b/compiler/src/dotty/tools/io/ZipArchive.scala
-index 44016d2d..561f0885 100644
+index 44016d2df..561f08855 100644
 --- a/compiler/src/dotty/tools/io/ZipArchive.scala
 +++ b/compiler/src/dotty/tools/io/ZipArchive.scala
 @@ -6,7 +6,7 @@
@@ -423,7 +397,7 @@ index 44016d2d..561f0885 100644
    /** ''Note:  This library is considered experimental and should not be used unless you know what you are doing.'' */
    sealed abstract class Entry(path: String, parent: Entry | Null) extends VirtualFile(path, Array.emptyByteArray) {
 diff --git a/interfaces/src/dotty/tools/dotc/interfaces/DiagnosticRelatedInformation.scala b/interfaces/src/dotty/tools/dotc/interfaces/DiagnosticRelatedInformation.scala
-index 5e8c3934..d554aa26 100644
+index 5e8c3934e..d554aa26b 100644
 --- a/interfaces/src/dotty/tools/dotc/interfaces/DiagnosticRelatedInformation.scala
 +++ b/interfaces/src/dotty/tools/dotc/interfaces/DiagnosticRelatedInformation.scala
 @@ -2,6 +2,6 @@ package dotty.tools.dotc.interfaces

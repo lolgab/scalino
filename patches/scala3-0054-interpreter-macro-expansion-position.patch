@@ -1,7 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index 1b010f915..36bc53119 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -5511,8 +5511,13 @@
+@@ -5513,8 +5513,13 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        case name if ownerName == "defnModule" =>
          defnConstant(name).orElse(defnMethod(name, args))
  

@@ -1,19 +1,18 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index 390ac0bab..cffbf49c4 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -1157,8 +1157,26 @@
-             // matching the real `DefDef.unapply`'s exact shape/order.
-             case "DefDef" => Some {
+@@ -1159,6 +1159,24 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
                case t: DefDef => Some(List(t.name.toString, t.paramss, t.tpt, if t.rhs.isEmpty then None else Some(t.rhs)))
-+              case _ => None
-+            }
+               case _ => None
+             }
 +            // `case TermParamClause(params)` / `case TypeParamClause(params)` (a library `TreeMap`
 +            // over a `DefDef`'s `paramss`): a clause IS its list of params; as real `QuotesImpl`'s
 +            // type tests, an empty clause is a term clause.
 +            case "TermParamClause" => Some {
 +              case l: List[?] if l.forall(_.isInstanceOf[ValDef]) => Some(List(l))
-               case _ => None
-             }
++              case _ => None
++            }
 +            case "TypeParamClause" => Some {
 +              case l: List[?] if l.nonEmpty && l.forall(_.isInstanceOf[TypeDef]) => Some(List(l))
 +              case _ => None
@@ -28,7 +27,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
              // `case ValDef(name, tpt, rhs) =>` (`quotes.reflect.ValDef`'s own
              // extractor) -- same story as `DefDef` just above.
              case "ValDef" => Some {
-@@ -1442,10 +1460,11 @@
+@@ -1443,10 +1461,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
                  case _ => None
                }
              case "Inlined" =>
@@ -43,7 +42,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
                  case _ => None
                }
              // The rest of the common `quotes.reflect` tree-destructuring
-@@ -2583,6 +2602,7 @@
+@@ -2584,6 +2603,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
    private def interpretStaticCall(moduleClass: Symbol, fn: Symbol, rawArgs: List[Tree], typeArgs: List[Type] = Nil)(using Env): Object =
      lazy val args = evalNonErased(rawArgs, fn)
      var intrinsic = programRuntimeCall(fn, args)
@@ -51,11 +50,10 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      if intrinsic.isEmpty then intrinsic = interpretCollectionFactory(moduleClass, fn, args)
      if intrinsic.isEmpty then intrinsic = interpretBoxingIntrinsic(fn, args)
      if intrinsic.isEmpty then intrinsic = interpretJavaReflectionIntrinsic(fn, args)
-@@ -2599,6 +2619,32 @@
-         case ddef: DefDef if !ddef.rhs.isEmpty => callUserDefDef(Some(ModuleValue(moduleClass)), ddef, args, typeArgs)
+@@ -2601,6 +2621,32 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          case _ => notInterpretable(fn)
      }
-+
+ 
 +  /** Library methods whose bodies need what scalino-dotc's own runtime lacks, answered on the host
 +   *  with the same result.
 +   *
@@ -81,10 +79,11 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
 +          Some(sb.append(s, pos, s.length).toString)
 +        case _ => None
 +    else None
- 
++
    /** `Vector(...)`/`Set(...)`/`Seq(...)`/etc: `fn.owner` is useless here
     *  (always the abstract `IterableFactory`/`SeqFactory` trait, since the
-@@ -4342,6 +4388,9 @@
+    *  call site's static type is that trait, not the concrete companion) --
+@@ -4343,6 +4389,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        inst.fields("head") :: asObjectList(inst.fields("next"))
      case _ => Nil
  
@@ -94,7 +93,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
    /** Materializes anything that behaves like a collection into a real host
     *  `Seq[Object]` -- needed wherever downstream code (ours, e.g.
     *  `IterableFactory#from`, or interpreted library code) structurally
-@@ -4725,7 +4774,7 @@
+@@ -4726,7 +4775,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      // instead of failing ~230 string tests first.
      if !quotesApiNames.contains(fn.name.toString) && !owner.mayBind then
        return quotesApiFallthrough(fn, args)
@@ -103,7 +102,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        case "reflect" if fn.owner == defn.QuotesClass =>
          // `Quotes#reflect` is implemented by returning the Quotes instance
          // itself (QuotesImpl mixes in the reflect module directly).
-@@ -4741,15 +4790,21 @@
+@@ -4742,15 +4791,21 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        // enough (a real per-argument position isn't threaded through this
        // deep) -- and, for the two abort variants, actually stops
        // expansion the same way an uncaught interpretation error would.
@@ -132,7 +131,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
          Some(().asInstanceOf[Object])
  
        case "of" if ownerName == "TypeTreeModule" =>
-@@ -5721,13 +5776,15 @@
+@@ -5723,13 +5778,15 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
            case (original: Tree) :: (qual: Tree) :: (mixOpt: Option[String @unchecked]) :: Nil =>
              Some(tpd.cpy.Super(original)(qual, mixOpt.map(x => dotty.tools.dotc.ast.untpd.Ident(x.toTypeName)).getOrElse(dotty.tools.dotc.ast.untpd.EmptyTypeIdent)))
            case _ => None
@@ -150,7 +149,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
            case _ => None
        case "copy" if ownerName == "LiteralModule" =>
          args match
-@@ -5812,7 +5869,10 @@
+@@ -5814,7 +5871,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
              Some(tpd.cpy.DefDef(original)(name.toTermName, paramss.asInstanceOf[List[tpd.ParamClause]], tpt, rhsOpt.getOrElse(tpd.EmptyTree)))
            case _ => None
  
@@ -162,7 +161,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
    end interpretQuotesApi
  
    /** An owner's name and its name without the module `$`, computed once per symbol: the guards of
-@@ -5834,8 +5894,598 @@
+@@ -5836,7 +5896,597 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     */
    private def quotesApiFallthrough(fn: Symbol, args: List[Object]): Option[Object] =
      val owner = fn.owner.name.toString
@@ -441,7 +440,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
 +        case ("PrinterModule", "ConstantStructure", 0) => Some((Printer.ConstantStructure).asInstanceOf[Object])
 +        case _ => None
 +    catch case _: ClassCastException => None // an argument of another shape
- 
++
 +  /** Every `quotes.reflect` extension method (`*Methods`) with no case in `interpretQuotesApi`,
 +   *  answered by the real `QuotesImpl`: the reflect types are aliases of dotc's own trees, types
 +   *  and symbols, which is what the interpreter holds, so the call is the compiler's own
@@ -758,11 +757,10 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
 +        case ("SourceFileMethods", "content", 1) => Some((SourceFileMethods.content(args(0).asInstanceOf[SourceFile])).asInstanceOf[Object])
 +        case _ => None
 +    catch case _: ClassCastException => None // a receiver or argument of another shape
-+
+ 
    /** The owners `interpretQuotesApi`'s cases that bind the method name (`case n if ...`) accept. */
    private def quotesApiOwnerMayBind(ownerName: String): Boolean =
-     ownerName.endsWith("Methods") || ownerName.stripSuffix("$") == "Math" || ownerName == "PrinterModule" ||
-@@ -5863,6 +6513,7 @@
+@@ -5865,6 +6515,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        case ("ImportModule", "copy", (orig: Tree) :: (expr: Tree) :: sels :: Nil) => Some(tpd.cpy.Import(orig)(expr, asObjectList(sels).asInstanceOf[List[untpd.ImportSelector]]))
        case ("TypeDefModule", "apply", (sym: Symbol) :: Nil) => Some(pos0(tpd.TypeDef(sym.asType)))
        case ("TypeDefModule", "copy", (orig: Tree) :: (n: String) :: (rhs: Tree) :: Nil) => Some(tpd.cpy.TypeDef(orig)(n.toTypeName, rhs))
@@ -770,7 +768,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        case ("ThisModule", "apply", (cls: Symbol) :: Nil) => Some(pos0(tpd.This(cls.asClass)))
        case ("ThisModule", "copy", (orig: Tree) :: q :: Nil) =>
          Some(tpd.cpy.This(orig)(opt(q) match { case Some(n: String) => untpd.Ident(n.toTypeName); case _ => untpd.EmptyTypeIdent }))
-@@ -5953,7 +6604,7 @@
+@@ -5955,7 +6606,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          Some(T.HKTypeLambda(asObjectList(names).map(_.toString.toTypeName))(tl => asObjectList(bounds(tl)).asInstanceOf[List[T.TypeBounds]], tl => res(tl).asInstanceOf[Type]))
        case ("MatchCaseModule", "apply", (pat: Type) :: (rhs: Type) :: Nil) => Some(T.AppliedType(defn.MatchCaseClass.typeRef, List(pat, rhs)))
        case ("FlexibleTypeModule", "apply", (tp: Type) :: Nil) => Some(T.FlexibleType(tp))
@@ -779,7 +777,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
  
    // Maps every member of the public `scala.quoted.Quotes#FlagsModule` API
    // (`quotes.reflect.Flags.X`) to its real dotc `FlagSet` constant -- was
-@@ -6164,8 +6815,13 @@
+@@ -6166,8 +6817,13 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          // value comes back is equivalent to constant-folding it: success
          // here already means every sub-part was itself constant-derivable
          // (interpretation has no other way to produce a value).
@@ -794,7 +792,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
  
    private def literalConstant(v: Object): Option[Constant] = v match
      case v: java.lang.Boolean => Some(Constant(v.booleanValue))
-@@ -7650,7 +8306,7 @@
+@@ -7652,7 +8308,7 @@ object Interpreter:
      "classSymbol", "companionClass", "companionModule", "constructor", "copy", "current",
      "dealias", "dealiasKeepOpaques", "declarations", "declaredMethod", "derivesFrom", "doubleWrapper",
      "empty", "end", "endColumn", "endLine", "erasedArgs", "error",

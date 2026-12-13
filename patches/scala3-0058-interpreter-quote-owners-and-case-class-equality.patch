@@ -1,7 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index 5b620c530..c3e95207e 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -2077,7 +2077,7 @@
+@@ -2078,7 +2078,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     */
    private def boundPatternType(tp: Type, bindingSyms: Set[Symbol])(using env: Env): Type =
      // Most patterns mention no bound type parameter: don't scan `env` for them.
@@ -10,7 +11,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
        return resolveDependentType(tp)
      val bindings = env.iterator.collect { case (sym, t: Type) if sym.isType && !bindingSyms.contains(sym) => (sym, t) }.toList
      val substituted = if bindings.isEmpty then tp else tp.subst(bindings.map(_._1), bindings.map(_._2))
-@@ -3583,8 +3583,10 @@
+@@ -3584,8 +3584,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
            inherited.flatMap { (param, arg, concrete) =>
              if concrete then (param, arg) :: Nil
              else
@@ -22,7 +23,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
            }
          // Resolved once per instance, in the environment it was created in (every call on it
          // passes here; hearth makes many such anonymous instances).
-@@ -8304,14 +8306,17 @@
+@@ -8306,14 +8308,17 @@ final class InterpretedInstance(val cls: Symbol, val outerEnv: Map[Symbol, Objec
    // under reference identity (the default `AnyRef#equals` this class would
    // otherwise inherit unchanged), every freshly-rebuilt but content-
    // identical instance compares unequal forever, an infinite loop.
@@ -46,9 +47,10 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
  
  /** `InterpretedInstance.fields` keys of an interpreted exception's message and cause. */
 diff --git a/compiler/src/dotty/tools/dotc/transform/Splicer.scala b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
+index c10794e88..b8ad6e427 100644
 --- a/compiler/src/dotty/tools/dotc/transform/Splicer.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
-@@ -426,7 +426,7 @@
+@@ -447,7 +447,7 @@ object Splicer {
              new TreeTypeMap(typeMap = tp => resolveDependentType(tp.subst(from, to))).transform(body2)
          if Interpreter.debugEnabled then
            Console.err.println(s"[quoteBody3] body2.show=${body2.show} body3.show=${body3.show} body3.tpe=${body3.tpe.show}")
@@ -57,7 +59,7 @@ diff --git a/compiler/src/dotty/tools/dotc/transform/Splicer.scala b/compiler/sr
  
        // Interpret level -1 `Type.of[T]`
        case Apply(TypeApply(fn, quoted :: Nil), _) if fn.symbol == defn.QuotedTypeModule_of =>
-@@ -458,6 +458,23 @@
+@@ -479,6 +479,23 @@ object Splicer {
       *  all interprets directly to an `ExprImpl` too. Recurses into the
       *  result in case it contains further nested splices.
       */

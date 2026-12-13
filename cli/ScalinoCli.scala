@@ -630,7 +630,9 @@ object ScalinoCli:
     // `//> using runEnv KEY=VALUE`: extra environment for the program `run`/`test` start
     runEnv: List[String] = Nil,
     // absolute directories of `//> using dependsOn`: upstream modules, see cli/Modules.scala
-    dependsOn: List[String] = Nil
+    dependsOn: List[String] = Nil,
+    // `//> using jsEmitWasm true`: link to WebAssembly (scala-cli's name), see resolveJsOpts
+    jsEmitWasm: Option[Boolean] = None
   )
 
   /** A path from a `//> using` line: relative to the declaring file, or, when nothing is there, to the
@@ -660,7 +662,7 @@ object ScalinoCli:
     "nativeTargetTriple", "nativeTargetTriples", "nativeSysroot", "nativePkgConfig",
     "platform", "platforms", "target.platform", "jsModuleKind", "jsMode", "jsEmitSourceMaps", "jsClient", "jsClientOut", "shared",
     "jsNoOpt", "jsCheckIr", "jsHeader", "jsEsVersionStr", "jsModuleSplitStyleStr", "jsSmallModuleForPackage", "jsAvoidClasses", "jsAvoidLetsAndConsts", "jsAllowBigIntsForLongs",
-    "postLink", "runEnv", "dependsOn",
+    "jsEmitWasm", "postLink", "runEnv", "dependsOn",
     "nativeEmbedResources", "nativeMultithreading", "nativeDirectCodegen", "nativeCompactHeaders", "nativeGcStwSweep", "nativeHeapHistogram", "nativeDebugInfo", "nativeOptimize",
     // `scalino package --format ...` metadata -- see cli/Packaging.scala
     "packageName", "packageVersion", "packageDescription", "packageMaintainer", "packageLicense",
@@ -779,6 +781,7 @@ object ScalinoCli:
     var jsAvoidClasses = Option.empty[Boolean]
     var jsAvoidLetsAndConsts = Option.empty[Boolean]
     var jsAllowBigIntsForLongs = Option.empty[Boolean]
+    var jsEmitWasm = Option.empty[Boolean]
     var postLink = List.empty[String]
     var runEnv = List.empty[String]
     var dependsOn = List.empty[String]
@@ -846,6 +849,7 @@ object ScalinoCli:
         directiveBool(line, "jsAvoidClasses").foreach(v => jsAvoidClasses = Some(v))
         directiveBool(line, "jsAvoidLetsAndConsts").foreach(v => jsAvoidLetsAndConsts = Some(v))
         directiveBool(line, "jsAllowBigIntsForLongs").foreach(v => jsAllowBigIntsForLongs = Some(v))
+        directiveBool(line, "jsEmitWasm").foreach(v => jsEmitWasm = Some(v))
         directiveValues(line, "jsModuleKind").foreach(_.headOption.foreach(v => jsModuleKind = Some(v)))
         directiveValues(line, "jsMode").foreach(_.headOption.foreach(v => jsMode = Some(v)))
         directiveBool(line, "jsEmitSourceMaps").foreach(v => jsSourceMaps = Some(v))
@@ -874,7 +878,7 @@ object ScalinoCli:
       nativeTargetTriples, nativeSysroots, nativePkgConfig,
       platform, jsModuleKind, jsMode, jsSourceMaps, jsClients.distinct, shared.distinct,
       jsNoOpt, jsCheckIr, jsHeader, jsEsVersion, jsAvoidClasses, jsAvoidLetsAndConsts, jsAllowBigIntsForLongs, jsClientOut, jsModuleSplitStyle, jsSmallModulePackages.distinct,
-      postLink, runEnv, dependsOn.distinct
+      postLink, runEnv, dependsOn.distinct, jsEmitWasm
     )
 
   /** scala-cli's dependency formats (only `org::name::version` is advertised in
@@ -2925,12 +2929,15 @@ object ScalinoCli:
   // `-scalajs` (patches/scala3-0039) and emits `.sjsir`; dist/scalino-jslink (the Scala.js linker,
   // itself a Scala Native binary) turns those into JavaScript; node runs it. No JVM anywhere.
 
-  /** `moduleKind`: commonjs | esmodule | none. `mode`: fast (no optimizer) | full (optimizer + minifier). */
+  /** `moduleKind`: commonjs | esmodule | none | wasm (a standalone Wasm module, no JavaScript: the only kind where
+   *  `@WasmImport`/`@WasmExport` link). `mode`: fast (no optimizer) | full (optimizer + minifier). `wasm`: link
+   *  to WebAssembly, loaded by an ES module (always true for the `wasm` kind). */
   case class JsOpts(
     moduleKind: String = "none", mode: String = "fast", sourceMaps: Boolean = false, checkIr: Boolean = false,
     header: Option[String] = None, esVersion: Option[String] = None, avoidClasses: Boolean = false,
     avoidLetsAndConsts: Boolean = false, bigIntsForLongs: Boolean = false,
-    splitStyle: String = "fewest", smallModulePackages: List[String] = Nil)
+    splitStyle: String = "fewest", smallModulePackages: List[String] = Nil, wasm: Boolean = false):
+    def wasmModule: Boolean = moduleKind == "wasm"
 
   def platformName(v: String): String = v.toLowerCase match
     case "native" | "scala-native" | "scalanative" => "native"
@@ -2952,12 +2959,18 @@ object ScalinoCli:
 
   def resolveJsOpts(d: Directives, o: RunOpts, defaultMode: String = "dev"): JsOpts =
     // scala-cli's defaults: a plain script (no module system), no source maps
+    val emitWasm = o.cliJsEmitWasm || d.jsEmitWasm.contains(true)
     val kind = o.cliJsModuleKind.orElse(d.jsModuleKind).map(_.toLowerCase) match
-      case None => "none"
+      // Scala.js's WebAssembly is loaded by an ES module: the one kind it has besides the standalone one
+      case None => if emitWasm then "esmodule" else "none"
       case Some("commonjs" | "common") => "commonjs"
       case Some("esmodule" | "es" | "mjs") => "esmodule"
       case Some("nomodule" | "none") => "none"
-      case Some(other) => fail(s"unknown js module kind '$other' (expected commonjs, esmodule or nomodule)")
+      case Some("wasm" | "wasmmodule") => "wasm"
+      case Some(other) => fail(s"unknown js module kind '$other' (expected commonjs, esmodule, nomodule or wasm)")
+    if emitWasm && kind != "esmodule" && kind != "wasm" then
+      fail(s"--js-emit-wasm needs --js-module-kind esmodule (or wasm), not $kind")
+    val wasm = emitWasm || kind == "wasm"
     val mode = o.cliJsMode.orElse(d.jsMode).map(_.toLowerCase) match
       case None => if defaultMode == "release" then "full" else "fast"
       case Some("dev" | "fast" | "fastlinkjs" | "fastopt") => "fast"
@@ -2973,6 +2986,7 @@ object ScalinoCli:
       case Some(other) => fail(s"unknown js module split style '$other' (expected fewestmodules, smallestmodules or smallmodulesfor)")
     if split == "smallfor" && packages.isEmpty then fail("--js-module-split-style smallmodulesfor needs --js-small-module-for-package")
     if split != "fewest" && kind != "esmodule" then fail("a js module split style needs --js-module-kind esmodule")
+    if split != "fewest" && wasm then fail("a WebAssembly link is one module: a js module split style is not supported with it")
     JsOpts(
       kind,
       if o.cliJsNoOpt || d.jsNoOpt.contains(true) then "fast" else mode,
@@ -2983,7 +2997,7 @@ object ScalinoCli:
       o.cliJsAvoidClasses || d.jsAvoidClasses.contains(true),
       o.cliJsAvoidLetsAndConsts || d.jsAvoidLetsAndConsts.contains(true),
       o.cliJsAllowBigInts || d.jsAllowBigIntsForLongs.contains(true),
-      split, packages)
+      split, packages, wasm)
 
   /** Compiles with `-scalajs`, finds the entry point, links with scalino-jslink. Returns the main class
    *  and the linked JavaScript file. */
@@ -3015,7 +3029,7 @@ object ScalinoCli:
     }
     val outDir = outDirOverride.getOrElse(Paths.get(".scalino-build").resolve(mainClass).resolve("js"))
     if !Progress.live then
-      System.err.println(Color.gray(s"Linking project (Scala.js ${BuildInfo.scalaJsVersion}, ${if js.mode == "full" then "release" else "dev"})"))
+      System.err.println(Color.gray(s"Linking project (Scala.js ${BuildInfo.scalaJsVersion}, ${if js.mode == "full" then "release" else "dev"}${if js.wasm then ", WebAssembly" else ""})"))
     // a directory the user named may hold other files: never wipe it
     (mainClass, linkJs(mainClass, outDir, compiledDir.toString :: linkOnlyClasspath ::: extraClasspath.split(CP_SEP).filter(_.nonEmpty).toList, progArgs, logLevel, js, watch, wipe = outDirOverride.isEmpty))
 
@@ -3096,6 +3110,7 @@ object ScalinoCli:
       (if js.avoidClasses then List("--avoid-classes") else Nil) ++
       (if js.avoidLetsAndConsts then List("--avoid-lets-and-consts") else Nil) ++
       (if js.bigIntsForLongs then List("--bigints-for-longs") else Nil) ++
+      (if js.wasm && !js.wasmModule then List("--wasm") else Nil) ++
       classpath
     // Nothing changed since the last link into `outDir`, and the files in it are the ones that link
     // wrote (same size and time: not another project's with the same output directory, not restored
@@ -3146,6 +3161,136 @@ object ScalinoCli:
     }
     if !Files.isExecutable(Paths.get(exe)) then fail(s"cannot run '$exe' -- is it an executable file?")
     if name == "deno" then List(exe, "run", "--allow-all") else List(exe)
+
+  /** What runs a standalone Wasm module (`--js-module-kind wasm`) on node: scalajs-env-nodejs 1.7.0's
+   *  `importWasmModule`, the host vanilla Scala.js runs and tests such a module on. The module's imports
+   *  are resolved like JavaScript imports; a relative module name from the directory given as the second
+   *  argument (scalino passes the one it runs in: the link's own directory is rebuilt on every link), else
+   *  from the `.wasm` file's. Its `main` runs when it is instantiated. The bytes are that project's `WasmGCArrayStringConversionModule`
+   *  (Apache-2.0, Copyright EPFL), the `stringToArray`/`arrayToString` helpers its `scalajs:com` uses. */
+  private val wasmModuleRunner: String =
+    s"""|// Generated by scalino: runs a Scala.js standalone Wasm module (ModuleKind.WasmModule).
+       |// Adapted from scalajs-env-nodejs 1.7.0 (https://github.com/scala-js/scala-js-js-envs), Apache-2.0, Copyright EPFL.
+       |const helperModuleBytes = new Uint8Array([
+       |  0,97,115,109,1,0,0,0,1,166,128,128,0,6,94,119,1,96,1,111,1,127,96,3,111,99,0,127,1,127,96,3,
+       |  99,0,127,127,1,100,111,96,1,111,1,100,0,96,1,100,0,1,111,2,223,128,128,0,3,14,119,97,115,109,58,106,
+       |  115,45,115,116,114,105,110,103,6,108,101,110,103,116,104,0,1,14,119,97,115,109,58,106,115,45,115,116,114,105,110,103,
+       |  17,105,110,116,111,67,104,97,114,67,111,100,101,65,114,114,97,121,0,2,14,119,97,115,109,58,106,115,45,115,116,114,
+       |  105,110,103,17,102,114,111,109,67,104,97,114,67,111,100,101,65,114,114,97,121,0,3,3,131,128,128,0,2,4,5,7,
+       |  161,128,128,0,2,13,115,116,114,105,110,103,84,111,65,114,114,97,121,0,3,13,97,114,114,97,121,84,111,83,116,114,
+       |  105,110,103,0,4,10,172,128,128,0,2,151,128,128,0,1,1,100,0,32,0,32,0,16,0,251,7,0,34,1,65,0,
+       |  16,1,26,32,1,11,140,128,128,0,0,32,0,65,0,32,0,251,15,16,2,11
+       |]);
+       |const { stringToArray, arrayToString } =
+       |  (await WebAssembly.instantiate(helperModuleBytes, {}, { builtins: ['js-string'] })).instance.exports;
+       |const { readFile } = await import('node:fs/promises');
+       |const { dirname, resolve } = await import('node:path');
+       |const path = resolve(process.argv[2]);
+       |// a null prototype is required to isolate Wasm even from what's in Object.prototype
+       |const importsObj = Object.create(null);
+       |if (typeof scalajsCom !== 'undefined') {
+       |  const comImport = Object.create(null);
+       |  comImport.send = (msg) => scalajsCom.send(arrayToString(msg));
+       |  importsObj["scalajs:com"] = comImport;
+       |}
+       |const module = await WebAssembly.compile(await readFile(path));
+       |const dir = process.argv[3] !== undefined ? resolve(process.argv[3]) : dirname(path);
+       |for (const importDecl of WebAssembly.Module.imports(module)) {
+       |  const moduleName = importDecl.module;
+       |  if (!Object.hasOwn(importsObj, moduleName)) {
+       |    const resolved = (moduleName.startsWith("./") || moduleName.startsWith("../")) ? resolve(dir, moduleName) : moduleName;
+       |    importsObj[moduleName] = await import(resolved);
+       |  }
+       |}
+       |const instance = await WebAssembly.instantiate(module, importsObj);
+       |if (typeof scalajsCom !== 'undefined') {
+       |  const newReceive = instance.exports["scalajs:com/receive"];
+       |  if (newReceive !== undefined) scalajsCom.init((msg) => newReceive(stringToArray(msg)));
+       |}
+       |""".stripMargin
+
+  /** The command that runs a linked program: its JavaScript file, or a standalone Wasm module through
+   *  `wasmModuleRunner` (written under `.scalino-build`). */
+  def jsRunCommand(linked: Path): List[String] =
+    if !linked.getFileName.toString.endsWith(".wasm") then jsRuntimeCommand() :+ linked.toString
+    else
+      val runner = Paths.get(".scalino-build", "_scratch", "run-wasm-module.mjs").toAbsolutePath
+      Files.createDirectories(runner.getParent)
+      if !Files.isRegularFile(runner) || readFile(runner) != wasmModuleRunner then Files.write(runner, wasmModuleRunner.getBytes("UTF-8"))
+      jsRuntimeCommand() ++ List(runner.toString, linked.toAbsolutePath.toString, Paths.get("").toAbsolutePath.toString)
+
+  /** A Wasm module's `sourceMappingURL` custom section set to `url`, the other sections unchanged (`None` if
+   *  it has none). The section can sit anywhere after the header; each is id, LEB128 size, content. */
+  def withWasmSourceMapUrl(wasm: Array[Byte], url: String): Option[Array[Byte]] =
+    def readLeb(at: Int): (Int, Int) =
+      var result = 0
+      var shift = 0
+      var i = at
+      var more = true
+      while more do
+        val b = wasm(i) & 0xff
+        result |= (b & 0x7f) << shift
+        shift += 7
+        i += 1
+        more = (b & 0x80) != 0
+      (result, i)
+    def leb(n: Int): Array[Byte] =
+      val out = new java.io.ByteArrayOutputStream
+      var v = n
+      while
+        val b = v & 0x7f
+        v >>>= 7
+        out.write(if v != 0 then b | 0x80 else b)
+        v != 0
+      do ()
+      out.toByteArray
+    def str(s: String): Array[Byte] =
+      val b = s.getBytes("UTF-8")
+      leb(b.length) ++ b
+    var pos = 8
+    var found: Option[Array[Byte]] = None
+    while found.isEmpty && pos < wasm.length do
+      val id = wasm(pos)
+      val (size, contentStart) = readLeb(pos + 1)
+      val end = contentStart + size
+      if id == 0 then
+        val (nameLen, nameStart) = readLeb(contentStart)
+        if new String(wasm, nameStart, nameLen, "UTF-8") == "sourceMappingURL" then
+          val content = str("sourceMappingURL") ++ str(url)
+          found = Some(wasm.take(pos) ++ (Array[Byte](0) ++ leb(content.length) ++ content) ++ wasm.drop(end))
+      pos = end
+    found
+
+  /** `package` of a WebAssembly link. A standalone module (`--js-module-kind wasm`) is the `.wasm` file
+   *  alone; otherwise the ES module entry point, the loader it imports and the `.wasm` file it loads, renamed
+   *  after `out` (`hello.mjs`, `hello.loader.mjs`, `hello.wasm`). Source maps (the `.wasm`'s) follow. */
+  def copyWasmLink(linked: Path, out: Path): Unit =
+    val dir = linked.getParent
+    val outDir = Option(out.toAbsolutePath.getParent).getOrElse(Paths.get("").toAbsolutePath)
+    Files.createDirectories(outDir)
+    val base = out.getFileName.toString.replaceAll("\\.(mjs|js|wasm)$", "")
+    def copyWasm(from: Path, to: Path): Unit =
+      val bytes = Files.readAllBytes(from)
+      val map = from.resolveSibling(from.getFileName.toString + ".map")
+      val mapName = to.getFileName.toString + ".map"
+      if Files.exists(map) then
+        Files.write(to, withWasmSourceMapUrl(bytes, "./" + mapName).getOrElse(bytes))
+        Files.copy(map, to.resolveSibling(mapName), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      else Files.write(to, bytes)
+    if linked.getFileName.toString.endsWith(".wasm") then copyWasm(linked, out)
+    else
+      if out.getFileName.toString.endsWith(".wasm") then
+        fail(s"output path '$out': the package of --js-emit-wasm is its ES module (name it .mjs); $base.wasm is written next to it")
+      val entry = readFile(linked)
+      def rewire(text: String, from: String, to: String): String =
+        if text.split(java.util.regex.Pattern.quote(from), -1).length != 2 then
+          fail(s"cannot package the WebAssembly link: ${linked.getFileName} does not refer to $from exactly once")
+        text.replace(from, to)
+      val wasmName = "main.wasm"
+      val rewired = rewire(rewire(entry, "\"./__loader.mjs\"", s"\"./$base.loader.mjs\""), s"\"./$wasmName\"", s"\"./$base.wasm\"")
+      Files.write(out, rewired.getBytes("UTF-8"))
+      Files.copy(dir.resolve("__loader.mjs"), outDir.resolve(s"$base.loader.mjs"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      copyWasm(dir.resolve(wasmName), outDir.resolve(s"$base.wasm"))
 
   /** Copies the linked file to `out` (and its source map next to it, with the map reference renamed). */
   def copyJs(jsFile: Path, out: Path): Unit =
@@ -3206,6 +3351,7 @@ object ScalinoCli:
           None
         case None =>
           if jsOpts.splitStyle != "fewest" then fail("a jsClient with a module split style is many files: set --js-client-out (or //> using jsClientOut) to write them to a directory")
+          if jsOpts.wasm then fail("a jsClient linked to WebAssembly is several files: set --js-client-out (or //> using jsClientOut) to write them to a directory")
           val resources = Paths.get(".scalino-build", "_client", "resources")
           deleteRecursively(resources)
           copyJs(jsFile, resources.resolve("client").resolve("main.js"))
@@ -3226,6 +3372,7 @@ object ScalinoCli:
     def link(progArgs: List[String]) = buildJs(expanded, progArgs, explicitMainClass, extraClasspath, options, extraCompileOnlyClasspath, o.logLevel, !o.noIncremental, jsOpts, o.watch)
     mode match
       case "run" =>
+        if coverage.nonEmpty && jsOpts.wasmModule then fail("--coverage is not supported with --js-module-kind wasm: the coverage runtime writes its data through JavaScript")
         // Scala.js has no process arguments: they are linked into the program, so a `run` is a fresh link.
         val (_, jsFile) =
           if coverage.isEmpty then link(o.progArgs)
@@ -3234,17 +3381,22 @@ object ScalinoCli:
             val invoker = Coverage.jsRuntimeSource()
             val covOptions = Coverage.optionsFor(expanded, expanded.filter(isCoverageTestSource) :+ invoker)
             buildJs(expanded :+ invoker, o.progArgs, explicitMainClass, extraClasspath, options ++ covOptions, extraCompileOnlyClasspath, o.logLevel, !o.noIncremental, jsOpts, o.watch)
-        runMeasured(jsRuntimeCommand() :+ jsFile.toString, coverage, o, runEnvOf(directives, o))
+        runMeasured(jsRunCommand(jsFile), coverage, o, runEnvOf(directives, o))
       case "package" =>
         if jsOpts.splitStyle != "fewest" then fail("package writes one file: a js module split style is not supported here (use a jsClient with --js-client-out)")
         val (mainClass, jsFile) = link(Nil)
         val ext = jsFile.getFileName.toString.substring(jsFile.getFileName.toString.lastIndexOf('.'))
         val out = Paths.get(o.out.getOrElse(mainClass.substring(mainClass.lastIndexOf('.') + 1) + ext))
         if Files.isDirectory(out) then fail(s"output path '$out' is a directory")
-        copyJs(jsFile, out)
+        if jsOpts.wasm then copyWasmLink(jsFile, out) else copyJs(jsFile, out)
         if !o.quiet then
           val shown = if out.isAbsolute || out.startsWith("..") then out.toString else "./" + out
-          println(s"Wrote ${out.toAbsolutePath.normalize}, run it with\n  node $shown")
+          val base = out.getFileName.toString.replaceAll("\\.(mjs|js|wasm)$", "")
+          if jsOpts.wasmModule then
+            println(s"Wrote ${out.toAbsolutePath.normalize}, a standalone WebAssembly module: its host instantiates it with the modules its @WasmImports name")
+          else if jsOpts.wasm then
+            println(s"Wrote ${out.toAbsolutePath.normalize} (with $base.loader.mjs and $base.wasm next to it), run it with\n  node $shown")
+          else println(s"Wrote ${out.toAbsolutePath.normalize}, run it with\n  node $shown")
         0
       case "compile" =>
         compileOnly(expanded, extraClasspath, options, extraCompileOnlyClasspath, !o.noIncremental, js = true)
@@ -3430,6 +3582,8 @@ object ScalinoCli:
     val testClasspath = (moduleCp ++ List(resolveJsDeps(testDeps, depsCache, repos)) ++ directives.jars ++ directives.resourceDirs).filter(_.nonEmpty).mkString(CP_SEP)
     val options = directives.options ++ o.cliOptions ++ directives.testOptions
     val jsOpts = resolveJsOpts(directives, o)
+    if jsOpts.wasmModule then
+      fail("scalino test does not support --js-module-kind wasm: test frameworks (munit, utest, ...) and the test driver use JavaScript interop, which a standalone Wasm module has none of (--js-emit-wasm tests on WebAssembly)")
     val cc = computeJsCompileClasspath(testClasspath, extraCompileOnlyClasspath)
 
     // Pass 1: the project's own sources, to scan before the driver (which names those classes) exists.
@@ -3802,13 +3956,15 @@ object ScalinoCli:
        |  --platform scala-js|scala-native   same as --js / --native
        |  --js-mode dev|release     fastLinkJS (default), or fullLinkJS: optimizer + minifier
        |  --js-client-out <dir>     write a `jsClient` (all linked files + manifest.json) to <dir> instead of embedding it
-       |  --js-module-kind <kind>   commonjs/common, esmodule/es (writes .mjs) or nomodule/none (default)
+       |  --js-module-kind <kind>   commonjs/common, esmodule/es (writes .mjs), nomodule/none (default), or wasm:
+       |                            a standalone WebAssembly module, no JavaScript (where @WasmImport/@WasmExport link)
+       |  --js-emit-wasm            link to WebAssembly (main.wasm, loaded by the ES module main.mjs)
        |  --js-emit-source-maps     emit source maps (off by default)
        |  --js-no-opt               no optimizer, even with --js-mode release
        |  --js-module-split-style fewestmodules|smallestmodules|smallmodulesfor   (esmodule only; many files,
        |                            needs --js-client-out for a client)
        |  --js-small-module-for-package <pkg>   small modules for a package and its subpackages (repeatable)
-       |  --js-check-ir  --js-header <text>  --js-es-version <es2015...es2021>
+       |  --js-check-ir  --js-header <text>  --js-es-version <es2015...es2026>
        |  --js-avoid-classes  --js-avoid-lets-and-consts  --js-allow-big-ints-for-longs
        |  --js-runtime node|deno|bun  what `run` and `test` execute the program with
        |  `org::name::version` dependencies resolve to `name_sjs1_3`; `package -o app.js` copies the bundle.
@@ -3870,10 +4026,10 @@ object ScalinoCli:
        |                                             its jsClient; relative to this file, else to the cwd)
        |  //> using platform js                (Scala.js instead of Scala Native)
        |  //> using jsMode release             (dev|release)
-       |  //> using jsModuleKind esmodule      (commonjs|esmodule|nomodule)
+       |  //> using jsModuleKind esmodule      (commonjs|esmodule|nomodule|wasm)
        |  //> using jsEmitSourceMaps true       (also jsNoOpt, jsCheckIr, jsHeader, jsEsVersionStr, jsModuleSplitStyleStr,
        |                                             jsSmallModuleForPackage, jsAvoidClasses,
-       |                                             jsAvoidLetsAndConsts, jsAllowBigIntsForLongs)
+       |                                             jsAvoidLetsAndConsts, jsAllowBigIntsForLongs, jsEmitWasm)
        |  //> using target.platform scala-js     (this file is only compiled for that platform)
        |""".stripMargin
 
@@ -4330,6 +4486,7 @@ object ScalinoCli:
     cliJsAvoidClasses: Boolean = false,
     cliJsAvoidLetsAndConsts: Boolean = false,
     cliJsAllowBigInts: Boolean = false,
+    cliJsEmitWasm: Boolean = false,
     cliJsRuntime: Option[String] = None,
     cliPostLink: List[String] = Nil,
     cliRunEnv: List[String] = Nil,
@@ -4403,7 +4560,8 @@ object ScalinoCli:
           die("--js-version is not supported -- this toolchain only ever targets the one pinned Scala.js version it was built for")
         case "--js-module-split-style" => o = o.copy(cliJsModuleSplitStyle = Some(args(i + 1))); i += 1
         case "--js-small-module-for-package" => o = o.copy(cliJsSmallModulePackages = o.cliJsSmallModulePackages :+ args(i + 1)); i += 1
-        case f @ ("--js-dom" | "--js-emit-wasm" | "--js-es-module-import-map" | "--js-source-maps-path") =>
+        case "--js-emit-wasm" => o = o.copy(cliJsEmitWasm = true)
+        case f @ ("--js-dom" | "--js-es-module-import-map" | "--js-source-maps-path") =>
           die(s"$f is not supported")
         case "--native-version" =>
           die("--native-version is not supported -- this toolchain only ever targets the one pinned scala-native version it was built for")
@@ -5096,12 +5254,12 @@ object ScalinoCli:
   // commands that take neither files nor build options
   private val completionBareCommands = "remove outdated update doctor version clean"
   // Closed value sets of the Scala.js options (scala-cli's spellings, see resolveJsOpts/platformName)
-  private val completionJsModuleKinds = "commonjs common esmodule es nomodule none"
+  private val completionJsModuleKinds = "commonjs common esmodule es nomodule none wasm"
   private val completionJsModes = "dev fast fastLinkJS release full fullLinkJS"
   private val completionPlatforms = "scala-js scala-native js native"
   private val completionJsRuntimes = "node deno bun"
   private val completionJsSplitStyles = "fewestmodules smallestmodules smallmodulesfor"
-  private val completionJsEsVersions = "es5_1 es2015 es2016 es2017 es2018 es2019 es2020 es2021"
+  private val completionJsEsVersions = "es5_1 es2015 es2016 es2017 es2018 es2019 es2020 es2021 es2022 es2023 es2024 es2025 es2026"
   private def completionTriples: String = Sysroot.Supported.mkString(" ")
   private def completionCoverageFormats: String = Coverage.Formats.mkString(" ")
   private val completionOptions =
@@ -5113,7 +5271,7 @@ object ScalinoCli:
     "--native-cpp-compile --native-pkg-config --native-prune --native-target --embed-resources --native-multithreading " +
     "--native-direct-codegen --native-compact-headers --native-gc-stw-sweep --native-heap-histogram --native-debug-info --native-optimize " +
     "--js --native --platform --js-mode --js-client-out --js-module-kind --js-emit-source-maps --js-no-opt --js-check-ir --js-header --js-es-version --js-module-split-style --js-small-module-for-package " +
-    "--js-avoid-classes --js-avoid-lets-and-consts --js-allow-big-ints-for-longs --js-runtime " +
+    "--js-avoid-classes --js-avoid-lets-and-consts --js-allow-big-ints-for-longs --js-emit-wasm --js-runtime " +
     "--formats --package-name --package-version " +
     "--organization --name --module-name --project-version --compute-version --url --license --vcs --description --developer " +
     "--version-scheme --publish-repository --gpg-key --gpg-option --secret-key --secret-key-password --signer --user --password " +

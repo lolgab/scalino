@@ -33,6 +33,10 @@ import org.scalajs.logging.*
  *  Prints the output module file names, one per line, on stdout as `module: NAME`. An ES module is
  *  written as `.mjs`, so node runs it without a package.json.
  *
+ *  `--wasm` links to WebAssembly instead of JavaScript (an ES module: `main.mjs` loads `main.wasm`),
+ *  `--module-kind wasm` to a standalone Wasm module (`main.wasm`, no JavaScript interop at all; the only
+ *  module kind where `@WasmImport`/`@WasmExport` link). Either is one module: no split styles.
+ *
  *  scalino-jslink --find-mains CLASSPATH_ENTRY...
  *
  *  Prints, one per line, the classes on the class path with a static `main(Array[String])`.
@@ -61,7 +65,7 @@ final class RunLoop extends ExecutionContext:
 object JsLink:
   private val Usage =
     """usage: scalino-jslink --out DIR [--main CLASS | --main-noargs CLASS | --module-initializer CLASS.method]...
-      |                      [--main-arg ARG]... [--module-kind esmodule|commonjs|none] [--mode fast|full] [--source-maps|--no-source-maps]
+      |                      [--main-arg ARG]... [--module-kind esmodule|commonjs|none|wasm] [--wasm] [--mode fast|full] [--source-maps|--no-source-maps]
       |                      [--module-split-style fewest|smallest|smallfor] [--small-module-for-package PKG]...
       |                      [--check-ir] [--pretty-print] [--log quiet|info|verbose] CLASSPATH_ENTRY...
       |       scalino-jslink --find-mains CLASSPATH_ENTRY...
@@ -75,6 +79,7 @@ object JsLink:
       inits: List[List[String] => ModuleInitializer] = Nil,
       mainArgs: List[String] = Nil,
       moduleKind: ModuleKind = ModuleKind.NoModule,
+      wasm: Boolean = false,
       splitStyle: String = "fewest",
       smallModulePackages: List[String] = Nil,
       full: Boolean = false,
@@ -108,6 +113,7 @@ object JsLink:
         case "esmodule" => ModuleKind.ESModule
         case "commonjs" => ModuleKind.CommonJSModule
         case "none" | "nomodule" => ModuleKind.NoModule
+        case "wasm" | "wasmmodule" => ModuleKind.WasmModule
         case _ => fail(s"unknown module kind: $v")
       parse(t, o.copy(moduleKind = k))
     case "--module-split-style" :: v :: t =>
@@ -120,6 +126,7 @@ object JsLink:
     case "--source-maps" :: t => parse(t, o.copy(sourceMaps = true))
     case "--no-source-maps" :: t => parse(t, o.copy(sourceMaps = false))
     case "--check-ir" :: t => parse(t, o.copy(checkIR = true))
+    case "--wasm" :: t => parse(t, o.copy(wasm = true))
     case "--header" :: v :: t => parse(t, o.copy(header = Some(v)))
     case "--es-version" :: v :: t => parse(t, o.copy(esVersion = Some(v)))
     case "--avoid-classes" :: t => parse(t, o.copy(avoidClasses = true))
@@ -230,8 +237,16 @@ object JsLink:
       return
     val out = Paths.get(o.out.getOrElse(fail("--out is required")))
 
+    // The WebAssembly backend's own requirements (WebAssemblyLinkerBackend), as errors rather than its `require`s.
+    val wasmModule = o.moduleKind == ModuleKind.WasmModule
+    val wasm = o.wasm || wasmModule
+    if wasm then
+      if !wasmModule && o.moduleKind != ModuleKind.ESModule then fail("--wasm needs --module-kind esmodule (or wasm)")
+      if o.splitStyle != "fewest" then fail("a WebAssembly link is one module: --module-split-style is not supported with it")
+
     val logger: Logger = o.log match
-      case "quiet" => NullLogger
+      // quiet hides the progress, not why a link failed
+      case "quiet" => new ScalaConsoleLogger(Level.Error)
       case "verbose" => new ScalaConsoleLogger(Level.Debug)
       case _ => new ScalaConsoleLogger(Level.Warn)
 
@@ -261,8 +276,20 @@ object JsLink:
           case Some("es2019") => ESVersion.ES2019
           case Some("es2020") => ESVersion.ES2020
           case Some("es2021") => ESVersion.ES2021
+          case Some("es2022") => ESVersion.ES2022
+          case Some("es2023") => ESVersion.ES2023
+          case Some("es2024") => ESVersion.ES2024
+          case Some("es2025") => ESVersion.ES2025
+          case Some("es2026") => ESVersion.ES2026
           case Some(other) => fail(s"unknown --es-version $other")
-        f.withESVersion(version)
+        // the Wasm backend's JavaScript loader is ES2022 at least: that is its default
+        val wasmVersion =
+          if !wasm || wasmModule then version
+          else if o.esVersion.isEmpty then ESVersion.ES2022
+          else if version < ESVersion.ES2022 then fail(s"--wasm needs ECMAScript 2022 or later, not ${o.esVersion.get}")
+          else version
+        f.withESVersion(wasmVersion)
+          .withUseWebAssembly(wasm && !wasmModule)
           .withAvoidClasses(o.avoidClasses || f.avoidClasses)
           .withAvoidLetsAndConsts(o.avoidLets || f.avoidLetsAndConsts)
           .withAllowBigIntsForLongs(o.bigInts || f.allowBigIntsForLongs)
@@ -297,7 +324,7 @@ object JsLink:
           Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
         // every file written (a split link has many), then the entry module
         for name <- mem.fileNames().sorted do println(s"file: $name")
-        for m <- result.publicModules do println(s"module: ${m.jsFileName}")
+        for m <- result.publicModules do println(s"module: ${m.moduleFileName}")
         true
       catch
         case e: LinkingException =>

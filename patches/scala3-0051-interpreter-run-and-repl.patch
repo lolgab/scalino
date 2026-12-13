@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/Main.scala b/compiler/src/dotty/tools/dotc/Main.scala
-index 2e95c514..60a17ec0 100644
+index 2e95c514b..60a17ec0d 100644
 --- a/compiler/src/dotty/tools/dotc/Main.scala
 +++ b/compiler/src/dotty/tools/dotc/Main.scala
 @@ -2,9 +2,12 @@ package dotty.tools
@@ -18,7 +18,7 @@ index 2e95c514..60a17ec0 100644
  }
 diff --git a/compiler/src/dotty/tools/dotc/ScalinoInterpret.scala b/compiler/src/dotty/tools/dotc/ScalinoInterpret.scala
 new file mode 100644
-index 00000000..e0855fde
+index 000000000..e0855fde5
 --- /dev/null
 +++ b/compiler/src/dotty/tools/dotc/ScalinoInterpret.scala
 @@ -0,0 +1,268 @@
@@ -292,7 +292,7 @@ index 00000000..e0855fde
 +    , true)
 diff --git a/compiler/src/dotty/tools/dotc/ScalinoRepl.scala b/compiler/src/dotty/tools/dotc/ScalinoRepl.scala
 new file mode 100644
-index 00000000..abfd4d1c
+index 000000000..abfd4d1cf
 --- /dev/null
 +++ b/compiler/src/dotty/tools/dotc/ScalinoRepl.scala
 @@ -0,0 +1,361 @@
@@ -658,7 +658,7 @@ index 00000000..abfd4d1c
 +        stats.collectFirst { case d: tpd.DefDef if d.name.toString == "typeOf" => d.symbol.info.finalResultType.widenExpr }
 +          .foreach(t => out.println(showType(t)))
 diff --git a/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala b/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
-index 5187f88f..1e76c758 100644
+index 5187f88f8..1e76c7588 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/HostValueCalls.scala
 @@ -117,6 +117,84 @@ object HostValueCalls:
@@ -747,7 +747,7 @@ index 5187f88f..1e76c758 100644
    def numericConversion(x: Object, name: String): Option[Object] =
      val n: Number | Null = x match
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-index 469940a9..a07dc11b 100644
+index 0578f514c..cf30f0afb 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 @@ -94,14 +94,14 @@ import dotty.tools.dotc.core.CyclicReference
@@ -879,7 +879,7 @@ index 469940a9..a07dc11b 100644
    /** Returns the result of interpreting the code in the tree.
     *  Throws a StopInterpretation if the tree could not be interpreted or a runtime exception occurred.
     */
-@@ -2478,7 +2574,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -2479,7 +2575,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
  
    private def interpretStaticCall(moduleClass: Symbol, fn: Symbol, rawArgs: List[Tree], typeArgs: List[Type] = Nil)(using Env): Object =
      lazy val args = evalNonErased(rawArgs, fn)
@@ -889,7 +889,7 @@ index 469940a9..a07dc11b 100644
      if intrinsic.isEmpty then intrinsic = interpretBoxingIntrinsic(fn, args)
      if intrinsic.isEmpty then intrinsic = interpretJavaReflectionIntrinsic(fn, args)
      if intrinsic.isEmpty then intrinsic = interpretQuotesApi(None, fn, args)
-@@ -2855,6 +2952,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -2856,6 +2953,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
          case ("isHighSurrogate", (c: Character) :: Nil) => Some(Boolean.box(Character.isHighSurrogate(c.charValue)))
          case ("isLowSurrogate", (c: Character) :: Nil) => Some(Boolean.box(Character.isLowSurrogate(c.charValue)))
          case _ => None
@@ -899,7 +899,7 @@ index 469940a9..a07dc11b 100644
      // A handful of common `java.lang.{Integer,Long}` real JDK-native
      // static parsing methods -- no Scala source ever, but exercised by
      // e.g. ip4s's own literal-validation macros hand-parsing numbers at
-@@ -2936,7 +3036,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -2937,7 +3037,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
          srcPos)
      lazy val args = evalNonErased(rawArgs, fn)
      val collectionFactory = receiver match
@@ -908,7 +908,7 @@ index 469940a9..a07dc11b 100644
        case _ => None
      val concreteCls = receiverConcreteClass(receiver)
      // `fn` is whatever symbol the call site's *static* type resolved to
-@@ -3209,6 +3309,12 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3210,6 +3310,12 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
     *  (only for diagnostics: "Unexpected tree" errors list the top frames).
     */
    private var defStack: List[Symbol] = Nil
@@ -921,7 +921,7 @@ index 469940a9..a07dc11b 100644
    private var reportedStackOverflow = false
    /** Type arguments of the instance call being dispatched (read by `interpretQuotesApi`). */
    private var currentTypeArgs: List[Type] = Nil
-@@ -3220,6 +3326,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3221,6 +3327,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
      if debugFn != null && ddef.symbol.name.toString == debugFn then debugWindow = true
      try callUserDefDef0(receiver, ddef, args, typeArgs)
      catch
@@ -936,7 +936,7 @@ index 469940a9..a07dc11b 100644
        case so: StackOverflowError =>
          if !reportedStackOverflow then
            reportedStackOverflow = true
-@@ -3511,18 +3625,45 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3512,18 +3626,45 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
      // handling, same story as `WeakReference` above. Curated by name as
      // specific ones get exercised, not exhaustive over every JDK exception.
      else if fn.owner.is(JavaDefined) && fn.owner.derivesFrom(defn.ThrowableClass) then
@@ -990,7 +990,7 @@ index 469940a9..a07dc11b 100644
      // `java.lang.StringBuilder`: a real JDK class, no retained Scala source
      // -- checked by `JavaDefined` (like `WeakReference` above), BEFORE the
      // bare-name `"StringBuilder"` case below (which builds a
-@@ -3766,9 +3907,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3767,9 +3908,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
            // run any statements after it (rare for a trivial forwarding aux
            // constructor, but not disallowed) against that instance's `this`.
            ddef.rhs match
@@ -1004,7 +1004,7 @@ index 469940a9..a07dc11b 100644
                instance
              case _ => notInterpretable(fn)
          case _ => notInterpretable(fn)
-@@ -3916,14 +4059,25 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -3917,14 +4060,25 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
                    Console.err.println(s"[anonSuperCtor] superParams=$superParams superRawArgs=$superRawArgs superBound=$superBound")
                  superBound.foreach((p, v) => instance.fields.getOrElseUpdate(p.name.toString, v))
                  val parentCls = superFn.symbol.owner
@@ -1032,7 +1032,7 @@ index 469940a9..a07dc11b 100644
            bindSuperCtorFields(fn.owner, withParams, 0)
          instance
        case _ if rawArgs.forall(_.isEmpty) =>
-@@ -4432,6 +4586,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -4433,6 +4587,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
              case "MIN_VALUE" => Some(Character.valueOf(Character.MIN_VALUE))
              case "MAX_VALUE" => Some(Character.valueOf(Character.MAX_VALUE))
              case _ => None
@@ -1044,7 +1044,7 @@ index 469940a9..a07dc11b 100644
          case "MathContext" =>
            // `java.math.MathContext`'s preset constants (jsoniter-scala's
            // `BigDecimal` precision handling reads `DECIMAL128`).
-@@ -6589,6 +6748,27 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -6591,6 +6750,27 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
        // it structurally also `IS-A Seq[Char]`).
        case (b: mutable.StringBuilder, "append", (v: Object) :: Nil) => Some(b.append(v))
        case (b: mutable.StringBuilder, "toString" | "result", Nil) => Some(b.toString)
@@ -1072,7 +1072,7 @@ index 469940a9..a07dc11b 100644
        // `classOf[T]` for a macro-expansion-time type `T`: represented as the
        // real dotc `Type` (a `TypeRef` etc, from the literal's `Constant`),
        // not a loadable JVM `Class[_]` -- `T` may not even exist as a real
-@@ -6929,6 +7109,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -6931,6 +7111,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
        case (a, "update", (i: Integer) :: v :: Nil) if a.getClass.isArray =>
          java.lang.reflect.Array.set(a, i.intValue, v); Some(().asInstanceOf[Object])
        case (a, "length", Nil) if a.getClass.isArray => Some(Int.box(java.lang.reflect.Array.getLength(a)))
@@ -1081,7 +1081,7 @@ index 469940a9..a07dc11b 100644
        case (a: Array[Object] @unchecked, "update", (i: Integer) :: v :: Nil) =>
          a(i) = v; Some(().asInstanceOf[Object])
        case (a: Array[Object] @unchecked, "length", Nil) => Some(Int.box(a.length))
-@@ -7185,6 +7367,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
+@@ -7187,6 +7369,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
          case "==" => Boolean.box(a == b)
          case "!=" => Boolean.box(a != b)
          case _ => throw new StopInterpretation(em"Interpreter (own implementation): unsupported primitive op $op on Boolean", pos)
@@ -1091,7 +1091,7 @@ index 469940a9..a07dc11b 100644
      else
        val y = args.head
        def asD(o: Object): Double = o match
-@@ -7288,7 +7473,9 @@ case class ModuleValue(moduleClass: Symbol)
+@@ -7290,7 +7475,9 @@ case class ModuleValue(moduleClass: Symbol)
  final class InterpretedInstance(val cls: Symbol, val outerEnv: Map[Symbol, Object])(using Context):
    val fields: mutable.Map[String, Object] = mutable.Map.empty
    private val clsName: String = cls.name.toString
@@ -1102,7 +1102,7 @@ index 469940a9..a07dc11b 100644
    // A real `case class` gets compiler-generated structural `equals`/
    // `hashCode` (every constructor param compared); a plain class doesn't,
    // keeping ordinary reference identity -- match that distinction here
-@@ -7310,6 +7497,17 @@ final class InterpretedInstance(val cls: Symbol, val outerEnv: Map[Symbol, Objec
+@@ -7312,6 +7499,17 @@ final class InterpretedInstance(val cls: Symbol, val outerEnv: Map[Symbol, Objec
      if cls.is(Case) then cls.hashCode + fields.iterator.map((k, v) => k.hashCode ^ (if v == null then 0 else v.hashCode)).sum
      else super.hashCode()
  
@@ -1120,7 +1120,7 @@ index 469940a9..a07dc11b 100644
  /** A local `lazy val` slot: `thunk` runs on first read, and its result is cached. */
  final class LocalLazyVal(thunk: () => Object):
    private var cached: Object = null
-@@ -7371,6 +7569,9 @@ final case class LabeledReturn(label: Symbol, value: Object) extends Exception(n
+@@ -7373,6 +7571,9 @@ final case class LabeledReturn(label: Symbol, value: Object) extends Exception(n
   */
  final case class InterpretedThrow(value: Object) extends Exception(null, null, false, false)
  
@@ -1130,7 +1130,7 @@ index 469940a9..a07dc11b 100644
  object NonFatalInterpretedException:
    def unapply(ex: Throwable): Option[Throwable] = scala.util.control.NonFatal.unapply(ex)
  
-@@ -7390,6 +7591,14 @@ object Interpreter:
+@@ -7392,6 +7593,14 @@ object Interpreter:
        r
    }
  

@@ -304,8 +304,8 @@
 <span class="k">@main def</span> hello() = println(<span class="s">"Hello from native Scala!"</span>)
 
 <span class="p">$ </span>scalino Hello.scala
-Compiling project (Scala 3.10.0, Scala Native 0.5.13-SNAPSHOT)
-Compiled project (Scala 3.10.0, Scala Native 0.5.13-SNAPSHOT)
+Compiling project (Scala 3.10.1, Scala Native 0.5.13-SNAPSHOT)
+Compiled project (Scala 3.10.1, Scala Native 0.5.13-SNAPSHOT)
 <span class="d">[info] Linking (multithreadingEnabled=true) (1843 ms)</span>
 <span class="d">[info] Discovered 962 classes and 5966 methods after classloading</span>
 <span class="d">[info] Checking intermediate code (quick) (11 ms)</span>
@@ -394,8 +394,8 @@ nix profile install 'github:lolgab/scalino?dir=packaging/nix'</pre>
   test(<span class="s">"fib(0) is 0"</span>):
     assertEquals(fib(0), BigInt(0))</pre>
 <pre class="term" data-play aria-label="Terminal session: scalino test"><span class="p">$ </span>scalino test .
-Compiling project (Scala 3.10.0, Scala Native 0.5.13-SNAPSHOT)
-Compiled project (Scala 3.10.0, Scala Native 0.5.13-SNAPSHOT)
+Compiling project (Scala 3.10.1, Scala Native 0.5.13-SNAPSHOT)
+Compiled project (Scala 3.10.1, Scala Native 0.5.13-SNAPSHOT)
 <span class="d">...</span>
 FibSuite:
   <span class="ok">+</span> fib(10) is 55 <span class="d">0.000s</span>
@@ -511,12 +511,12 @@ scalino: 2 passed, 0 failed, 0 errored, 0 skipped</pre>
       </div>
       <div class="f" data-ui>
 <pre class="term" data-play><span class="p">$ </span>scalino run --js Hello.scala
-Compiling project (Scala 3.10.0, Scala.js 1.22.0)
-Compiled project (Scala 3.10.0, Scala.js 1.22.0)
-Linking project (Scala.js 1.22.0, dev)
+Compiling project (Scala 3.10.1, Scala.js 1.23.0)
+Compiled project (Scala 3.10.1, Scala.js 1.23.0)
+Linking project (Scala.js 1.23.0, dev)
 Hello from Scala.js!
 <span class="p">$ </span>scalino package Hello.scala --js --js-mode release -o hello.js
-Linking project (Scala.js 1.22.0, release)
+Linking project (Scala.js 1.23.0, release)
 Wrote ~/demo/hello.js, run it with
   node ./hello.js</pre>
       </div>

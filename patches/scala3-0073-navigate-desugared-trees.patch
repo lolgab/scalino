@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/ast/NavigateAST.scala b/compiler/src/dotty/tools/dotc/ast/NavigateAST.scala
-index 861db55b..90775ec3 100644
+index 912433255..f47610f1d 100644
 --- a/compiler/src/dotty/tools/dotc/ast/NavigateAST.scala
 +++ b/compiler/src/dotty/tools/dotc/ast/NavigateAST.scala
 @@ -5,7 +5,9 @@ import core.Contexts.*
@@ -13,7 +13,7 @@ index 861db55b..90775ec3 100644
  import dotty.tools.dotc.core.Types.AnnotatedType
  import dotty.tools.dotc.core.Types.ImportType
  import dotty.tools.dotc.core.Types.Type
-@@ -163,6 +165,22 @@ object NavigateAST {
+@@ -148,6 +150,22 @@ object NavigateAST {
        else {
          p match {
            case t: untpd.TypeTree => unpackAnnotations(t.typeOpt, path)

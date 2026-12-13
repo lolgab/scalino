@@ -1,8 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/transform/Splicer.scala b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
-index 149342fc43..d0ef2b28b0 100644
+index 3d27fa89a..50ccfa7b9 100644
 --- a/compiler/src/dotty/tools/dotc/transform/Splicer.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
-@@ -394,7 +394,18 @@ object Splicer {
+@@ -415,7 +415,18 @@ object Splicer {
  
        // Interpret level -1 `Type.of[T]`
        case Apply(TypeApply(fn, quoted :: Nil), _) if fn.symbol == defn.QuotedTypeModule_of =>

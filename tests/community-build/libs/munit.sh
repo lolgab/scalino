@@ -7,5 +7,5 @@ DEPS=(org.scalameta::munit::1.3.6)
 EXTRA='package munit
 object BuildInfo {
   val sourceDirectory: java.io.File = new java.io.File("tests/shared/src/main")
-  val scalaVersion: String = "3.10.0"
+  val scalaVersion: String = "3.10.1"
 }'

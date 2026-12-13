@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/typer/Namer.scala b/compiler/src/dotty/tools/dotc/typer/Namer.scala
-index 18637fe4..a236e596 100644
+index 393ab578d..c6fd371fd 100644
 --- a/compiler/src/dotty/tools/dotc/typer/Namer.scala
 +++ b/compiler/src/dotty/tools/dotc/typer/Namer.scala
 @@ -430,14 +430,32 @@ class Namer { typer: Typer =>

@@ -1,5 +1,5 @@
 diff --git a/language-server/src/dotty/tools/languageserver/Lsp.scala b/language-server/src/dotty/tools/languageserver/Lsp.scala
-index 77ce2d7d3f..76f21b026e 100644
+index 77ce2d7d3..76f21b026 100644
 --- a/language-server/src/dotty/tools/languageserver/Lsp.scala
 +++ b/language-server/src/dotty/tools/languageserver/Lsp.scala
 @@ -33,7 +33,11 @@ object Lsp {

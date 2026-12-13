@@ -15,8 +15,8 @@ $ cat Hello.scala
 @main def hello() = println("Hello from native Scala!")
 
 $ scalino Hello.scala
-Compiling project (Scala 3.10.0, Scala Native 0.5.13-SNAPSHOT)
-Compiled project (Scala 3.10.0, Scala Native 0.5.13-SNAPSHOT)
+Compiling project (Scala 3.10.1, Scala Native 0.5.13-SNAPSHOT)
+Compiled project (Scala 3.10.1, Scala Native 0.5.13-SNAPSHOT)
 [info] Linking (multithreadingEnabled=true) (1843 ms)
 ...
 [info] Total (8682 ms)
@@ -632,12 +632,39 @@ scalino package --js --js-module-kind esmodule -o app.mjs
 |---|---|---|
 | `--js`, `--platform scala-js` | `platform js` | build for Scala.js |
 | `--js-mode dev\|release` | `jsMode` | `fastLinkJS` (default) or `fullLinkJS` |
-| `--js-module-kind <kind>` | `jsModuleKind` | `commonjs`, `esmodule` (writes `.mjs`) or `nomodule` (default) |
+| `--js-module-kind <kind>` | `jsModuleKind` | `commonjs`, `esmodule` (writes `.mjs`), `nomodule` (default) or `wasm` |
+| `--js-emit-wasm` | `jsEmitWasm` | link to WebAssembly: `main.wasm`, loaded by `main.mjs` |
 | `--js-emit-source-maps` | `jsEmitSourceMaps` | emit source maps (off by default) |
 | `--js-runtime node\|deno\|bun` | | what `run` and `test` execute with |
 
 `--js-no-opt`, `--js-es-version` and a few other linker flags are listed in
 `scalino run --help`.
+
+`--js-module-kind wasm` links a standalone WebAssembly module with no
+JavaScript in it, which is where `@WasmImport` and `@WasmExport` work:
+
+```scala
+//> using platform js
+//> using jsModuleKind wasm
+import scala.scalajs.wasm
+import scala.scalajs.wasm.annotation.*
+
+object host:
+  @WasmImport("./host.mjs", "log")
+  def log(x: Int): Unit = wasm.native
+
+object Main:
+  @WasmExport("triple")
+  def triple(x: Int): Int = x * 3
+
+  def main(args: Array[String]): Unit = host.log(triple(14))
+```
+
+`scalino run` instantiates it on node the way Scala.js's own test runner does,
+importing a relative module name such as `./host.mjs` from the directory you
+run in, and `scalino package -o lib.wasm` writes the module alone. With no
+JavaScript there is no `println`: output goes through imports. `scalino test`
+needs `--js-emit-wasm` instead, which keeps the JavaScript interop.
 
 A dependency written as `//> using dep org::name::version` resolves to its
 `_sjs1_3` artifact. Test frameworks need a Scala.js port (munit and utest have

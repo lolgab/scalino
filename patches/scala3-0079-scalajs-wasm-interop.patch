@@ -1,0 +1,1956 @@
+diff --git a/compiler/src/dotty/tools/backend/sjs/JSCodeGen.scala b/compiler/src/dotty/tools/backend/sjs/JSCodeGen.scala
+index 3f9dec4f4..9a1172383 100644
+--- a/compiler/src/dotty/tools/backend/sjs/JSCodeGen.scala
++++ b/compiler/src/dotty/tools/backend/sjs/JSCodeGen.scala
+@@ -438,7 +438,8 @@ class JSCodeGen()(using genCtx: Context) {
+     // Generate members (constructor + methods)
+ 
+     val methodsBuilder = List.newBuilder[js.MethodDef]
+-    val jsNativeMembersBuilder = List.newBuilder[js.JSNativeMemberDef]
++    val topLevelImportDefsBuilder = List.newBuilder[js.TopLevelImportDef]
++    val wasmExportDefsBuilder = List.newBuilder[js.TopLevelWasmMethodExportDef]
+ 
+     for (tree <- collectValOrDefDefs(td.rhs.asInstanceOf[Template])) {
+       tree match {
+@@ -446,21 +447,39 @@ class JSCodeGen()(using genCtx: Context) {
+           // fields are added via genClassFields(), but we need to generate the JS native members
+           val sym = vd.symbol
+           if (!sym.is(Module) && sym.hasAnnotation(jsdefn.JSNativeAnnot))
+-            jsNativeMembersBuilder += genJSNativeMemberDef(vd)
++            topLevelImportDefsBuilder += genJSNativeMemberDef(vd)
+ 
+         case dd: DefDef =>
+           val sym = dd.symbol
+           if sym.hasAnnotation(jsdefn.JSNativeAnnot) then
+             if !sym.is(Accessor) then
+-              jsNativeMembersBuilder += genJSNativeMemberDef(dd)
+-          else
+-            methodsBuilder ++= genMethod(dd)
++              topLevelImportDefsBuilder += genJSNativeMemberDef(dd)
++          else if sym.hasAnnotation(jsdefn.WasmImportAnnot) then
++            topLevelImportDefsBuilder += genWasmImportedMethodDef(dd)
++          else {
++            val methods = genMethod(dd)
++            methodsBuilder ++= methods
++
++            // register TopLevelWasmMethodExportDef if the method is annotated with `@WasmExport`
++            for {
++              annot <- dd.symbol.getAnnotation(jsdefn.WasmExportAnnot)
++              exportName <- annot.argumentConstantString(0)
++              method <- methods
++            } {
++              val exportTarget = genWasmExportedMethodForwarder(dd, method)
++              methodsBuilder += exportTarget
++
++              wasmExportDefsBuilder += js.TopLevelWasmMethodExportDef(
++                  jswkn.DefaultModuleID, exportName, exportTarget.name.name)(
++                  using exportTarget.pos)
++            }
++          }
+       }
+     }
+ 
+     val (fields, staticGetterDefs) = if (!isHijacked) genClassFields(td) else (Nil, Nil)
+ 
+-    val jsNativeMembers = jsNativeMembersBuilder.result()
++    val topLevelImportDefs = topLevelImportDefsBuilder.result()
+     val generatedMethods = methodsBuilder.result() ::: staticGetterDefs
+ 
+     // Generate member exports
+@@ -550,6 +569,8 @@ class JSCodeGen()(using genCtx: Context) {
+       else if (isHijacked) ClassKind.HijackedClass
+       else ClassKind.Class
+ 
++    val wasmExportDefs = wasmExportDefsBuilder.result()
++
+     val classDefinition = js.ClassDef(
+         classIdent,
+         originalName,
+@@ -563,8 +584,8 @@ class JSCodeGen()(using genCtx: Context) {
+         allMethods,
+         jsConstructor = None,
+         memberExports,
+-        jsNativeMembers,
+-        topLevelExportDefs)(
++        topLevelImportDefs,
++        topLevelExportDefs ::: wasmExportDefs)(
+         optimizerHints)
+ 
+     ir.Hashers.hashClassDef(classDefinition)
+@@ -907,6 +928,7 @@ class JSCodeGen()(using genCtx: Context) {
+         || hasAccessBoundary
+         || isOfJLObject
+         || m.hasAnnotation(jsdefn.JSNativeAnnot) || isDefaultParamOfJSNativeDef // #4557
++        || m.hasAnnotation(jsdefn.WasmImportAnnot)
+     }
+ 
+     val forwarders = for {
+@@ -1593,6 +1615,54 @@ class JSCodeGen()(using genCtx: Context) {
+     js.JSNativeMemberDef(flags, methodName, jsNativeLoadSpec)
+   }
+ 
++  def genWasmImportedMethodDef(tree: DefDef): js.WasmImportedMethodDef = {
++    implicit val pos = tree.span
++
++    val sym = tree.symbol
++    val annot = sym.getAnnotation(jsdefn.WasmImportAnnot).get
++    val moduleName = annot.argumentConstantString(0).get
++    val functionName = annot.argumentConstantString(1).get
++
++    withNewLocalNameScope {
++      withPerMethodBodyState(sym) {
++        val vparamss = tree.termParamss
++        val params = if (vparamss.isEmpty) Nil else vparamss.head
++        js.WasmImportedMethodDef(
++            js.MemberFlags.empty.withNamespace(js.MemberNamespace.PublicStatic),
++            encodeMethodSym(sym),
++            params.map(param => genParamDef(param.symbol)),
++            toIRType(sym.info.resultType),
++            moduleName,
++            functionName)
++      }
++    }
++  }
++
++  def genWasmExportedMethodForwarder(tree: DefDef,
++      targetMethod: js.MethodDef): js.MethodDef = {
++    implicit val pos = tree.span
++
++    val sym = tree.symbol
++    withNewLocalNameScope {
++      withPerMethodBodyState(sym) {
++        val methodName = targetMethod.name.name
++        val resultType = targetMethod.resultType
++        val vparamss = tree.termParamss
++        val params = (if (vparamss.isEmpty) Nil else vparamss.head)
++          .map(p => genParamDef(p.symbol))
++
++        val args = params.map(p => js.VarRef(p.name.name)(p.ptpe)(using p.pos))
++        val body = js.Apply(js.ApplyFlags.empty, genLoadModule(sym.owner)(using tree.sourcePos),
++            js.MethodIdent(methodName), args)(resultType)
++
++        js.MethodDef(
++            js.MemberFlags.empty.withNamespace(js.MemberNamespace.PublicStatic),
++            js.MethodIdent(methodName), originalNameOfMethod(sym), params,
++            resultType, Some(body))(OptimizerHints.empty, Unversioned)
++      }
++    }
++  }
++
+   private def genMethod(dd: DefDef): Option[js.MethodDef] = {
+     withScopedVars(
+         localNames := new LocalNameGenerator
+@@ -3228,6 +3298,8 @@ class JSCodeGen()(using genCtx: Context) {
+         genApplyJSClassMethod(genExpr(receiver), sym, genActualArgs(sym, args))
+     } else if (sym.hasAnnotation(jsdefn.JSNativeAnnot)) {
+       genJSNativeMemberCall(tree)
++    } else if (sym.hasAnnotation(jsdefn.WasmImportAnnot)) {
++      genWasmImportedMethodCall(tree)
+     } else {
+       genApplyMethodMaybeStatically(genExpr(receiver), sym, genActualArgs(sym, args))
+     }
+@@ -3445,6 +3517,17 @@ class JSCodeGen()(using genCtx: Context) {
+     })
+   }
+ 
++  /** Gen IR for a call to a Wasm imported function. */
++  private def genWasmImportedMethodCall(tree: Apply): js.Tree = {
++    val sym = tree.symbol
++    val Apply(_, args0) = tree
++
++    implicit val pos = tree.span
++
++    js.ApplyWasmImport(encodeClassName(sym.owner), encodeMethodSym(sym),
++        genActualArgs(sym, args0))(toIRType(sym.info.resultType))
++  }
++
+   private def genJSSuperCall(tree: Apply, isStat: Boolean): js.Tree = {
+     acquireContextualJSClassValue { explicitJSSuperClassValue =>
+       implicit val pos = tree.span
+diff --git a/compiler/src/dotty/tools/backend/sjs/JSDefinitions.scala b/compiler/src/dotty/tools/backend/sjs/JSDefinitions.scala
+index 5386813e6..0ff075237 100644
+--- a/compiler/src/dotty/tools/backend/sjs/JSDefinitions.scala
++++ b/compiler/src/dotty/tools/backend/sjs/JSDefinitions.scala
+@@ -112,6 +112,16 @@ final class JSDefinitions() {
+ 
+   def JSAnnotPackage(using Context) = JSGlobalAnnot.owner.asClass
+ 
++  @threadUnsafe lazy val WasmPackageVal = requiredPackage("scala.scalajs.wasm")
++  @threadUnsafe lazy val WasmPackageClass = WasmPackageVal.moduleClass.asClass
++    @threadUnsafe lazy val WasmPackage_nativeR = WasmPackageClass.requiredMethodRef("native")
++    def WasmPackage_native(using Context) = WasmPackage_nativeR.symbol
++
++  @threadUnsafe lazy val WasmImportAnnotType: TypeRef = requiredClassRef("scala.scalajs.wasm.annotation.WasmImport")
++  def WasmImportAnnot(using Context) = WasmImportAnnotType.symbol.asClass
++  @threadUnsafe lazy val WasmExportAnnotType: TypeRef = requiredClassRef("scala.scalajs.wasm.annotation.WasmExport")
++  def WasmExportAnnot(using Context) = WasmExportAnnotType.symbol.asClass
++
+   @threadUnsafe lazy val JSTypeAnnotType: TypeRef = requiredClassRef("scala.scalajs.js.annotation.internal.JSType")
+   def JSTypeAnnot(using Context) = JSTypeAnnotType.symbol.asClass
+   @threadUnsafe lazy val JSOptionalAnnotType: TypeRef = requiredClassRef("scala.scalajs.js.annotation.internal.JSOptional")
+diff --git a/compiler/src/dotty/tools/dotc/transform/sjs/PrepJSInterop.scala b/compiler/src/dotty/tools/dotc/transform/sjs/PrepJSInterop.scala
+index 77950d21a..d416630a9 100644
+--- a/compiler/src/dotty/tools/dotc/transform/sjs/PrepJSInterop.scala
++++ b/compiler/src/dotty/tools/dotc/transform/sjs/PrepJSInterop.scala
+@@ -153,6 +153,8 @@ class PrepJSInterop extends MacroTransform with IdentityDenotTransformer { thisP
+           false
+       }
+ 
++      PrepWasmInterop.checkWasmInteropAnnotations(tree)
++
+       checkJSNameAnnots(sym)
+       constantFoldJSAnnotations(sym)
+ 
+diff --git a/compiler/src/dotty/tools/dotc/transform/sjs/PrepWasmInterop.scala b/compiler/src/dotty/tools/dotc/transform/sjs/PrepWasmInterop.scala
+new file mode 100644
+index 000000000..de1f3eace
+--- /dev/null
++++ b/compiler/src/dotty/tools/dotc/transform/sjs/PrepWasmInterop.scala
+@@ -0,0 +1,258 @@
++package dotty.tools.dotc.transform.sjs
++
++import java.nio.CharBuffer
++import java.nio.charset.CharacterCodingException
++import java.nio.charset.StandardCharsets.UTF_8
++
++import scala.collection.mutable
++
++import dotty.tools.dotc.ast.tpd
++import dotty.tools.dotc.core.*
++import Annotations.*
++import Contexts.*
++import Decorators.*
++import Denotations.*
++import Flags.*
++import NameKinds.DefaultGetterName
++import StdNames.*
++import Symbols.*
++import Types.*
++
++import dotty.tools.dotc.report
++
++import dotty.tools.dotc.util.Spans.Span
++import dotty.tools.dotc.util.SrcPos
++
++import dotty.tools.backend.sjs.JSDefinitions.jsdefn
++import JSExportUtils.*
++import JSSymUtils.*
++
++import dotty.tools.sjs.ir.WellKnownNames.DefaultModuleID
++import dotty.tools.sjs.ir.Trees.TopLevelExportDef.isValidTopLevelExportName
++
++object PrepWasmInterop {
++  import tpd.*
++
++  def checkWasmInteropAnnotations(tree: MemberDef)(using Context): Unit = {
++    val sym = moduleToModuleClass(tree.symbol)
++    val importAnnot = sym.getAnnotation(jsdefn.WasmImportAnnot)
++    val exportAnnot = sym.getAnnotation(jsdefn.WasmExportAnnot)
++
++    for (annot <- importAnnot)
++      checkWasmImportAnnotation(tree, sym, annot)
++
++    for (annot <- exportAnnot)
++      checkWasmExportAnnotation(tree, sym, annot)
++  }
++
++  private def checkWasmImportAnnotation(tree: MemberDef, sym: Symbol, annot: Annotation)(using Context): Unit = {
++    checkWasmImportStringArg(annot, 0)
++    checkWasmImportStringArg(annot, 1)
++
++    tree match {
++      case tree: DefDef =>
++        if (sym.isConstructor || sym.is(Accessor)) {
++          report.error(
++              "@WasmImport can only be used on methods", tree)
++        } else if (sym.isLocalToBlock) {
++          report.error(
++              "@WasmImport is not allowed on local definitions", tree)
++        } else if (!isWasmInteropAllowedOwner(sym)) {
++          report.error(
++              "@WasmImport can only be used on methods in static Scala objects", tree)
++        } else if (!sym.isPublic) {
++          report.error(
++              "@WasmImport can only be used on public methods", tree)
++        } else if (sym.paramSymss.exists(_.exists(_.isType))) {
++          report.error(
++              "@WasmImport methods may not have type parameters", tree)
++        } else if (tree.termParamss.isEmpty) {
++          report.error(
++              "@WasmImport methods must have a parameter list", tree)
++        } else if (tree.termParamss.sizeIs > 1) {
++          report.error(
++              "@WasmImport methods may not have multiple parameter lists", tree)
++        } else if (sym.hasAnnotation(jsdefn.JSNativeAnnot)) {
++          report.error(
++              "@WasmImport cannot be used together with @js.native", annot.tree)
++        } else if (sym.is(Deferred)) {
++          report.error(
++              "@WasmImport can only be used on concrete methods", tree)
++        } else {
++          checkRHSCallsWasmNative(tree)
++          checkWasmInteropMethodType(sym, "@WasmImport")
++        }
++      case _ =>
++        report.error(
++            "@WasmImport can only be used on methods", tree)
++    }
++  }
++
++  private def checkWasmExportAnnotation(tree: MemberDef, sym: Symbol, annot: Annotation)(using Context): Unit = {
++    val exportName = annot.argumentConstantString(0)
++
++    checkWasmExportStringArg(annot)
++
++    tree match {
++      case tree: DefDef =>
++        if (sym.isConstructor || sym.is(Accessor)) {
++          report.error(
++              "@WasmExport can only be used on methods", tree)
++        } else if (sym.isLocalToBlock) {
++          report.error(
++              "@WasmExport is not allowed on local definitions", tree)
++        } else if (!isWasmInteropAllowedOwner(sym)) {
++          report.error(
++              "@WasmExport can only be used on methods in static Scala objects", tree)
++        } else if (!sym.isPublic) {
++          report.error(
++              "@WasmExport can only be used on public methods", tree)
++        } else if (sym.paramSymss.exists(_.exists(_.isType))) {
++          report.error(
++              "@WasmExport methods may not have type parameters", tree)
++        } else if (tree.termParamss.isEmpty) {
++          report.error(
++              "@WasmExport methods must have a parameter list", tree)
++        } else if (tree.termParamss.sizeIs > 1) {
++          report.error(
++              "@WasmExport methods may not have multiple parameter lists", tree)
++        } else if (sym.hasAnnotation(jsdefn.JSNativeAnnot)) {
++          report.error(
++              "@WasmExport cannot be used together with @js.native", annot.tree)
++        } else if (sym.is(Deferred)) {
++          report.error(
++              "@WasmExport can only be used on concrete methods", tree)
++        } else {
++          checkWasmInteropMethodType(sym, "@WasmExport")
++
++          /* TODO The Scala 2 plugin checks for duplicate exports inside the same class.
++           * It uses a global map to do so, which is awkward in the Scala 3 infrastructure.
++           * Currently we don't do it; it's OK, it will be a linking error anyway.
++          for (name <- exportName) {
++            val namesForOwner = wasmExportNames.getOrElseUpdate(sym.owner, mutable.Map.empty)
++            namesForOwner.get(name) match {
++              case Some(pos) =>
++                report.error(
++                    i"Duplicate @WasmExport name '$name' already used at $pos", annot.tree)
++              case None =>
++                namesForOwner.put(name, annot.tree.span)
++            }
++          }
++          */
++        }
++
++      case _ =>
++        report.error(
++            "@WasmExport can only be used on methods", tree)
++    }
++  }
++
++  private def isWasmInteropAllowedOwner(sym: Symbol)(using Context): Boolean =
++    sym.owner.is(ModuleClass) && sym.owner.isStatic && !sym.owner.isSubClass(jsdefn.JSAnyClass)
++
++  private def checkWasmImportStringArg(annot: Annotation, idx: Int)(using Context): Unit = {
++    annot.argumentConstantString(idx) match {
++      case Some(value) =>
++        if (!isValidUTF16String(value)) {
++          report.error(
++              "The arguments to @WasmImport must be valid UTF-16 strings", annot.arguments(idx))
++        }
++      case None =>
++        report.error(
++            "The arguments to @WasmImport must be literal strings", annot.arguments(idx))
++    }
++  }
++
++  private def checkWasmExportStringArg(annot: Annotation)(using Context): Unit = {
++    annot.argumentConstantString(0) match {
++      case Some(value) =>
++        if (!isValidUTF16String(value)) {
++          report.error(
++              "The argument to @WasmExport must be a valid UTF-16 string", annot.arguments.head)
++        }
++      case None =>
++        report.error(
++            "The argument to @WasmExport must be a literal string", annot.arguments.head)
++    }
++  }
++
++  private def isValidUTF16String(str: String)(using Context): Boolean = {
++    try {
++      UTF_8.newEncoder().encode(CharBuffer.wrap(str))
++      true
++    } catch {
++      case _: CharacterCodingException => false
++    }
++  }
++
++  private def checkWasmInteropMethodType(sym: Symbol, subject: String)(using Context): Unit = {
++    for (param <- sym.paramSymss.flatten) {
++      if (param.info.hasAnnotation(defn.RepeatedAnnot)) {
++        report.error(
++            s"$subject methods may not have repeated parameters", param)
++      } else if (param.is(HasDefault)) {
++        report.error(
++            s"$subject methods may not have default parameters", param)
++      } else if (!isWasmInteropType(param.info, isParam = true)) {
++        report.error(
++            "Wasm imports and exports only support Int, Long, Float, Double, " +
++            "arrays of Byte, Short, Int, Long, Float and Double, " +
++            "and Unit as result type",
++            param)
++      }
++    }
++    if (!isWasmInteropType(sym.info.resultType, isParam = false)) {
++      report.error(
++          "Wasm imports and exports only support Int, Long, Float, Double, " +
++          "arrays of Byte, Short, Int, Long, Float and Double, " +
++          "and Unit as result type",
++          sym)
++    }
++  }
++
++  private def isWasmInteropType(tpe: Type, isParam: Boolean)(using Context): Boolean = {
++    val tpe1 = tpe.dealias
++    val tsym = tpe1.typeSymbol
++    (isWasmInteropPrimitiveType(tpe1) ||
++      (!isParam && tsym == defn.UnitClass) ||
++      isSupportedWasmInteropArrayType(tpe1))
++  }
++
++  private def isWasmInteropPrimitiveType(tpe: Type)(using Context): Boolean = tpe match {
++    case ConstantType(_) =>
++      false // reject literal type: ConstantType(1).typeSymbol => IntType
++    case _ =>
++      val sym = tpe.typeSymbol
++      sym == defn.IntClass || sym == defn.LongClass || sym == defn.FloatClass || sym == defn.DoubleClass
++  }
++
++  /** Byte, Short, Int, Long, Float and Double. */
++  private def isWasmInteropArrayTypeClass(sym: Symbol)(using Context): Boolean =
++    defn.ScalaNumericValueClasses().contains(sym) && sym != defn.CharClass
++
++  private def isSupportedWasmInteropArrayType(tpe: Type)(using Context): Boolean = {
++    tpe match {
++      case AppliedType(tycon, List(arg)) if tycon.typeSymbol == defn.ArrayClass =>
++        isWasmInteropArrayTypeClass(arg.dealias.typeSymbol)
++      case _ =>
++        false
++    }
++  }
++
++  private def checkRHSCallsWasmNative(tree: ValOrDefDef)(using Context): Unit = {
++    // Check that the rhs is exactly `= wasm.native`
++    tree.rhs match {
++      case sel: Select if sel.symbol == jsdefn.WasmPackage_native =>
++        // ok
++      case rhs: Ident if rhs.symbol == jsdefn.WasmPackage_native =>
++        // ok
++      case _ =>
++        val srcPos = if (tree.rhs != EmptyTree) tree.rhs else tree
++        report.error("@WasmImport methods may only call wasm.native.", srcPos)
++    }
++  }
++
++  private def moduleToModuleClass(sym: Symbol)(using Context): Symbol =
++    if (sym.is(Module)) sym.moduleClass
++    else sym
++}
+diff --git a/tests/neg-scalajs/jsexport-misplaced-default-or-vararg.check b/tests/neg-scalajs/jsexport-misplaced-default-or-vararg.check
+new file mode 100644
+index 000000000..c50ad23bd
+--- /dev/null
++++ b/tests/neg-scalajs/jsexport-misplaced-default-or-vararg.check
+@@ -0,0 +1,8 @@
++-- Error: tests/neg-scalajs/jsexport-misplaced-default-or-vararg.scala:5:2 ---------------------------------------------
++5 |  @JSExport // error
++  |  ^^^^^^^^^
++  |  In an exported method or constructor, all parameters with defaults must be at the end
++-- Error: tests/neg-scalajs/jsexport-misplaced-default-or-vararg.scala:10:2 --------------------------------------------
++10 |  @JSExport // error
++   |  ^^^^^^^^^
++   |  In an exported method or constructor, a *-parameter must come last (through all parameter lists)
+diff --git a/tests/neg-scalajs/wasm-interop-cannot-be-js-native.check b/tests/neg-scalajs/wasm-interop-cannot-be-js-native.check
+new file mode 100644
+index 000000000..ce0e82d97
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-cannot-be-js-native.check
+@@ -0,0 +1,12 @@
++-- Error: tests/neg-scalajs/wasm-interop-cannot-be-js-native.scala:8:3 -------------------------------------------------
++8 |  @WasmImport("env", "imported") // error
++  |  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
++  |  @WasmImport cannot be used together with @js.native
++-- Error: tests/neg-scalajs/wasm-interop-cannot-be-js-native.scala:12:3 ------------------------------------------------
++12 |  @WasmExport("exported") // error
++   |  ^^^^^^^^^^^^^^^^^^^^^^^
++   |  @WasmExport cannot be used together with @js.native
++-- Error: tests/neg-scalajs/wasm-interop-cannot-be-js-native.scala:13:25 -----------------------------------------------
++13 |  def exported(): Unit = ??? // error
++   |                         ^^^
++   |                         @js.native members may only call js.native.
+diff --git a/tests/neg-scalajs/wasm-interop-cannot-be-js-native.scala b/tests/neg-scalajs/wasm-interop-cannot-be-js-native.scala
+new file mode 100644
+index 000000000..545c02de3
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-cannot-be-js-native.scala
+@@ -0,0 +1,14 @@
++import scala.scalajs.js
++import scala.scalajs.js.annotation.*
++import scala.scalajs.wasm
++import scala.scalajs.wasm.annotation.*
++
++object A {
++  @js.native @JSGlobal
++  @WasmImport("env", "imported") // error
++  def imported(): Unit = js.native
++
++  @js.native @JSGlobal
++  @WasmExport("exported") // error
++  def exported(): Unit = ??? // error
++}
+diff --git a/tests/neg-scalajs/wasm-interop-import-body.check b/tests/neg-scalajs/wasm-interop-import-body.check
+new file mode 100644
+index 000000000..8a2dfa94c
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-import-body.check
+@@ -0,0 +1,8 @@
++-- Error: tests/neg-scalajs/wasm-interop-import-body.scala:7:30 --------------------------------------------------------
++7 |  def imported(x: Int): Int = x // error
++  |                              ^
++  |                              @WasmImport methods may only call wasm.native.
++-- Error: tests/neg-scalajs/wasm-interop-import-body.scala:10:29 -------------------------------------------------------
++10 |  def importedUnit(): Unit = () // error
++   |                             ^^
++   |                             @WasmImport methods may only call wasm.native.
+diff --git a/tests/neg-scalajs/wasm-interop-import-body.scala b/tests/neg-scalajs/wasm-interop-import-body.scala
+new file mode 100644
+index 000000000..90e73bfa7
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-import-body.scala
+@@ -0,0 +1,17 @@
++import scala.scalajs.wasm
++import scala.scalajs.wasm.annotation.*
++import scala.scalajs.wasm.native
++
++object ImportBody {
++  @WasmImport("env", "f")
++  def imported(x: Int): Int = x // error
++
++  @WasmImport("env", "g")
++  def importedUnit(): Unit = () // error
++
++  @WasmImport("env", "h")
++  def importedOK(x: Int): Int = wasm.native // ok
++
++  @WasmImport("env", "i")
++  def importedUnitOK(): Unit = native // ok
++}
+diff --git a/tests/neg-scalajs/wasm-interop-invalid-types.check b/tests/neg-scalajs/wasm-interop-invalid-types.check
+new file mode 100644
+index 000000000..0d66d0757
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-invalid-types.check
+@@ -0,0 +1,280 @@
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:13:15 -----------------------------------------------------
++13 |  def testByte(x: Byte): Unit = wasm.native // error
++   |               ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:15:16 -----------------------------------------------------
++15 |  def testShort(x: Short): Unit = wasm.native // error
++   |                ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:17:18 -----------------------------------------------------
++17 |  def testBoolean(x: Boolean): Unit = wasm.native // error
++   |                  ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:19:17 -----------------------------------------------------
++19 |  def testString(x: String): Unit = wasm.native // error
++   |                 ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:21:15 -----------------------------------------------------
++21 |  def testChar(x: Char): Unit = wasm.native // error
++   |               ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:23:23 -----------------------------------------------------
++23 |  def testArrayBoolean(x: Array[Boolean]): Unit = wasm.native // error
++   |                       ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:25:20 -----------------------------------------------------
++25 |  def testArrayChar(x: Array[Char]): Unit = wasm.native // error
++   |                    ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:27:22 -----------------------------------------------------
++27 |  def testArrayString(x: Array[String]): Unit = wasm.native // error
++   |                      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:29:24 -----------------------------------------------------
++29 |  def testArrayArrayInt(x: Array[Array[Int]]): Unit = wasm.native // error
++   |                        ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:31:14 -----------------------------------------------------
++31 |  def testAny(x: Any): Unit = wasm.native // error
++   |              ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:33:17 -----------------------------------------------------
++33 |  def testAnyRef(x: AnyRef): Unit = wasm.native // error
++   |                 ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:35:18 -----------------------------------------------------
++35 |  def testNothing(x: Nothing): Unit = wasm.native // error
++   |                  ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:37:15 -----------------------------------------------------
++37 |  def testNull(x: Null): Unit = wasm.native // error
++   |               ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:39:20 -----------------------------------------------------
++39 |  def testJLInteger(x: java.lang.Integer): Unit = wasm.native // error
++   |                    ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:41:25 -----------------------------------------------------
++41 |  def testArrayJLInteger(x: Array[java.lang.Integer]): Unit = wasm.native // error
++   |                         ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:43:18 -----------------------------------------------------
++43 |  def testListInt(x: List[Int]): Unit = wasm.native // error
++   |                  ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:45:20 -----------------------------------------------------
++45 |  def testSingleton(x: Singletons.single.type): Unit = wasm.native // error
++   |                    ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:47:15 -----------------------------------------------------
++47 |  def testUnit(x: Unit): Unit = wasm.native // error
++   |               ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:55:6 ------------------------------------------------------
++55 |  def testByte(): Byte = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:57:6 ------------------------------------------------------
++57 |  def testShort(): Short = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:59:6 ------------------------------------------------------
++59 |  def testBoolean(): Boolean = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:61:6 ------------------------------------------------------
++61 |  def testString(): String = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:63:6 ------------------------------------------------------
++63 |  def testChar(): Char = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:65:6 ------------------------------------------------------
++65 |  def testArrayBoolean(): Array[Boolean] = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:67:6 ------------------------------------------------------
++67 |  def testArrayChar(): Array[Char] = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:69:6 ------------------------------------------------------
++69 |  def testArrayString(): Array[String] = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:71:6 ------------------------------------------------------
++71 |  def testArrayArrayInt(): Array[Array[Int]] = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:73:6 ------------------------------------------------------
++73 |  def testAny(): Any = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:75:6 ------------------------------------------------------
++75 |  def testAnyRef(): AnyRef = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:77:6 ------------------------------------------------------
++77 |  def testNothing(): Nothing = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:79:6 ------------------------------------------------------
++79 |  def testNull(): Null = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:81:6 ------------------------------------------------------
++81 |  def testJLInteger(): java.lang.Integer = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:83:6 ------------------------------------------------------
++83 |  def testArrayJLInteger(): Array[java.lang.Integer] = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:85:6 ------------------------------------------------------
++85 |  def testListInt(): List[Int] = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:87:6 ------------------------------------------------------
++87 |  def testSingleton(): Singletons.single.type = wasm.native // error
++   |      ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:95:15 -----------------------------------------------------
++95 |  def testByte(x: Byte): Unit = ??? // error
++   |               ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:97:16 -----------------------------------------------------
++97 |  def testShort(x: Short): Unit = ??? // error
++   |                ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:99:18 -----------------------------------------------------
++99 |  def testBoolean(x: Boolean): Unit = ??? // error
++   |                  ^
++   |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:101:17 ----------------------------------------------------
++101 |  def testString(x: String): Unit = ??? // error
++    |                 ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:103:15 ----------------------------------------------------
++103 |  def testChar(x: Char): Unit = ??? // error
++    |               ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:105:23 ----------------------------------------------------
++105 |  def testArrayBoolean(x: Array[Boolean]): Unit = ??? // error
++    |                       ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:107:20 ----------------------------------------------------
++107 |  def testArrayChar(x: Array[Char]): Unit = ??? // error
++    |                    ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:109:22 ----------------------------------------------------
++109 |  def testArrayString(x: Array[String]): Unit = ??? // error
++    |                      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:111:24 ----------------------------------------------------
++111 |  def testArrayArrayInt(x: Array[Array[Int]]): Unit = ??? // error
++    |                        ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:113:14 ----------------------------------------------------
++113 |  def testAny(x: Any): Unit = ??? // error
++    |              ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:115:17 ----------------------------------------------------
++115 |  def testAnyRef(x: AnyRef): Unit = ??? // error
++    |                 ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:117:18 ----------------------------------------------------
++117 |  def testNothing(x: Nothing): Unit = ??? // error
++    |                  ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:119:15 ----------------------------------------------------
++119 |  def testNull(x: Null): Unit = ??? // error
++    |               ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:121:20 ----------------------------------------------------
++121 |  def testJLInteger(x: java.lang.Integer): Unit = ??? // error
++    |                    ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:123:25 ----------------------------------------------------
++123 |  def testArrayJLInteger(x: Array[java.lang.Integer]): Unit = ??? // error
++    |                         ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:125:18 ----------------------------------------------------
++125 |  def testListInt(x: List[Int]): Unit = ??? // error
++    |                  ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:127:20 ----------------------------------------------------
++127 |  def testSingleton(x: Singletons.single.type): Unit = ??? // error
++    |                    ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:129:15 ----------------------------------------------------
++129 |  def testUnit(x: Unit): Unit = ??? // error
++    |               ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:137:6 -----------------------------------------------------
++137 |  def testByte(): Byte = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:139:6 -----------------------------------------------------
++139 |  def testShort(): Short = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:141:6 -----------------------------------------------------
++141 |  def testBoolean(): Boolean = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:143:6 -----------------------------------------------------
++143 |  def testString(): String = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:145:6 -----------------------------------------------------
++145 |  def testChar(): Char = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:147:6 -----------------------------------------------------
++147 |  def testArrayBoolean(): Array[Boolean] = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:149:6 -----------------------------------------------------
++149 |  def testArrayChar(): Array[Char] = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:151:6 -----------------------------------------------------
++151 |  def testArrayString(): Array[String] = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:153:6 -----------------------------------------------------
++153 |  def testArrayArrayInt(): Array[Array[Int]] = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:155:6 -----------------------------------------------------
++155 |  def testAny(): Any = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:157:6 -----------------------------------------------------
++157 |  def testAnyRef(): AnyRef = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:159:6 -----------------------------------------------------
++159 |  def testNothing(): Nothing = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:161:6 -----------------------------------------------------
++161 |  def testNull(): Null = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:163:6 -----------------------------------------------------
++163 |  def testJLInteger(): java.lang.Integer = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:165:6 -----------------------------------------------------
++165 |  def testArrayJLInteger(): Array[java.lang.Integer] = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:167:6 -----------------------------------------------------
++167 |  def testListInt(): List[Int] = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
++-- Error: tests/neg-scalajs/wasm-interop-invalid-types.scala:169:6 -----------------------------------------------------
++169 |  def testSingleton(): Singletons.single.type = ??? // error
++    |      ^
++    |Wasm imports and exports only support Int, Long, Float, Double, arrays of Byte, Short, Int, Long, Float and Double, and Unit as result type
+diff --git a/tests/neg-scalajs/wasm-interop-invalid-types.scala b/tests/neg-scalajs/wasm-interop-invalid-types.scala
+new file mode 100644
+index 000000000..c8d1ecdee
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-invalid-types.scala
+@@ -0,0 +1,170 @@
++import scala.scalajs.wasm
++import scala.scalajs.wasm.annotation.*
++
++object Singletons {
++  val single: Array[Int] = new Array[Int](1)
++}
++
++object ImportParams {
++  @WasmImport("env", "testOK")
++  def testOK(x: Int): Unit = wasm.native // ok
++
++  @WasmImport("env", "testByte")
++  def testByte(x: Byte): Unit = wasm.native // error
++  @WasmImport("env", "testShort")
++  def testShort(x: Short): Unit = wasm.native // error
++  @WasmImport("env", "testBoolean")
++  def testBoolean(x: Boolean): Unit = wasm.native // error
++  @WasmImport("env", "testString")
++  def testString(x: String): Unit = wasm.native // error
++  @WasmImport("env", "testChar")
++  def testChar(x: Char): Unit = wasm.native // error
++  @WasmImport("env", "testArrayBoolean")
++  def testArrayBoolean(x: Array[Boolean]): Unit = wasm.native // error
++  @WasmImport("env", "testArrayChar")
++  def testArrayChar(x: Array[Char]): Unit = wasm.native // error
++  @WasmImport("env", "testArrayString")
++  def testArrayString(x: Array[String]): Unit = wasm.native // error
++  @WasmImport("env", "testArrayArrayInt")
++  def testArrayArrayInt(x: Array[Array[Int]]): Unit = wasm.native // error
++  @WasmImport("env", "testAny")
++  def testAny(x: Any): Unit = wasm.native // error
++  @WasmImport("env", "testAnyRef")
++  def testAnyRef(x: AnyRef): Unit = wasm.native // error
++  @WasmImport("env", "testNothing")
++  def testNothing(x: Nothing): Unit = wasm.native // error
++  @WasmImport("env", "testNull")
++  def testNull(x: Null): Unit = wasm.native // error
++  @WasmImport("env", "testJLInteger")
++  def testJLInteger(x: java.lang.Integer): Unit = wasm.native // error
++  @WasmImport("env", "testArrayJLInteger")
++  def testArrayJLInteger(x: Array[java.lang.Integer]): Unit = wasm.native // error
++  @WasmImport("env", "testListInt")
++  def testListInt(x: List[Int]): Unit = wasm.native // error
++  @WasmImport("env", "testSingleton")
++  def testSingleton(x: Singletons.single.type): Unit = wasm.native // error
++  @WasmImport("env", "testUnit")
++  def testUnit(x: Unit): Unit = wasm.native // error
++}
++
++object ImportResults {
++  @WasmImport("env", "testOK")
++  def testOK(): Int = wasm.native // ok
++
++  @WasmImport("env", "testByte")
++  def testByte(): Byte = wasm.native // error
++  @WasmImport("env", "testShort")
++  def testShort(): Short = wasm.native // error
++  @WasmImport("env", "testBoolean")
++  def testBoolean(): Boolean = wasm.native // error
++  @WasmImport("env", "testString")
++  def testString(): String = wasm.native // error
++  @WasmImport("env", "testChar")
++  def testChar(): Char = wasm.native // error
++  @WasmImport("env", "testArrayBoolean")
++  def testArrayBoolean(): Array[Boolean] = wasm.native // error
++  @WasmImport("env", "testArrayChar")
++  def testArrayChar(): Array[Char] = wasm.native // error
++  @WasmImport("env", "testArrayString")
++  def testArrayString(): Array[String] = wasm.native // error
++  @WasmImport("env", "testArrayArrayInt")
++  def testArrayArrayInt(): Array[Array[Int]] = wasm.native // error
++  @WasmImport("env", "testAny")
++  def testAny(): Any = wasm.native // error
++  @WasmImport("env", "testAnyRef")
++  def testAnyRef(): AnyRef = wasm.native // error
++  @WasmImport("env", "testNothing")
++  def testNothing(): Nothing = wasm.native // error
++  @WasmImport("env", "testNull")
++  def testNull(): Null = wasm.native // error
++  @WasmImport("env", "testJLInteger")
++  def testJLInteger(): java.lang.Integer = wasm.native // error
++  @WasmImport("env", "testArrayJLInteger")
++  def testArrayJLInteger(): Array[java.lang.Integer] = wasm.native // error
++  @WasmImport("env", "testListInt")
++  def testListInt(): List[Int] = wasm.native // error
++  @WasmImport("env", "testSingleton")
++  def testSingleton(): Singletons.single.type = wasm.native // error
++}
++
++object ExportParams {
++  @WasmExport("testOK")
++  def testOK(x: Int): Unit = ??? // ok
++
++  @WasmExport("testByte")
++  def testByte(x: Byte): Unit = ??? // error
++  @WasmExport("testShort")
++  def testShort(x: Short): Unit = ??? // error
++  @WasmExport("testBoolean")
++  def testBoolean(x: Boolean): Unit = ??? // error
++  @WasmExport("testString")
++  def testString(x: String): Unit = ??? // error
++  @WasmExport("testChar")
++  def testChar(x: Char): Unit = ??? // error
++  @WasmExport("testArrayBoolean")
++  def testArrayBoolean(x: Array[Boolean]): Unit = ??? // error
++  @WasmExport("testArrayChar")
++  def testArrayChar(x: Array[Char]): Unit = ??? // error
++  @WasmExport("testArrayString")
++  def testArrayString(x: Array[String]): Unit = ??? // error
++  @WasmExport("testArrayArrayInt")
++  def testArrayArrayInt(x: Array[Array[Int]]): Unit = ??? // error
++  @WasmExport("testAny")
++  def testAny(x: Any): Unit = ??? // error
++  @WasmExport("testAnyRef")
++  def testAnyRef(x: AnyRef): Unit = ??? // error
++  @WasmExport("testNothing")
++  def testNothing(x: Nothing): Unit = ??? // error
++  @WasmExport("testNull")
++  def testNull(x: Null): Unit = ??? // error
++  @WasmExport("testJLInteger")
++  def testJLInteger(x: java.lang.Integer): Unit = ??? // error
++  @WasmExport("testArrayJLInteger")
++  def testArrayJLInteger(x: Array[java.lang.Integer]): Unit = ??? // error
++  @WasmExport("testListInt")
++  def testListInt(x: List[Int]): Unit = ??? // error
++  @WasmExport("testSingleton")
++  def testSingleton(x: Singletons.single.type): Unit = ??? // error
++  @WasmExport("testUnit")
++  def testUnit(x: Unit): Unit = ??? // error
++}
++
++object ExportResults {
++  @WasmExport("testOK")
++  def testOK(): Int = ??? // ok
++
++  @WasmExport("testByte")
++  def testByte(): Byte = ??? // error
++  @WasmExport("testShort")
++  def testShort(): Short = ??? // error
++  @WasmExport("testBoolean")
++  def testBoolean(): Boolean = ??? // error
++  @WasmExport("testString")
++  def testString(): String = ??? // error
++  @WasmExport("testChar")
++  def testChar(): Char = ??? // error
++  @WasmExport("testArrayBoolean")
++  def testArrayBoolean(): Array[Boolean] = ??? // error
++  @WasmExport("testArrayChar")
++  def testArrayChar(): Array[Char] = ??? // error
++  @WasmExport("testArrayString")
++  def testArrayString(): Array[String] = ??? // error
++  @WasmExport("testArrayArrayInt")
++  def testArrayArrayInt(): Array[Array[Int]] = ??? // error
++  @WasmExport("testAny")
++  def testAny(): Any = ??? // error
++  @WasmExport("testAnyRef")
++  def testAnyRef(): AnyRef = ??? // error
++  @WasmExport("testNothing")
++  def testNothing(): Nothing = ??? // error
++  @WasmExport("testNull")
++  def testNull(): Null = ??? // error
++  @WasmExport("testJLInteger")
++  def testJLInteger(): java.lang.Integer = ??? // error
++  @WasmExport("testArrayJLInteger")
++  def testArrayJLInteger(): Array[java.lang.Integer] = ??? // error
++  @WasmExport("testListInt")
++  def testListInt(): List[Int] = ??? // error
++  @WasmExport("testSingleton")
++  def testSingleton(): Singletons.single.type = ??? // error
++}
+diff --git a/tests/neg-scalajs/wasm-interop-methods.check b/tests/neg-scalajs/wasm-interop-methods.check
+new file mode 100644
+index 000000000..3d4faf10d
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-methods.check
+@@ -0,0 +1,30 @@
++-- Error: tests/neg-scalajs/wasm-interop-methods.scala:6:6 -------------------------------------------------------------
++5 |  @WasmImport("env", "imported")
++6 |  def imported[A](x: Int): Unit = wasm.native // error
++  |  ^
++  |  @WasmImport methods may not have type parameters
++-- Error: tests/neg-scalajs/wasm-interop-methods.scala:9:6 -------------------------------------------------------------
++8 |  @WasmExport("exported")
++9 |  def exported[A](x: Int): Unit = ??? // error
++  |  ^
++  |  @WasmExport methods may not have type parameters
++-- Error: tests/neg-scalajs/wasm-interop-methods.scala:14:6 ------------------------------------------------------------
++13 |  @WasmImport("env", "imported")
++14 |  def imported(x: Int)(y: Int): Unit = wasm.native // error
++   |  ^
++   |  @WasmImport methods may not have multiple parameter lists
++-- Error: tests/neg-scalajs/wasm-interop-methods.scala:17:6 ------------------------------------------------------------
++16 |  @WasmExport("exported")
++17 |  def exported(x: Int)(y: Int): Unit = ??? // error
++   |  ^
++   |  @WasmExport methods may not have multiple parameter lists
++-- Error: tests/neg-scalajs/wasm-interop-methods.scala:22:6 ------------------------------------------------------------
++21 |  @WasmImport("env", "imported")
++22 |  def imported: Int = wasm.native // error
++   |  ^
++   |  @WasmImport methods must have a parameter list
++-- Error: tests/neg-scalajs/wasm-interop-methods.scala:25:6 ------------------------------------------------------------
++24 |  @WasmExport("exported")
++25 |  def exported: Int = ??? // error
++   |  ^
++   |  @WasmExport methods must have a parameter list
+diff --git a/tests/neg-scalajs/wasm-interop-methods.scala b/tests/neg-scalajs/wasm-interop-methods.scala
+new file mode 100644
+index 000000000..b4ba7adc8
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-methods.scala
+@@ -0,0 +1,26 @@
++import scala.scalajs.wasm
++import scala.scalajs.wasm.annotation.*
++
++object TypeParams {
++  @WasmImport("env", "imported")
++  def imported[A](x: Int): Unit = wasm.native // error
++
++  @WasmExport("exported")
++  def exported[A](x: Int): Unit = ??? // error
++}
++
++object MultiParams {
++  @WasmImport("env", "imported")
++  def imported(x: Int)(y: Int): Unit = wasm.native // error
++
++  @WasmExport("exported")
++  def exported(x: Int)(y: Int): Unit = ??? // error
++}
++
++object NoParams {
++  @WasmImport("env", "imported")
++  def imported: Int = wasm.native // error
++
++  @WasmExport("exported")
++  def exported: Int = ??? // error
++}
+diff --git a/tests/neg-scalajs/wasm-interop-must-static-owner.check b/tests/neg-scalajs/wasm-interop-must-static-owner.check
+new file mode 100644
+index 000000000..2a3396bc4
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-must-static-owner.check
+@@ -0,0 +1,40 @@
++-- Error: tests/neg-scalajs/wasm-interop-must-static-owner.scala:7:6 ---------------------------------------------------
++6 |  @WasmImport("env", "imported")
++7 |  def imported(): Unit = wasm.native // error
++  |  ^
++  |  @WasmImport can only be used on methods in static Scala objects
++-- Error: tests/neg-scalajs/wasm-interop-must-static-owner.scala:10:6 --------------------------------------------------
++ 9 |  @WasmExport("exported")
++10 |  def exported(): Unit = ??? // error
++   |  ^
++   |  @WasmExport can only be used on methods in static Scala objects
++-- Error: tests/neg-scalajs/wasm-interop-must-static-owner.scala:16:8 --------------------------------------------------
++15 |    @WasmImport("env", "imported")
++16 |    def imported(): Unit = wasm.native // error
++   |    ^
++   |    @WasmImport can only be used on methods in static Scala objects
++-- Error: tests/neg-scalajs/wasm-interop-must-static-owner.scala:19:8 --------------------------------------------------
++18 |    @WasmExport("exported")
++19 |    def exported(): Unit = ??? // error
++   |    ^
++   |    @WasmExport can only be used on methods in static Scala objects
++-- Error: tests/neg-scalajs/wasm-interop-must-static-owner.scala:35:6 --------------------------------------------------
++34 |  @WasmImport("env", "imported")
++35 |  def imported(): Unit = wasm.native // error
++   |  ^
++   |  @WasmImport can only be used on methods in static Scala objects
++-- Error: tests/neg-scalajs/wasm-interop-must-static-owner.scala:38:6 --------------------------------------------------
++37 |  @WasmExport("exported")
++38 |  def exported(): Unit = ??? // error
++   |  ^
++   |  @WasmExport can only be used on methods in static Scala objects
++-- Error: tests/neg-scalajs/wasm-interop-must-static-owner.scala:44:8 --------------------------------------------------
++43 |    @WasmImport("env", "imported")
++44 |    def imported(): Unit = wasm.native // error
++   |    ^
++   |    @WasmImport is not allowed on local definitions
++-- Error: tests/neg-scalajs/wasm-interop-must-static-owner.scala:47:8 --------------------------------------------------
++46 |    @WasmExport("exported")
++47 |    def exported(): Unit = ??? // error
++   |    ^
++   |    @WasmExport is not allowed on local definitions
+diff --git a/tests/neg-scalajs/wasm-interop-must-static-owner.scala b/tests/neg-scalajs/wasm-interop-must-static-owner.scala
+new file mode 100644
+index 000000000..3ed52029b
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-must-static-owner.scala
+@@ -0,0 +1,49 @@
++import scala.scalajs.js
++import scala.scalajs.wasm
++import scala.scalajs.wasm.annotation.*
++
++class ClassOwner {
++  @WasmImport("env", "imported")
++  def imported(): Unit = wasm.native // error
++
++  @WasmExport("exported")
++  def exported(): Unit = ??? // error
++}
++
++class EnclosingClass {
++  object A {
++    @WasmImport("env", "imported")
++    def imported(): Unit = wasm.native // error
++
++    @WasmExport("exported")
++    def exported(): Unit = ??? // error
++  }
++}
++
++object EnclosingObject {
++  object A {
++    @WasmImport("env", "imported")
++    def imported(): Unit = wasm.native // ok
++
++    @WasmExport("exported")
++    def exported(): Unit = ??? // ok
++  }
++}
++
++object JSOwner extends js.Object {
++  @WasmImport("env", "imported")
++  def imported(): Unit = wasm.native // error
++
++  @WasmExport("exported")
++  def exported(): Unit = ??? // error
++}
++
++object LocalOwner {
++  def outer(): Unit = {
++    @WasmImport("env", "imported")
++    def imported(): Unit = wasm.native // error
++
++    @WasmExport("exported")
++    def exported(): Unit = ??? // error
++  }
++}
+diff --git a/tests/neg-scalajs/wasm-interop-non-literal-args.check b/tests/neg-scalajs/wasm-interop-non-literal-args.check
+new file mode 100644
+index 000000000..8907d5d10
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-non-literal-args.check
+@@ -0,0 +1,24 @@
++-- Error: tests/neg-scalajs/wasm-interop-non-literal-args.scala:8:14 ---------------------------------------------------
++8 |  @WasmImport(module, "f") // error
++  |              ^^^^^^
++  |              The arguments to @WasmImport must be literal strings
++-- Error: tests/neg-scalajs/wasm-interop-non-literal-args.scala:11:21 --------------------------------------------------
++11 |  @WasmImport("env", function) // error
++   |                     ^^^^^^^^
++   |                     The arguments to @WasmImport must be literal strings
++-- Error: tests/neg-scalajs/wasm-interop-non-literal-args.scala:18:14 --------------------------------------------------
++18 |  @WasmExport(exportName) // error
++   |              ^^^^^^^^^^
++   |              The argument to @WasmExport must be a literal string
++-- Error: tests/neg-scalajs/wasm-interop-non-literal-args.scala:23:14 --------------------------------------------------
++23 |  @WasmImport("\uD800", "f") // error
++   |              ^^^^^^^^
++   |              The arguments to @WasmImport must be valid UTF-16 strings
++-- Error: tests/neg-scalajs/wasm-interop-non-literal-args.scala:26:21 --------------------------------------------------
++26 |  @WasmImport("env", "\uD800") // error
++   |                     ^^^^^^^^
++   |                     The arguments to @WasmImport must be valid UTF-16 strings
++-- Error: tests/neg-scalajs/wasm-interop-non-literal-args.scala:29:14 --------------------------------------------------
++29 |  @WasmExport("\uD800") // error
++   |              ^^^^^^^^
++   |              The argument to @WasmExport must be a valid UTF-16 string
+diff --git a/tests/neg-scalajs/wasm-interop-non-literal-args.scala b/tests/neg-scalajs/wasm-interop-non-literal-args.scala
+new file mode 100644
+index 000000000..798b279a4
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-non-literal-args.scala
+@@ -0,0 +1,31 @@
++import scala.scalajs.wasm
++import scala.scalajs.wasm.annotation.*
++
++object A {
++  val module = "env"
++  val function = "f"
++
++  @WasmImport(module, "f") // error
++  def imported1(): Unit = wasm.native
++
++  @WasmImport("env", function) // error
++  def imported2(): Unit = wasm.native
++}
++
++object B {
++  val exportName = "f"
++
++  @WasmExport(exportName) // error
++  def exported(): Unit = ???
++}
++
++object InvalidUTF16 {
++  @WasmImport("\uD800", "f") // error
++  def imported1(): Unit = wasm.native
++
++  @WasmImport("env", "\uD800") // error
++  def imported2(): Unit = wasm.native
++
++  @WasmExport("\uD800") // error
++  def exported(): Unit = ???
++}
+diff --git a/tests/neg-scalajs/wasm-interop-non-public.check b/tests/neg-scalajs/wasm-interop-non-public.check
+new file mode 100644
+index 000000000..7e5c7add8
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-non-public.check
+@@ -0,0 +1,30 @@
++-- Error: tests/neg-scalajs/wasm-interop-non-public.scala:6:14 ---------------------------------------------------------
++5 |  @WasmImport("env", "imported")
++6 |  private def imported(): Unit = wasm.native // error
++  |  ^
++  |  @WasmImport can only be used on public methods
++-- Error: tests/neg-scalajs/wasm-interop-non-public.scala:9:14 ---------------------------------------------------------
++8 |  @WasmExport("exported")
++9 |  private def exported(): Unit = ??? // error
++  |  ^
++  |  @WasmExport can only be used on public methods
++-- Error: tests/neg-scalajs/wasm-interop-non-public.scala:14:16 --------------------------------------------------------
++13 |  @WasmImport("env", "imported")
++14 |  protected def imported(): Unit = wasm.native // error
++   |  ^
++   |  @WasmImport can only be used on public methods
++-- Error: tests/neg-scalajs/wasm-interop-non-public.scala:17:16 --------------------------------------------------------
++16 |  @WasmExport("exported")
++17 |  protected def exported(): Unit = ??? // error
++   |  ^
++   |  @WasmExport can only be used on public methods
++-- Error: tests/neg-scalajs/wasm-interop-non-public.scala:22:30 --------------------------------------------------------
++21 |  @WasmImport("env", "imported")
++22 |  private[PackagePrivate] def imported(): Unit = wasm.native // error
++   |  ^
++   |  @WasmImport can only be used on public methods
++-- Error: tests/neg-scalajs/wasm-interop-non-public.scala:25:30 --------------------------------------------------------
++24 |  @WasmExport("exported")
++25 |  private[PackagePrivate] def exported(): Unit = ??? // error
++   |  ^
++   |  @WasmExport can only be used on public methods
+diff --git a/tests/neg-scalajs/wasm-interop-non-public.scala b/tests/neg-scalajs/wasm-interop-non-public.scala
+new file mode 100644
+index 000000000..cd3706b90
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-non-public.scala
+@@ -0,0 +1,26 @@
++import scala.scalajs.wasm
++import scala.scalajs.wasm.annotation.*
++
++object Private {
++  @WasmImport("env", "imported")
++  private def imported(): Unit = wasm.native // error
++
++  @WasmExport("exported")
++  private def exported(): Unit = ??? // error
++}
++
++object Protected {
++  @WasmImport("env", "imported")
++  protected def imported(): Unit = wasm.native // error
++
++  @WasmExport("exported")
++  protected def exported(): Unit = ??? // error
++}
++
++object PackagePrivate {
++  @WasmImport("env", "imported")
++  private[PackagePrivate] def imported(): Unit = wasm.native // error
++
++  @WasmExport("exported")
++  private[PackagePrivate] def exported(): Unit = ??? // error
++}
+diff --git a/tests/neg-scalajs/wasm-interop-on-methods.check b/tests/neg-scalajs/wasm-interop-on-methods.check
+new file mode 100644
+index 000000000..96e348cef
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-on-methods.check
+@@ -0,0 +1,18 @@
++-- Error: tests/neg-scalajs/wasm-interop-on-methods.scala:4:23 ---------------------------------------------------------
++4 |class ImportConstructor @WasmImport("env", "ctor") () // error
++  |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
++  |                       @WasmImport can only be used on methods
++-- Error: tests/neg-scalajs/wasm-interop-on-methods.scala:5:23 ---------------------------------------------------------
++5 |class ExportConstructor @WasmExport("ctor") () // error
++  |                       ^^^^^^^^^^^^^^^^^^^^^^^
++  |                       @WasmExport can only be used on methods
++-- Error: tests/neg-scalajs/wasm-interop-on-methods.scala:9:6 ----------------------------------------------------------
++8 |  @WasmImport("env", "x")
++9 |  val imported: Int = 1 // error
++  |  ^
++  |  @WasmImport can only be used on methods
++-- Error: tests/neg-scalajs/wasm-interop-on-methods.scala:12:6 ---------------------------------------------------------
++11 |  @WasmExport("x")
++12 |  val exported: Int = 1 // error
++   |  ^
++   |  @WasmExport can only be used on methods
+diff --git a/tests/neg-scalajs/wasm-interop-on-methods.scala b/tests/neg-scalajs/wasm-interop-on-methods.scala
+new file mode 100644
+index 000000000..81ef98713
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-on-methods.scala
+@@ -0,0 +1,13 @@
++import scala.scalajs.wasm
++import scala.scalajs.wasm.annotation.*
++
++class ImportConstructor @WasmImport("env", "ctor") () // error
++class ExportConstructor @WasmExport("ctor") () // error
++
++object A {
++  @WasmImport("env", "x")
++  val imported: Int = 1 // error
++
++  @WasmExport("x")
++  val exported: Int = 1 // error
++}
+diff --git a/tests/neg-scalajs/wasm-interop-param-shapes.check b/tests/neg-scalajs/wasm-interop-param-shapes.check
+new file mode 100644
+index 000000000..5c825119e
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-param-shapes.check
+@@ -0,0 +1,16 @@
++-- Error: tests/neg-scalajs/wasm-interop-param-shapes.scala:6:15 -------------------------------------------------------
++6 |  def imported(x: Int*): Unit = wasm.native // error
++  |               ^
++  |               @WasmImport methods may not have repeated parameters
++-- Error: tests/neg-scalajs/wasm-interop-param-shapes.scala:9:15 -------------------------------------------------------
++9 |  def exported(x: Int*): Unit = ??? // error
++  |               ^
++  |               @WasmExport methods may not have repeated parameters
++-- Error: tests/neg-scalajs/wasm-interop-param-shapes.scala:14:15 ------------------------------------------------------
++14 |  def imported(x: Int = 1): Unit = wasm.native // error
++   |               ^
++   |               @WasmImport methods may not have default parameters
++-- Error: tests/neg-scalajs/wasm-interop-param-shapes.scala:17:15 ------------------------------------------------------
++17 |  def exported(x: Int = 1): Unit = ??? // error
++   |               ^
++   |               @WasmExport methods may not have default parameters
+diff --git a/tests/neg-scalajs/wasm-interop-param-shapes.scala b/tests/neg-scalajs/wasm-interop-param-shapes.scala
+new file mode 100644
+index 000000000..6178bad9c
+--- /dev/null
++++ b/tests/neg-scalajs/wasm-interop-param-shapes.scala
+@@ -0,0 +1,18 @@
++import scala.scalajs.wasm
++import scala.scalajs.wasm.annotation.*
++
++object RepeatedParams {
++  @WasmImport("env", "imported")
++  def imported(x: Int*): Unit = wasm.native // error
++
++  @WasmExport("exported")
++  def exported(x: Int*): Unit = ??? // error
++}
++
++object DefaultParams {
++  @WasmImport("env", "imported")
++  def imported(x: Int = 1): Unit = wasm.native // error
++
++  @WasmExport("exported")
++  def exported(x: Int = 1): Unit = ??? // error
++}
+diff --git a/tests/wasm-interop-tests/src/main/scala/org/scalajs/testsuite/wasminterop/WasmInterop.scala b/tests/wasm-interop-tests/src/main/scala/org/scalajs/testsuite/wasminterop/WasmInterop.scala
+new file mode 100644
+index 000000000..bc56ceef1
+--- /dev/null
++++ b/tests/wasm-interop-tests/src/main/scala/org/scalajs/testsuite/wasminterop/WasmInterop.scala
+@@ -0,0 +1,289 @@
++/*
++ * Scala.js (https://www.scala-js.org/)
++ *
++ * Copyright EPFL.
++ *
++ * Licensed under Apache License 2.0
++ * (https://www.apache.org/licenses/LICENSE-2.0).
++ *
++ * See the NOTICE file distributed with this work for
++ * additional information regarding copyright ownership.
++ */
++
++package org.scalajs.testsuite.wasminterop
++
++import scala.annotation.nowarn
++
++import scala.scalajs.wasm
++import scala.scalajs.wasm.annotation._
++
++object utils {
++  @noinline
++  def assertEquals(expected: Any, actual: Any): Unit = {
++    if (actual != expected)
++      throw new AssertionError(s"expected $expected; but got $actual")
++  }
++}
++
++object foo {
++  @WasmImport("foo", "i32Times11")
++  def i32Times11(x: Int): Int = wasm.native
++
++  @WasmImport("foo", "i64Times11")
++  def i64Times11(x: Long): Long = wasm.native
++
++  @WasmImport("foo", "f32Times11dot5")
++  def f32Times11dot5(x: Float): Float = wasm.native
++
++  @WasmImport("foo", "f64Times11dot5")
++  def f64Times11dot5(x: Double): Double = wasm.native
++
++  @WasmImport("foo", "getFooMarker")
++  def getFooMarker(): Int = wasm.native
++
++  @WasmImport("foo", "setFooMarker")
++  def setFooMarker(value: Int): Unit = wasm.native
++
++  @WasmImport("foo", "throwRangeError")
++  def throwRangeError(message: Int): Unit = wasm.native
++}
++
++object bar {
++  @WasmImport("bar", "i8ArraySum")
++  def i8ArraySum(xs: Array[Byte]): Int = wasm.native
++
++  @WasmImport("bar", "i16ArraySum")
++  def i16ArraySum(xs: Array[Short]): Int = wasm.native
++
++  @WasmImport("bar", "i32ArraySum")
++  def i32ArraySum(xs: Array[Int]): Int = wasm.native
++
++  @WasmImport("bar", "i64ArraySum")
++  def i64ArraySum(xs: Array[Long]): Long = wasm.native
++
++  @WasmImport("bar", "f32ArraySum")
++  def f32ArraySum(xs: Array[Float]): Float = wasm.native
++
++  @WasmImport("bar", "f64ArraySum")
++  def f64ArraySum(xs: Array[Double]): Double = wasm.native
++
++  @WasmImport("bar", "getGlobalI8Array")
++  def getGlobalI8Array(): Array[Byte] = wasm.native
++
++  @WasmImport("bar", "getGlobalI16Array")
++  def getGlobalI16Array(): Array[Short] = wasm.native
++
++  @WasmImport("bar", "getGlobalI32Array")
++  def getGlobalI32Array(): Array[Int] = wasm.native
++
++  @WasmImport("bar", "getGlobalI64Array")
++  def getGlobalI64Array(): Array[Long] = wasm.native
++
++  @WasmImport("bar", "getGlobalF32Array")
++  def getGlobalF32Array(): Array[Float] = wasm.native
++
++  @WasmImport("bar", "getGlobalF64Array")
++  def getGlobalF64Array(): Array[Double] = wasm.native
++}
++
++object WasmInterop {
++  import utils._
++
++  /** Explicitly return this value for test functions using assertEquals,
++   *  to make sure that we get to the end and that no exception gets swallowed.
++   */
++  private final val OK = 777
++
++  @WasmExport("i32Times5")
++  def i32Times5(x: Int): Int = x * 5
++
++  @WasmExport("i64Times5")
++  def i64Times5(x: Long): Long = x * 5L
++
++  @WasmExport("f32Times5dot5")
++  def f32Times5dot5(x: Float): Float = x * 5.5f
++
++  @WasmExport("f64Times5dot5")
++  def f64Times5dot5(x: Double): Double = x * 5.5
++
++  @WasmExport("combineNumericTypes") // different name on purpose
++  def combineNumerics(a: Int, b: Long, c: Float, d: Double): Double =
++    a + b * c + d
++
++  private var unitResultMarker: Int = 0
++
++  @WasmExport("unitResultMarker")
++  def getUnitResultMarker(): Int = unitResultMarker
++
++  @WasmExport("unitResult")
++  def unitResult(value: Int): Unit =
++    unitResultMarker = value
++
++  @WasmExport("throwException")
++  def throwException(tag: Int): Unit =
++    throw new IllegalArgumentException(tag.toString())
++
++  @WasmExport("numericImports")
++  def numericImports(): Int = {
++    assertEquals(44, foo.i32Times11(4))
++    assertEquals(44L, foo.i64Times11(4L))
++    assertEquals(48.875f, foo.f32Times11dot5(4.25f))
++    assertEquals(48.875, foo.f64Times11dot5(4.25))
++
++    OK
++  }
++
++  @WasmExport("unitResultImports")
++  def unitResultImports(): Int = {
++    assertEquals(0, foo.getFooMarker())
++    foo.setFooMarker(432)
++    assertEquals(432, foo.getFooMarker())
++
++    OK
++  }
++
++  @nowarn("msg=Catching Throwable")
++  @WasmExport("importsThatThrow")
++  def importsThatThrow(): Int = {
++    unitResultMarker = 3
++    try {
++      try {
++        foo.throwRangeError(666)
++        throw new AssertionError("throwRangeError did not throw")
++      } catch {
++        case _: Throwable =>
++          // Dead code; we cannot catch JS exceptions
++          unitResultMarker *= 5
++          throw new AssertionError("should not get here")
++      }
++    } finally {
++      // But we *can* run finally blocks
++      unitResultMarker *= 7
++    }
++  }
++
++  @WasmExport("i8ArraySum")
++  def i8ArraySum(xs: Array[Byte]): Int = {
++    val r = xs.sum.toInt
++    xs(0) = 66 // mutates the copy; the original array is not affected
++    r
++  }
++
++  @WasmExport("i16ArraySum")
++  def i16ArraySum(xs: Array[Short]): Int = {
++    val r = xs.sum.toInt
++    xs(0) = 66
++    r
++  }
++
++  @WasmExport("i32ArraySum")
++  def i32ArraySum(xs: Array[Int]): Int = {
++    val r = xs.sum
++    xs(0) = 66
++    r
++  }
++
++  @WasmExport("i64ArraySum")
++  def i64ArraySum(xs: Array[Long]): Long = {
++    val r = xs.sum
++    xs(0) = 66L
++    r
++  }
++
++  @WasmExport("f32ArraySum")
++  def f32ArraySum(xs: Array[Float]): Float = {
++    val r = xs.sum
++    xs(0) = 66.0f
++    r
++  }
++
++  @WasmExport("f64ArraySum")
++  def f64ArraySum(xs: Array[Double]): Double = {
++    val r = xs.sum
++    xs(0) = 66.0
++    r
++  }
++
++  val byteArray: Array[Byte] = Array(1, 2, 3, 4, 5)
++  val shortArray: Array[Short] = Array(1, 2, 3, 4, 5)
++  val intArray: Array[Int] = Array(1, 2, 3, 4, 5)
++  val longArray: Array[Long] = Array(1, 2, 3, 4, 5)
++  val floatArray: Array[Float] = Array(1, 2, 3, 4, 5)
++  val doubleArray: Array[Double] = Array(1, 2, 3, 4, 5)
++
++  @WasmExport("getByteArray")
++  def getByteArray(): Array[Byte] = byteArray
++
++  @WasmExport("getShortArray")
++  def getShortArray(): Array[Short] = shortArray
++
++  @WasmExport("getIntArray")
++  def getIntArray(): Array[Int] = intArray
++
++  @WasmExport("getLongArray")
++  def getLongArray(): Array[Long] = longArray
++
++  @WasmExport("getFloatArray")
++  def getFloatArray(): Array[Float] = floatArray
++
++  @WasmExport("getDoubleArray")
++  def getDoubleArray(): Array[Double] = doubleArray
++
++  @WasmExport("arrayParamImports")
++  def arrayParamImports(): Int = {
++    assertEquals(15, bar.i8ArraySum(byteArray))
++    assertEquals(1.toByte, byteArray(0))
++
++    assertEquals(15, bar.i16ArraySum(shortArray))
++    assertEquals(1.toShort, shortArray(0))
++
++    assertEquals(15, bar.i32ArraySum(intArray))
++    assertEquals(1, intArray(0))
++
++    assertEquals(15L, bar.i64ArraySum(longArray))
++    assertEquals(1L, longArray(0))
++
++    assertEquals(15.0f, bar.f32ArraySum(floatArray))
++    assertEquals(1.0f, floatArray(0))
++
++    assertEquals(15.0, bar.f64ArraySum(doubleArray))
++    assertEquals(1.0, doubleArray(0))
++
++    OK
++  }
++
++  @WasmExport("arrayResultImports")
++  def arrayResultImports(): Int = {
++    val i8Array = bar.getGlobalI8Array()
++    assertEquals(2.toByte, i8Array(3))
++    i8Array(0) = 66.toByte
++    assertEquals(5.toByte, bar.getGlobalI8Array()(0))
++
++    val i16Array = bar.getGlobalI16Array()
++    assertEquals(2.toShort, i16Array(3))
++    i16Array(0) = 66.toShort
++    assertEquals(5.toShort, bar.getGlobalI16Array()(0))
++
++    val i32Array = bar.getGlobalI32Array()
++    assertEquals(2, i32Array(3))
++    i32Array(0) = 66
++    assertEquals(5, bar.getGlobalI32Array()(0))
++
++    val i64Array = bar.getGlobalI64Array()
++    assertEquals(2L, i64Array(3))
++    i64Array(0) = 66L
++    assertEquals(5L, bar.getGlobalI64Array()(0))
++
++    val f32Array = bar.getGlobalF32Array()
++    assertEquals(2.0f, f32Array(3))
++    f32Array(0) = 66.0f
++    assertEquals(5.0f, bar.getGlobalF32Array()(0))
++
++    val f64Array = bar.getGlobalF64Array()
++    assertEquals(2.0, f64Array(3))
++    f64Array(0) = 66.0
++    assertEquals(5.0, bar.getGlobalF64Array()(0))
++
++    OK
++  }
++}
+diff --git a/tests/wasm-interop-tests/src/test/resources/runtests.mjs b/tests/wasm-interop-tests/src/test/resources/runtests.mjs
+new file mode 100644
+index 000000000..be9dd5835
+--- /dev/null
++++ b/tests/wasm-interop-tests/src/test/resources/runtests.mjs
+@@ -0,0 +1,244 @@
++import { readFile } from "node:fs/promises";
++
++const linkerOutput = process.env["SCALAJS_LINKER_OUTPUT"];
++console.log(`running tests from ${linkerOutput}`);
++const helperModulesDir = process.env["HELPER_MODULES_DIR"];
++console.log(`loading helpers from ${helperModulesDir}`);
++
++async function loadModuleExports(moduleFile, importsObj) {
++  const buffer = await readFile(moduleFile);
++  const module = await WebAssembly.instantiate(buffer, importsObj);
++  return module.instance.exports;
++}
++
++const i8ArrayAccess = await loadModuleExports(`${helperModulesDir}/i8ArrayAccess.wasm`);
++const i16ArrayAccess = await loadModuleExports(`${helperModulesDir}/i16ArrayAccess.wasm`);
++const i32ArrayAccess = await loadModuleExports(`${helperModulesDir}/i32ArrayAccess.wasm`);
++const i64ArrayAccess = await loadModuleExports(`${helperModulesDir}/i64ArrayAccess.wasm`);
++const f32ArrayAccess = await loadModuleExports(`${helperModulesDir}/f32ArrayAccess.wasm`);
++const f64ArrayAccess = await loadModuleExports(`${helperModulesDir}/f64ArrayAccess.wasm`);
++
++function makeWasmArray(arrayAccessModule, elems) {
++  const result = arrayAccessModule.create(elems.length);
++  for (let i = 0; i < elems.length; i++)
++    arrayAccessModule.set(result, i, elems[i]);
++  return result;
++}
++
++function wasmArrayFoldThenSetElem0(arrayAccessModule, elems, start, op, newElem0) {
++  let acc = start;
++  const len = arrayAccessModule.length(elems);
++  for (let i = 0; i !== len; i++)
++    acc = op(acc, arrayAccessModule.get(elems, i));
++  arrayAccessModule.set(elems, 0, newElem0);
++  return acc;
++}
++
++let foo_marker = 0;
++
++const globalI8Array = makeWasmArray(i8ArrayAccess, [5, 4, 3, 2, 1]);
++const globalI16Array = makeWasmArray(i16ArrayAccess, [5, 4, 3, 2, 1]);
++const globalI32Array = makeWasmArray(i32ArrayAccess, [5, 4, 3, 2, 1]);
++const globalI64Array = makeWasmArray(i64ArrayAccess, [5n, 4n, 3n, 2n, 1n]);
++const globalF32Array = makeWasmArray(f32ArrayAccess, [5, 4, 3, 2, 1]);
++const globalF64Array = makeWasmArray(f64ArrayAccess, [5, 4, 3, 2, 1]);
++
++const importsObj = {
++  "foo": {
++    i32Times11: (x) => Math.imul(x, 11),
++    i64Times11: (x) => BigInt.asIntN(64, x * 11n),
++    f32Times11dot5: (x) => Math.fround(x * 11.5),
++    f64Times11dot5: (x) => x * 11.5,
++
++    getFooMarker: () => foo_marker,
++    setFooMarker: (x) => { foo_marker = x; },
++
++    throwRangeError: (x) => { throw new RangeError("" + x); },
++  },
++
++  "bar": {
++    i8ArraySum: (xs) => wasmArrayFoldThenSetElem0(i8ArrayAccess, xs, 0, (a, b) => (a + b) << 24 >> 24, 66),
++    i16ArraySum: (xs) => wasmArrayFoldThenSetElem0(i16ArrayAccess, xs, 0, (a, b) => (a + b) << 16 >> 16, 66),
++    i32ArraySum: (xs) => wasmArrayFoldThenSetElem0(i32ArrayAccess, xs, 0, (a, b) => (a + b) | 0, 66),
++    i64ArraySum: (xs) => wasmArrayFoldThenSetElem0(i64ArrayAccess, xs, 0n, (a, b) => BigInt.asIntN(64, a + b), 66n),
++    f32ArraySum: (xs) => wasmArrayFoldThenSetElem0(f32ArrayAccess, xs, 0, (a, b) => Math.fround(a + b), 66),
++    f64ArraySum: (xs) => wasmArrayFoldThenSetElem0(f64ArrayAccess, xs, 0, (a, b) => a + b, 66),
++
++    getGlobalI8Array: () => globalI8Array,
++    getGlobalI16Array: () => globalI16Array,
++    getGlobalI32Array: () => globalI32Array,
++    getGlobalI64Array: () => globalI64Array,
++    getGlobalF32Array: () => globalF32Array,
++    getGlobalF64Array: () => globalF64Array,
++  },
++};
++
++const exports = await loadModuleExports(`${linkerOutput}/main.wasm`, importsObj);
++
++let testFailures = [];
++
++function assertEquals(expected, actual) {
++  if (actual !== expected)
++    throw new Error(`expected ${expected}; but got ${actual}`);
++}
++
++function assertOK(actual) {
++  assertEquals(777, actual);
++}
++
++function assertThrows(exceptionClass, op) {
++  try {
++    op();
++  } catch (e) {
++    if (!(e instanceof exceptionClass))
++      throw new Error(`expected a ${exceptionClass.name} to be thrown; but got ${e}`);
++    return e;
++  }
++  throw new Error("expected an exception to be thrown; but nothing was thrown");
++}
++
++function test(testName, testBody) {
++  console.log("----------------------");
++  console.log(testName);
++  try {
++    testBody();
++    console.log("OK");
++  } catch (e) {
++    testFailures.push(testName);
++    console.error(e);
++  }
++}
++
++test("numeric types exports", () => {
++  assertEquals(20, exports.i32Times5(4));
++  assertEquals(20n, exports.i64Times5(4n));
++  assertEquals(26.125, exports.f32Times5dot5(4.75));
++  assertEquals(26.125, exports.f64Times5dot5(4.75));
++
++  assertEquals(535145149, exports.i32Times5(966022489));
++  assertEquals(-1835996542583005695n, exports.i64Times5(-367199308516601139n));
++  assertEquals(Math.fround(4.2659903), exports.f32Times5dot5(Math.fround(0.7756346)));
++  assertEquals(3.0882886347573164, exports.f64Times5dot5(0.5615070245013303));
++
++  assertEquals(187.75, exports.combineNumericTypes(11, 12n, 13.5, 14.75));
++});
++
++test("unit result exports", () => {
++  assertEquals(undefined, exports.unitResult(456));
++  assertEquals(456, exports.unitResultMarker());
++});
++
++test("elementary throw", () => {
++  /* Note: we cannot check the payload, since we don't have the exception Tag.
++   * The tag used by the Wasm module is not shared with us.
++   */
++  assertThrows(WebAssembly.Exception, () => exports.throwException(5));
++});
++
++test("numeric types imports", () => {
++  assertOK(exports.numericImports());
++});
++
++test("unit result imports", () => {
++  assertOK(exports.unitResultImports());
++});
++
++test("import functions that throw", () => {
++  const e = assertThrows(RangeError, () => exports.importsThatThrow());
++  assertEquals("666", e.message);
++  assertEquals(3 * 7, exports.unitResultMarker());
++});
++
++test("i8 array exports", () => {
++  const array = makeWasmArray(i8ArrayAccess, [5, 10, -17, 101, -120, -100, -95]);
++  assertEquals(40, exports.i8ArraySum(array));
++  assertEquals(5, i8ArrayAccess.get(array, 0)); // only the copy was mutated
++});
++
++test("i16 array exports", () => {
++  const array = makeWasmArray(i16ArrayAccess, [5, 10, -17, 101, -120, -100, -95]);
++  assertEquals(-216, exports.i16ArraySum(array));
++  assertEquals(5, i16ArrayAccess.get(array, 0)); // only the copy was mutated
++});
++
++test("i32 array exports", () => {
++  const array = makeWasmArray(i32ArrayAccess, [5, 10, -17, 101, -120, -100, -95]);
++  assertEquals(-216, exports.i32ArraySum(array));
++  assertEquals(5, i32ArrayAccess.get(array, 0)); // only the copy was mutated
++});
++
++test("i64 array exports", () => {
++  const array = makeWasmArray(i64ArrayAccess, [5n, 10n, -17n, 101n, -120n, -100n, -95n]);
++  assertEquals(-216n, exports.i64ArraySum(array));
++  assertEquals(5n, i64ArrayAccess.get(array, 0)); // only the copy was mutated
++});
++
++test("f32 array exports", () => {
++  const array = makeWasmArray(f32ArrayAccess, [5.125, 10.25, -17.375, 101.5, -120.625, -100.750, -95.875]);
++  assertEquals(-217.75, exports.f32ArraySum(array));
++  assertEquals(5.125, f32ArrayAccess.get(array, 0)); // only the copy was mutated
++});
++
++test("f64 array exports", () => {
++  const array = makeWasmArray(f64ArrayAccess, [5.125, 10.25, -17.375, 101.5, -120.625, -100.750, -95.875]);
++  assertEquals(-217.75, exports.f64ArraySum(array));
++  assertEquals(5.125, f64ArrayAccess.get(array, 0)); // only the copy was mutated
++});
++
++test("i8 array result export", () => {
++  const array = exports.getByteArray();
++  assertEquals(3, i8ArrayAccess.get(array, 2));
++  i8ArrayAccess.set(array, 0, 66);
++  assertEquals(1, i8ArrayAccess.get(exports.getByteArray(), 0));
++})
++
++test("i16 array result export", () => {
++  const array = exports.getShortArray();
++  assertEquals(3, i16ArrayAccess.get(array, 2));
++  i16ArrayAccess.set(array, 0, 66);
++  assertEquals(1, i16ArrayAccess.get(exports.getShortArray(), 0));
++})
++
++test("i32 array result export", () => {
++  const array = exports.getIntArray();
++  assertEquals(3, i32ArrayAccess.get(array, 2));
++  i32ArrayAccess.set(array, 0, 66);
++  assertEquals(1, i32ArrayAccess.get(exports.getIntArray(), 0));
++})
++
++test("i64 array result export", () => {
++  const array = exports.getLongArray();
++  assertEquals(3n, i64ArrayAccess.get(array, 2));
++  i64ArrayAccess.set(array, 0, 66n);
++  assertEquals(1n, i64ArrayAccess.get(exports.getLongArray(), 0));
++})
++
++test("f32 array result export", () => {
++  const array = exports.getFloatArray();
++  assertEquals(3, f32ArrayAccess.get(array, 2));
++  f32ArrayAccess.set(array, 0, 66);
++  assertEquals(1, f32ArrayAccess.get(exports.getFloatArray(), 0));
++})
++
++test("f64 array result export", () => {
++  const array = exports.getDoubleArray();
++  assertEquals(3, f64ArrayAccess.get(array, 2));
++  f64ArrayAccess.set(array, 0, 66);
++  assertEquals(1, f64ArrayAccess.get(exports.getDoubleArray(), 0));
++})
++
++test("array param imports", () => {
++  assertOK(exports.arrayParamImports());
++});
++
++test("array result imports", () => {
++  assertOK(exports.arrayResultImports());
++});
++
++if (testFailures.length > 0) {
++  console.error("----------------------");
++  console.error("there were test failures:");
++  for (const testName of testFailures)
++    console.error(testName);
++  process.exit(1);
++}

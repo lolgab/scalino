@@ -1,7 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index 36bc53119..390ac0bab 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -2080,7 +2080,15 @@
+@@ -2081,7 +2081,15 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          // seed) type only needs to CONFORM to it, not equal it exactly --
          // `=:=` rejected every literal/singleton-typed scrutinee outright
          // (breaking even the already-working `case '{ $acc: String } =>`).

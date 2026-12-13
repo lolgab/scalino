@@ -1,7 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index b1847e72b..0578f514c 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -3416,10 +3416,14 @@
+@@ -3417,10 +3417,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
          .flatMap(_.info.decls.lookupAll(fn.name).filter(c => c.isTerm && !c.is(Deferred) && !c.is(Method)))
          .nextOption().getOrElse(fn))
    private def allMemberSymbols(s: Symbol)(using Context): List[Symbol] =
@@ -20,7 +21,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
  
    /** `parent type parameter -> the concrete argument` pairs for `cls`'s parents, e.g.
     *  `T -> Op` for `class C extends TableDispatch[Op]`. Only fully concrete arguments.
-@@ -7371,6 +7375,21 @@
+@@ -7373,6 +7377,21 @@ object NonFatalInterpretedException:
    def unapply(ex: Throwable): Option[Throwable] = scala.util.control.NonFatal.unapply(ex)
  
  object Interpreter:

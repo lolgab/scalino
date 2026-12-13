@@ -1,7 +1,8 @@
 diff --git a/presentation-compiler/src/main/dotty/tools/pc/PcDefinitionProvider.scala b/presentation-compiler/src/main/dotty/tools/pc/PcDefinitionProvider.scala
+index 95ea0478f..fe85e44b8 100644
 --- a/presentation-compiler/src/main/dotty/tools/pc/PcDefinitionProvider.scala
 +++ b/presentation-compiler/src/main/dotty/tools/pc/PcDefinitionProvider.scala
-@@ -77,11 +77,22 @@
+@@ -77,11 +77,22 @@ class PcDefinitionProvider(
    private def fallbackToUntyped(pos: SourcePosition, uri: URI)(
        using ctx: Context
    ) =

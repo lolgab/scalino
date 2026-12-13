@@ -36,6 +36,60 @@ echo "== release + esmodule package"
 out="$(node app.mjs)"; expect "$out" "hello  List(2, 4, 6)"
 [[ ! -e app.mjs.map ]] || fail "source map written without --js-emit-source-maps"
 
+echo "== WebAssembly: --js-emit-wasm run and package (ES module loader + .wasm)"
+out="$("$SCALINO" run . -q --js-emit-wasm -- w 2>&1)"; expect "$out" "hello w List(2, 4, 6)"
+out="$("$SCALINO" package . -q --js-emit-wasm --js-mode release -o wasm-app.mjs 2>&1)"
+[[ -s wasm-app.loader.mjs && -s wasm-app.wasm ]] || fail "package --js-emit-wasm did not write its loader and .wasm: $(ls)"
+out="$(node wasm-app.mjs)"; expect "$out" "hello  List(2, 4, 6)"
+if "$SCALINO" run . -q --js-emit-wasm --js-module-kind commonjs >/dev/null 2>&1; then fail "--js-emit-wasm must refuse commonjs"; fi
+
+echo "== WebAssembly: standalone module with @WasmImport/@WasmExport (--js-module-kind wasm)"
+mkdir "$WORK/wasm" && cd "$WORK/wasm"
+cat > Main.scala <<'SCALA'
+//> using platform js
+//> using jsModuleKind wasm
+import scala.scalajs.wasm
+import scala.scalajs.wasm.annotation.*
+
+object host:
+  @WasmImport("./host.mjs", "report")
+  def report(a: Int, b: Long, c: Double): Unit = wasm.native
+
+object Main:
+  @WasmExport("triple")
+  def triple(x: Int): Int = x * 3
+
+  def main(args: Array[String]): Unit =
+    host.report(List(1, 2, 3).map(_ * 2).sum, args.length.toLong << 40, 0.5 + 0.25)
+SCALA
+cat > host.mjs <<'JS'
+export function report(a, b, c) { console.log(`report ${a} ${b} ${c}`); }
+JS
+# `run` resolves the import's relative module name from the directory it runs in
+out="$("$SCALINO" run . -q --js-check-ir -- x y 2>&1)"; expect "$out" "report 12 2199023255552 0.75"
+"$SCALINO" package . -q --js-mode release -o lib.wasm >/dev/null
+[[ -s lib.wasm ]] || fail "package --js-module-kind wasm wrote no lib.wasm"
+out="$(node --input-type=module -e '
+  const { readFile } = await import("node:fs/promises");
+  const host = await import(process.cwd() + "/host.mjs");
+  const { instance } = await WebAssembly.instantiate(await readFile("lib.wasm"), { "./host.mjs": host });
+  console.log("triple " + instance.exports.triple(14));' 2>&1)"
+expect "$out" "report 12 0 0.75"; expect "$out" "triple 42"
+cat > Bad.scala <<'SCALA'
+object Bad { def f() = scala.scalajs.js.Dynamic.global.console.log("x") }
+object UseBad { @scala.scalajs.wasm.annotation.WasmExport("g") def g(): Int = { Bad.f(); 1 } }
+SCALA
+out="$("$SCALINO" run . -q 2>&1 || true)"; expect "$out" "Wasm-without-JS"
+rm Bad.scala
+cat > Neg.scala <<'SCALA'
+object Neg:
+  @scala.scalajs.wasm.annotation.WasmImport("m", "f")
+  def f(x: String): Int = scala.scalajs.wasm.native
+SCALA
+out="$("$SCALINO" compile . 2>&1 || true)"; expect "$out" "Wasm imports and exports only support Int, Long"
+rm Neg.scala
+cd "$WORK/hello"
+
 echo "== target.platform drops files for the other platform"
 cat > NativeOnly.scala <<'SCALA'
 //> using target.platform scala-native

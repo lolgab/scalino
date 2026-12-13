@@ -1,6 +1,6 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/HostResourceCalls.scala b/compiler/src/dotty/tools/dotc/quoted/HostResourceCalls.scala
 new file mode 100644
-index 0000000..fea067d
+index 000000000..fea067db0
 --- /dev/null
 +++ b/compiler/src/dotty/tools/dotc/quoted/HostResourceCalls.scala
 @@ -0,0 +1,250 @@
@@ -255,10 +255,10 @@ index 0000000..fea067d
 +          case _ => None
 +      case _ => None
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-index 14af605..195c2c4 100644
+index 3625481e7..1b010f915 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -2578,6 +2578,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -2579,6 +2579,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      if intrinsic.isEmpty then intrinsic = interpretCollectionFactory(moduleClass, fn, args)
      if intrinsic.isEmpty then intrinsic = interpretBoxingIntrinsic(fn, args)
      if intrinsic.isEmpty then intrinsic = interpretJavaReflectionIntrinsic(fn, args)
@@ -266,7 +266,7 @@ index 14af605..195c2c4 100644
      if intrinsic.isEmpty then intrinsic = interpretQuotesApi(None, fn, args)
      if intrinsic.isEmpty then intrinsic = interpretHearthServiceLoader(fn, args)
      if intrinsic.isEmpty then intrinsic = wellKnownSingleton(fn)
-@@ -3607,6 +3608,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -3608,6 +3609,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      // GC-aware weak reference) work fine as-is on this toolchain too, so
      // just build the real host object instead of interpreting a
      // nonexistent constructor body.
@@ -276,7 +276,7 @@ index 14af605..195c2c4 100644
      else if fn.owner.name.toString == "WeakReference" && fn.owner.is(JavaDefined) then
        rawArgs.filterNot(_.isEmpty) match
          case v :: Nil => Some(new java.lang.ref.WeakReference(interpretTree(v)))
-@@ -4396,8 +4400,18 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -4397,8 +4401,18 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
    private def hostValueCall(receiver: Object, fn: Symbol, args: List[Object]): Option[Object] =
      receiver match
        case s: String => HostValueCalls.string(s, fn.name.toString, args)
@@ -297,7 +297,7 @@ index 14af605..195c2c4 100644
  
    /** An interpreted instance of a javalib class whose `toString` has a real body. */
    private def hasJavalibToString(receiver: Object)(using Context): Boolean = receiver match
-@@ -6780,14 +6794,23 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
+@@ -6782,14 +6796,23 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        // from the type's own symbol instead of any real reflection.
        case (t: dotty.tools.dotc.core.Types.Type @unchecked, "isPrimitive", Nil) =>
          Some(Boolean.box(t.typeSymbol.isPrimitiveValueClass))

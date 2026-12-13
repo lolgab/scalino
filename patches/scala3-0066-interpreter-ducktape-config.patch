@@ -1,7 +1,8 @@
 diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
+index bfdb976af..a7d34c9db 100644
 --- a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
 +++ b/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala
-@@ -2055,6 +2055,11 @@
+@@ -2056,6 +2056,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
      // the `Inlined` expansion of the transparent inline method).
      case (_: Inlined, _) => matchQuoteBodyTree0(pat, scrutTree, scope, bindingSyms, termAliases)
      case (_, Inlined(_, Nil, expansion)) => matchQuoteBodyTree(pat, expansion, scope, bindingSyms, termAliases)
@@ -13,7 +14,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      case _ => matchQuoteBodyTree0(pat, scrutTree, scope, bindingSyms, termAliases)
  
    private def matchQuoteBodyTree0(pat: Tree, scrutTree: Tree, scope: scala.quoted.runtime.impl.Scope, bindingSyms: Set[Symbol], termAliases: Map[Symbol, Symbol])(using env: Env): Option[Env] =
-@@ -2165,7 +2170,9 @@
+@@ -2166,7 +2171,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
            matchQuoteBodyTree(patFn, scrutFn, scope, bindingSyms, termAliases).flatMap { e1 =>
              patTargs.lazyZip(scrutTargs).foldLeft(Option(e1)) { (eOpt, pv) =>
                eOpt.flatMap { e =>
@@ -24,12 +25,10 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
                    .map(_.foldLeft(e)((acc, kv) => acc.updated(kv._1, kv._2)))
                }
              }
-@@ -2205,10 +2212,24 @@
+@@ -2206,10 +2213,24 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     *  (`Option[t](${ x }: t)`: `t` is `Int`, not the literal type of `x`).
     */
    private def boundPatternType(tp: Type, bindingSyms: Set[Symbol])(using env: Env): Type =
--    // Most patterns mention no bound type parameter: don't scan `env` for them.
--    if !tp.existsPart { case tr: TypeRef => !tr.symbol.isClass && env.contains(tr.symbol); case _ => false } then
 +    // A type parameter `env` leaves abstract (unbound, or bound to another type parameter it
 +    // doesn't bind: ducktape's `DeprecatedFallibleConfig.unapply[F[+x]: Type]`, called with the
 +    // class's own `F`) but a `Type[F]` evidence in scope knows.
@@ -43,7 +42,8 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
 +      case _ => ()
 +    }
 +    val evidence = if open.isEmpty then Nil else evidenceTypeBindings(open)
-+    // Most patterns mention no bound type parameter: don't scan `env` for them.
+     // Most patterns mention no bound type parameter: don't scan `env` for them.
+-    if !tp.existsPart { case tr: TypeRef => !tr.symbol.isClass && env.contains(tr.symbol); case _ => false } then
 +    if evidence.isEmpty && !tp.existsPart { case tr: TypeRef => !tr.symbol.isClass && env.contains(tr.symbol); case _ => false } then
        return resolveDependentType(tp)
 -    val bindings = env.iterator.collect { case (sym, t: Type) if sym.isType => (sym, t) }.toList
@@ -52,7 +52,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      val substituted = if bindings.isEmpty then tp else tp.subst(bindings.map(_._1), bindings.map(_._2))
      resolveDependentType(substituted)
  
-@@ -2284,7 +2305,18 @@
+@@ -2285,7 +2306,18 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
          if scrutType <:< patType then Some(Map.empty) else None
        case (tr: TypeRef, _) if bindingSyms.contains(tr.symbol) =>
          Some(Map(tr.symbol -> scrutType))
@@ -72,7 +72,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
          // The scrutinee's own type constructor need not be IDENTICAL to the
          // pattern's (e.g. porcupine's `Codec[String] <: Encoder[String]`,
          // matched against a pattern's `Encoder[t]`) -- `Type#baseType` finds
-@@ -2570,23 +2602,46 @@
+@@ -2571,23 +2603,46 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     *  w.wrapper; Type.of[f[u]]` (`env` binds the given, not `f`). The real staging heals `f`
     *  with that given. */
    protected[dotc] def givenTypeBindings(tree: Tree)(using env: Env): List[(Symbol, Type)] =
@@ -133,7 +133,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
  
    /** A real object of the standard library or the JDK (`None`, a host collection, a box,
     *  a `String`), never one of the interpreter's own wrappers. */
-@@ -2695,7 +2750,14 @@
+@@ -2696,7 +2751,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
            else Some('L')
          elemKind.forall(_ == k)
  
@@ -149,7 +149,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
      val cls = tpe.classSymbol
      // `null` is an instance of nothing (`x.isInstanceOf[T]`, `case _: T`).
      if v == null then false else
-@@ -5963,7 +6025,12 @@
+@@ -5965,7 +6027,12 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
  
        case "search" if ownerName == "ImplicitsModule" =>
          args match
@@ -163,7 +163,7 @@ diff --git a/compiler/src/dotty/tools/dotc/quoted/Interpreter.scala b/compiler/s
            case _ => None
        case "searchIgnoring" if ownerName == "ImplicitsModule" =>
          args match
-@@ -7848,6 +7915,14 @@
+@@ -7850,6 +7917,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
        case (m: java.util.regex.Matcher, "reset", List(s: CharSequence @unchecked)) => Some(m.reset(s))
        case (m: java.util.regex.Matcher, "replaceAll", List(r: String)) => Some(m.replaceAll(r))
        case (m: java.util.regex.Matcher, "replaceFirst", List(r: String)) => Some(m.replaceFirst(r))

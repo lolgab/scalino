@@ -1,5 +1,5 @@
 diff --git a/compiler/src/dotty/tools/dotc/transform/Splicer.scala b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
-index d0ef2b28b0..507c1811cb 100644
+index 50ccfa7b9..e0ab27ddf 100644
 --- a/compiler/src/dotty/tools/dotc/transform/Splicer.scala
 +++ b/compiler/src/dotty/tools/dotc/transform/Splicer.scala
 @@ -42,12 +42,33 @@ object Splicer {
@@ -45,7 +45,7 @@ index d0ef2b28b0..507c1811cb 100644
        catch {
          case ex: CompilationUnit.SuspendException =>
            throw ex
-@@ -387,7 +409,7 @@ object Splicer {
+@@ -408,7 +430,7 @@ object Splicer {
            Console.err.println(s"[quoteTypeBindings] body2=${body2.show} typeBindings=${typeBindings.map((s, t) => s"$s(${System.identityHashCode(s)})->${t.show}")} fullEnvKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
          val body3 =
            if typeBindings.isEmpty then body2
@@ -54,7 +54,7 @@ index d0ef2b28b0..507c1811cb 100644
          if Interpreter.debugEnabled then
            Console.err.println(s"[quoteBody3] body2.show=${body2.show} body3.show=${body3.show} body3.tpe=${body3.tpe.show}")
          new ExprImpl(Inlined(EmptyTree, Nil, body3.changeNonLocalOwners(ctx.owner)).withSpan(body3.span), SpliceScope.getCurrent)
-@@ -402,9 +424,9 @@ object Splicer {
+@@ -423,9 +445,9 @@ object Splicer {
          // as the term-quote case above does, so the resulting `Type[T]`
          // carries the real type (it's what `case '[List[t]]` then matches).
          val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList
