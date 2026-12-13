@@ -108,8 +108,10 @@ echo "== publish-local --js, consumed with --js"
 cd "$WORK/lib"
 "$SCALINO" publish-local . --js -q > /dev/null 2>&1 || fail "publish-local --js"
 JS="$HOME/.ivy2/local/$ORG/greeter_sjs1_3/0.1.0"
-unzip -Z1 "$JS/jars/greeter_sjs1_3.jar" | grep -qxF 'greeter/Greeter$.sjsir' || fail "js jar lacks .sjsir"
-unzip -Z1 "$JS/jars/greeter_sjs1_3.jar" | grep -q '\.nir$' && fail "js jar has .nir"
+# A file, not a pipe: under pipefail, `grep -q` quitting early can kill unzip with SIGPIPE.
+unzip -Z1 "$JS/jars/greeter_sjs1_3.jar" > "$WORK/js-entries"
+grep -qxF 'greeter/Greeter$.sjsir' "$WORK/js-entries" || fail "js jar lacks .sjsir"
+grep -q '\.nir$' "$WORK/js-entries" && fail "js jar has .nir"
 grep -qF '<artifactId>scalajs-library_2.13</artifactId>' "$JS/poms/greeter_sjs1_3.pom" || fail "js POM lacks scalajs-library"
 grep -qF '<artifactId>fansi_sjs1_3</artifactId>' "$JS/poms/greeter_sjs1_3.pom" || fail "js POM lacks fansi_sjs1_3"
 if command -v node > /dev/null; then
