@@ -157,13 +157,15 @@ object JsLink:
   private val jarCache = mutable.HashMap.empty[(String, Long, Long), List[(String, Array[Byte])]]
 
   /** All `.sjsir` files of the class path as (path, bytes, stamp), in class path order. A class defined twice
-   *  keeps its first definition (the linker rejects duplicates). The stamp (mtime and size of the file, or of
-   *  the jar) says whether a file may have changed since the last link. */
-  private def readIRStamped(cp: List[String]): List[(String, Array[Byte], Long)] =
-    val files = List.newBuilder[(String, Array[Byte], Long)]
+   *  keeps its first definition (the linker rejects duplicates). The version says whether a file may have
+   *  changed since the last link: a file in a directory is versioned by its bytes, as a recompile can rewrite
+   *  it within the same mtime tick and at the same size (`"version 1"` -> `"version 2"`), which a warm
+   *  linker would then take for the old file; a jar entry by the jar's mtime and size. */
+  private def readIRStamped(cp: List[String]): List[(String, Array[Byte], ir.Version)] =
+    val files = List.newBuilder[(String, Array[Byte], ir.Version)]
     val seen = mutable.HashSet.empty[String]
-    def add(path: String, bytes: Array[Byte], stamp: Long): Unit =
-      if seen.add(path) then files += ((path, bytes, stamp))
+    def add(path: String, bytes: Array[Byte], version: => ir.Version): Unit =
+      if seen.add(path) then files += ((path, bytes, version))
     for entry <- cp do
       val f = new File(entry)
       if f.isDirectory then
@@ -171,8 +173,8 @@ object JsLink:
         try
           val paths = stream.iterator().asScala.filter(p => p.toString.endsWith(".sjsir") && Files.isRegularFile(p)).toList.sortBy(_.toString)
           for p <- paths do
-            val file = p.toFile
-            add(f.toPath.relativize(p).toString.replace('\\', '/'), Files.readAllBytes(p), file.lastModified * 31 + file.length)
+            val bytes = Files.readAllBytes(p)
+            add(f.toPath.relativize(p).toString.replace('\\', '/'), bytes, ir.Version.fromBytes(bytes))
         finally stream.close()
       else if f.isFile then
         val key = (entry, f.lastModified, f.length)
@@ -181,7 +183,8 @@ object JsLink:
           try zip.entries().asScala.filter(_.getName.endsWith(".sjsir")).map(e => e.getName -> readAll(zip.getInputStream(e))).toList
           finally zip.close()
         })
-        for (name, bytes) <- entries do add(name, bytes, f.lastModified * 31 + f.length)
+        val version = ir.Version.fromLong(f.lastModified * 31 + f.length)
+        for (name, bytes) <- entries do add(name, bytes, version)
       // missing entries are ignored, like a JVM class path
     files.result()
 
@@ -189,7 +192,7 @@ object JsLink:
     readIRStamped(cp).map((path, bytes, _) => (path, bytes))
 
   private def loadIR(cp: List[String]): List[IRFile] =
-    readIRStamped(cp).map((path, bytes, stamp) => new MemIRFileImpl(path, ir.Version.fromLong(stamp), bytes))
+    readIRStamped(cp).map((path, bytes, version) => new MemIRFileImpl(path, version, bytes))
 
   private val MainMethod = ir.Names.MethodName(
     "main", List(ir.Types.ArrayTypeRef(ir.Types.ClassRef(ir.Names.ClassName("java.lang.String")), 1)), ir.Types.VoidRef)
