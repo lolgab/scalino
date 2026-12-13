@@ -100,6 +100,19 @@ grep -q 'compile of .* for ' daemons/*.log || fail "no compile line in the daemo
 grep -q 'done in .*SCALINO_COMPILE_DONE 0' daemons/*.log || fail "no done line in the daemon log"
 [[ -z "$(ls daemons/*.busy 2>/dev/null)" ]] || fail "busy marker left behind"
 
+echo "== a project deleted and recreated at the same path gets a daemon of its own"
+# The first daemon's working directory is gone with the old project, and it resolves the relative
+# `-d .scalino-build/...` against it.
+mkdir -p "$WORK/re" && cd "$WORK/re"
+printf '@main def re() = println("first")\n' > Re.scala
+SCALINO_DOTC_DAEMON=1 "$SCALINO" run . > ../re1.log 2>&1 || { cat ../re1.log >&2; fail "first project"; }
+cd "$WORK" && rm -rf re && mkdir re && cd re
+printf '@main def re() = println("second")\n' > Re.scala
+out="$(SCALINO_DOTC_DAEMON=1 "$SCALINO" run . 2> ../re2.log)" || { cat ../re2.log >&2; fail "recreated project"; }
+[[ "$(printf "%s\n" "$out" | tail -1)" == second ]] || { cat ../re2.log >&2; fail "recreated project printed: $out"; }
+"$SCALINO" daemon stop | grep -q 'stopped 1 ' || fail "expected the old project's daemon to be stopped, one left"
+cd "$WORK"
+
 echo "== daemon stop: only this directory's"
 mkdir -p "$WORK/elsewhere"
 out="$(cd "$WORK/elsewhere" && "$SCALINO" daemon stop)"

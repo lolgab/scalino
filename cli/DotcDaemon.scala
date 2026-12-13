@@ -3,7 +3,7 @@
 // warm between compiles of one output directory. Measured in docs/ideas/01-dotc-daemon.md: on a
 // 30-file http4s/upickle project, 60-95% of a small edit's compile time was reloading those.
 //
-// One daemon per (classes directory, scalino-dotc binary). It is spawned on first use, detached so it
+// One daemon per (classes directory, working directory, scalino-dotc binary). It is spawned on first use, detached so it
 // outlives this scalino (and a Ctrl+C in the terminal), exits after `IdleSeconds` without a request,
 // and is reached over loopback TCP: the state file `<stateDir>/<key>.state` holds `<port> <token>`
 // and the directory is owner-only, since a request runs the project's macros. Used by
@@ -21,6 +21,7 @@ import java.net.{InetSocketAddress, Socket}
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, Paths, StandardOpenOption}
+import java.nio.file.attribute.BasicFileAttributes
 import scala.jdk.CollectionConverters.*
 import ScalinoCli.{dist, isWindows, readFile, hashKey, tool, Color}
 
@@ -78,6 +79,18 @@ object DotcDaemon:
 
   private final case class Endpoint(key: String, port: Int, token: String)
 
+  /** The daemon resolves a request's relative paths (`-d .scalino-build/...`, the classpath) against
+   *  the directory it was spawned in, so it serves that working directory only: by path, and by file
+   *  key (device and inode, none on Windows) as well. A project deleted and recreated at the same path
+   *  (a fresh clone) would otherwise reach a daemon whose working directory is gone, and every compile
+   *  would fail with "'.scalino-build/_scratch/classes' does not exist" until that daemon idled out. */
+  private def workingDir: String =
+    val cwd = Paths.get("").toAbsolutePath.normalize
+    val fileKey =
+      try Option(Files.readAttributes(cwd, classOf[BasicFileAttributes]).fileKey()).fold("")(_.toString)
+      catch case _: java.io.IOException => ""
+    s"$cwd $fileKey"
+
   private def keyFor(classesDir: Path): String =
     val dotc = Paths.get(tool("scalino-dotc"))
     val mtime = try Files.getLastModifiedTime(dotc).toMillis catch case _: java.io.IOException => 0L
@@ -85,7 +98,7 @@ object DotcDaemon:
     // a daemon of their own.
     val debugEnv = List("SCALINO_INTERP_DEBUG", "SCALINO_INTERP_DEBUG_FN", "SCALINO_INTERP_DEBUG_MATCH", "SCALINO_OUTER_DIAG")
       .flatMap(n => env(n).map(v => s"$n=$v"))
-    hashKey((List(classesDir.toAbsolutePath.normalize.toString, dotc.toString, mtime.toString) ++ debugEnv).mkString("\u0000"))
+    hashKey((List(classesDir.toAbsolutePath.normalize.toString, workingDir, dotc.toString, mtime.toString) ++ debugEnv).mkString("\u0000"))
 
   private def statePath(key: String): Path = stateDir.resolve(s"$key.state")
   private def infoPath(key: String): Path = stateDir.resolve(s"$key.info")
@@ -200,7 +213,10 @@ object DotcDaemon:
   /** Spawns a daemon for `key` and waits for its state file. Unix: through `sh`, in the background with
    *  SIGINT/SIGHUP ignored, so neither this process exiting nor a Ctrl+C or a closed terminal ends it. */
   private def spawn(key: String, classesDir: Path): Option[Endpoint] =
-    val others = liveKeys().filter(_ != key)
+    // A daemon for the same classes directory from another working directory (or an older dotc) has
+    // nothing left to do: each compile here would make the other start cold anyway.
+    val (sameDir, others) = liveKeys().filter(_ != key).partition(k => classesDirOf(k).contains(classesDir.toAbsolutePath.normalize.toString))
+    sameDir.foreach(stop)
     if others.size >= MaxDaemons then byLastUse(others).take(others.size - MaxDaemons + 1).foreach(stop)
     Files.deleteIfExists(statePath(key))
     val log = stateDir.resolve(s"$key.log")
@@ -380,13 +396,13 @@ object DotcDaemon:
         println(s"stopped ${plural(keys.size)}")
       case other => ScalinoCli.die(s"daemon: unexpected arguments '${other.mkString(" ")}' -- usage: scalino daemon [status|stop [all]]")
 
+  private def classesDirOf(key: String): Option[String] =
+    try readFile(infoPath(key)).linesIterator.toList.lift(1) catch case _: java.io.IOException => None
+
   /** The daemons serving a classes directory under `dir`. */
   private def keysUnder(dir: Path): List[String] =
     val root = dir.toAbsolutePath.normalize
-    liveKeys().filter { key =>
-      val classes = try readFile(infoPath(key)).linesIterator.toList.lift(1) catch case _: java.io.IOException => None
-      classes.exists(c => Paths.get(c).startsWith(root))
-    }
+    liveKeys().filter(key => classesDirOf(key).exists(c => Paths.get(c).startsWith(root)))
 
   /** Stops the daemons serving a classes directory under `dir` (`scalino clean`). */
   def stopUnder(dir: Path): Unit = keysUnder(dir).foreach(stop)
