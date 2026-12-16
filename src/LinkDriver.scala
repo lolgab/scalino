@@ -551,13 +551,16 @@ object LinkDriver:
       // frame pointers, for its backtraces; non-PIC code, one static image. DirectCodeGen honors these flags too.
       val (codegenFlags, cArchFlags, script, pageSize, crt) = arch match
         case "x86_64" =>
-          // ape.lds plus Scala Native's own data sections, see SysrootBuild.buildCosmo
+          // ape.lds plus Scala Native's own data sections, .eh_frame_hdr moved: see SysrootBuild.buildCosmo
           (List("-mno-red-zone"), List("-mno-tls-direct-seg-refs"), lib.resolve("ape-scalanative.lds"), 4096, List(lib.resolve("ape.o"), lib.resolve("crt.o")))
         case "aarch64" =>
           (List("-ffixed-x18", "-ffixed-x28"), List("-fsigned-char"), lib.resolve("aarch64.lds"), 16384, List(lib.resolve("crt.o")))
         case other => die(s"Cosmopolitan libc targets x86_64 and aarch64, not $other")
+      // -fno-stack-protector: distro clangs (Ubuntu's) turn it on, and its canary is read at %fs:0x28, which
+      // only works on Linux (tlscc rewrites %fs:0 loads only, and Cosmopolitan 5 no longer patches %fs at startup)
       val cFlags = List("-D__COSMOPOLITAN__", "-D__COSMOCC__", "-include", "libc/integral/normalize.inc",
-        "-nostdinc", "-isystem", include.toString, "-fno-semantic-interposition", "-D_GNU_SOURCE") ++ cArchFlags
+        "-nostdinc", "-isystem", include.toString, "-fno-semantic-interposition", "-fno-stack-protector",
+        "-D_GNU_SOURCE") ++ cArchFlags
       val ld = sysroot.resolve("bin").resolve(if windowsHost then s"ld.bfd-$arch.exe" else s"ld.bfd-$arch.sh")
       // --build-id=none: distro clangs (Ubuntu's) ask for a build id, whose note section ape.lds has no place for
       val linkFlags = List("-static", "-nostdlib", "-fuse-ld=bfd", s"--ld-path=$ld", "-Wl,--build-id=none", "-Wl,-z,noexecstack", "-Wl,-z,norelro",
@@ -627,8 +630,10 @@ object LinkDriver:
       }
       (perTarget.flatMap(_._1), perTarget.flatMap(_._2))
     for t <- opts.targetTriples.find(isCosmo) do
-      // compiled C objects get fixupobj too (patches/scala-native: LLVM.cosmoFixupObj)
+      // compiled C objects get fixupobj too, and x86_64 C is compiled through tlscc
+      // (patches/scala-native: LLVM.cosmoFixupObj, LLVM.cosmoTlscc)
       System.setProperty("scalanative.cosmo.fixupobj", cosmoTool(cosmoSysroot(t), "fixupobj").last)
+      System.setProperty("scalanative.cosmo.tlscc", cosmoTool(cosmoSysroot(t), "tlscc").last)
     /** What tells `c` apart from the other configs: its main class when there are several, its target. */
     def describe(c: Config): String =
       val main = if mainClasses.size > 1 then c.mainClass.toList else Nil

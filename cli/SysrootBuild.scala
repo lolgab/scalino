@@ -184,16 +184,17 @@ object SysrootBuild:
   // ---- Cosmopolitan libc --------------------------------------------------------
 
   /** The files a `cosmo` sysroot takes from cosmocc's release zip: Cosmopolitan's headers, its libc and startup
-   *  objects and linker scripts per architecture, and its tools (GNU ld, `apelink`, `fixupobj`, the APE loaders).
-   *  Not its compilers: the host's clang compiles for it (cli's LinkDriver passes it cosmocc's flags). */
+   *  objects and linker scripts per architecture, and its tools (GNU ld, `apelink`, `fixupobj`, `tlscc`, the APE
+   *  loaders). Not its compilers: the host's clang compiles for it (cli's LinkDriver passes it cosmocc's flags).
+   *  Only regular files: `ld.bfd` and `ape-aarch64.elf` are symlinks to `ld` and `ape-arm64.elf` in the zip. */
   private def cosmoMember(path: String): Boolean =
-    val tools = Set("apelink", "fixupobj", "ape-x86_64.elf", "ape-aarch64.elf", "ape-m1.c")
+    val tools = Set("apelink", "fixupobj", "tlscc", "ape-x86_64.elf", "ape-arm64.elf", "ape-m1.c")
     val lib = Map("x86_64" -> Set("libcosmo.a", "crt.o", "ape.o", "ape.lds"), "aarch64" -> Set("libcosmo.a", "crt.o", "aarch64.lds"))
     path.split('/').toList match
       case "include" :: rest => rest.nonEmpty && !path.endsWith("/")
       case List(arch, "lib", f) => lib.get(arch.stripSuffix("-linux-cosmo")).exists(_.contains(f)) && arch.endsWith("-linux-cosmo")
       case List("bin", f) => tools.contains(f)
-      case List("libexec", "gcc", arch, _, "ld.bfd") => arch.endsWith("-linux-cosmo")
+      case List("libexec", "gcc", arch, _, "ld") => arch.endsWith("-linux-cosmo")
       case List("LICENSE.gpl3") | List("README.md") => true
       case _ => false
 
@@ -219,16 +220,24 @@ object SysrootBuild:
       // the libraries `@link` names that are all in libcosmo: empty archives, as cosmocc has
       for l <- List("c", "m", "dl", "pthread", "rt", "resolv", "crypt", "z") do
         Files.write(lib.resolve(s"lib$l.a"), "!<arch>\n".getBytes(UTF_8))
-      val ld = walk(files.resolve("libexec/gcc").resolve(s"$arch-linux-cosmo")).find(_.getFileName.toString == "ld.bfd")
-        .getOrElse(die(s"sysroot build: no ld.bfd for $arch in $name"))
+      val ld = walk(files.resolve("libexec/gcc").resolve(s"$arch-linux-cosmo")).find(_.getFileName.toString == "ld")
+        .getOrElse(die(s"sysroot build: no ld for $arch in $name"))
       copy(ld, out.resolve("bin").resolve(s"ld.bfd-$arch"))
     val apeLds = new String(Files.readAllBytes(out.resolve("x86_64/lib/ape.lds")), UTF_8)
     val anchor = "    KEEP(*(.dataepilogue))\n"
     if !apeLds.contains(anchor) then die(s"sysroot build: $name's ape.lds has no `${anchor.trim}` to put Scala Native's sections before")
     val snSections = ScalaNativeSections.map(n => s"    . = ALIGN(8);\n    __start_$n = .;\n    KEEP(*($n))\n    __stop_$n = .;\n").mkString
-    Files.write(out.resolve("x86_64/lib/ape-scalanative.lds"), apeLds.replace(anchor, snSections + anchor).getBytes(UTF_8))
+    // .eh_frame_hdr (the FDE search table libunwind uses, see LinkDriver's --eh-frame-hdr) moved to the start of
+    // .rodata: GNU ld writes the table's entries relative to the start of the output section that holds it, so
+    // in the middle of .rodata (where ape.lds puts it) every entry points that far past its FDE
+    val hdr = "    __eh_frame_hdr_start_actual = .;\n    *(.eh_frame_hdr)\n    __eh_frame_hdr_end_actual = .;\n"
+    val rodata = "  .rodata ALIGN(CONSTANT(COMMONPAGESIZE)) : {\n    _rodata = .;\n"
+    if !apeLds.contains(hdr) || !apeLds.contains(rodata) then die(s"sysroot build: $name's ape.lds has no .eh_frame_hdr in .rodata to move")
+    val lds = apeLds.replace(anchor, snSections + anchor).replace(hdr, "").replace(rodata, rodata + hdr)
+    Files.write(out.resolve("x86_64/lib/ape-scalanative.lds"), lds.getBytes(UTF_8))
     val bin = out.resolve("bin")
-    for t <- List("apelink", "fixupobj", "ape-x86_64.elf", "ape-aarch64.elf", "ape-m1.c") do put(s"bin/$t", bin.resolve(t))
+    for t <- List("apelink", "fixupobj", "tlscc", "ape-x86_64.elf", "ape-m1.c") do put(s"bin/$t", bin.resolve(t))
+    put("bin/ape-arm64.elf", bin.resolve("ape-aarch64.elf"))
     // The tools are APE programs: on Windows a PE that needs an .exe name, elsewhere a shell script that `sh` runs
     // (no exec bit needed). clang's --ld-path wants one executable: a wrapper script.
     for arch <- List("x86_64", "aarch64") do
@@ -237,9 +246,9 @@ object SysrootBuild:
         val w = bin.resolve(s"ld.bfd-$arch.sh")
         Files.write(w, s"#!/bin/sh\nexec /bin/sh \"$$(dirname \"$$0\")/ld.bfd-$arch\" \"$$@\"\n".getBytes(UTF_8))
         w.toFile.setExecutable(true)
-    if ScalinoCli.isWindows then for t <- List("apelink", "fixupobj") do copy(bin.resolve(t), bin.resolve(s"$t.exe"))
+    if ScalinoCli.isWindows then for t <- List("apelink", "fixupobj", "tlscc") do copy(bin.resolve(t), bin.resolve(s"$t.exe"))
     // run through `sh` they still check their own exec bit ("ape error: ... maybe chmod +x")
-    else for t <- List("apelink", "fixupobj", "ld.bfd-x86_64", "ld.bfd-aarch64") do bin.resolve(t).toFile.setExecutable(true)
+    else for t <- List("apelink", "fixupobj", "tlscc", "ld.bfd-x86_64", "ld.bfd-aarch64") do bin.resolve(t).toFile.setExecutable(true)
     put("LICENSE.gpl3", out.resolve("LICENSES/binutils-COPYING3"))
     writeReadme(out, "cosmo",
       s"""Components (from the cosmocc $ver release, https://github.com/jart/cosmopolitan):
@@ -248,7 +257,7 @@ object SysrootBuild:
          |                            libcxx/compiler-rt and others, whose notices libcosmo.a embeds in every
          |                            program: see https://github.com/jart/cosmopolitan/blob/$ver/LICENSE and
          |                            its third_party/ directory).
-         |  bin/apelink, bin/fixupobj, bin/ape-*   Cosmopolitan's tools and APE loaders (ISC).
+         |  bin/apelink, bin/fixupobj, bin/tlscc, bin/ape-*   Cosmopolitan's tools and APE loaders (ISC).
          |  bin/ld.bfd-*              GNU ld from GNU Binutils, cosmocc's build of it (GPL-3.0-or-later, see
          |                            binutils-COPYING3; sources: https://www.gnu.org/software/binutils/).
          |cosmocc's own README is README.cosmocc.md.""".stripMargin)
@@ -297,29 +306,56 @@ object SysrootBuild:
     if b.length != n then throw new java.io.IOException(s"asked for $n bytes at $from, got ${b.length}")
     b
 
-  /** Writes the members of the remote zip `url` that `want` picks into `dir`; their paths. */
+  /** Writes the members of the remote zip `url` that `want` picks into `dir`; their paths. A symlink member is
+   *  written as a copy of the file it points to, which must be a picked member too. */
   private def fetchZipMembers(url: String, size: Long, want: String => Boolean, dir: Path, quiet: Boolean): List[String] =
     Files.createDirectories(dir)
     val part = dir.resolve(".part")
     def u16(b: Array[Byte], i: Int): Int = (b(i) & 0xff) | (b(i + 1) & 0xff) << 8
     def u32(b: Array[Byte], i: Int): Long = (u16(b, i) | u16(b, i + 2).toLong << 16) & 0xffffffffL
+    def u64(b: Array[Byte], i: Int): Long = u32(b, i) | u32(b, i + 4) << 32
     // the end of central directory record: in the last 64 KiB + 22 bytes (it ends with a comment of up to 64 KiB)
     val tailStart = math.max(0L, size - 65557)
     val tail = httpRange(url, tailStart, size - 1, part, quiet)
     val eocd = (tail.length - 22 to 0 by -1).find(i => u32(tail, i) == 0x06054b50L)
-      .getOrElse(throw new java.io.IOException("no end of central directory record (a ZIP64 archive?)"))
-    val cdSize = u32(tail, eocd + 12)
-    val cdOffset = u32(tail, eocd + 16)
+      .getOrElse(throw new java.io.IOException("no end of central directory record"))
+    // ZIP64 (cosmocc 5's zips): the record's fields are 0xffffffff, the real ones in the ZIP64 end of central
+    // directory record, which the locator right before it points to
+    val (cdSize, cdOffset) =
+      if u32(tail, eocd + 16) != 0xffffffffL && u32(tail, eocd + 12) != 0xffffffffL then (u32(tail, eocd + 12), u32(tail, eocd + 16))
+      else
+        val loc = eocd - 20
+        if loc < 0 || u32(tail, loc) != 0x07064b50L then throw new java.io.IOException("no ZIP64 end of central directory locator")
+        val at = u64(tail, loc + 8)
+        val rec = if at >= tailStart then java.util.Arrays.copyOfRange(tail, (at - tailStart).toInt, (at - tailStart).toInt + 56)
+                  else httpRange(url, at, at + 55, part, quiet)
+        if u32(rec, 0) != 0x06064b50L then throw new java.io.IOException("bad ZIP64 end of central directory record")
+        (u64(rec, 40), u64(rec, 48))
     val cd =
       if cdOffset >= tailStart then java.util.Arrays.copyOfRange(tail, (cdOffset - tailStart).toInt, (cdOffset - tailStart + cdSize).toInt)
       else httpRange(url, cdOffset, cdOffset + cdSize - 1, part, quiet)
-    case class Entry(path: String, method: Int, crc: Long, csize: Long, usize: Long, offset: Long)
+    case class Entry(path: String, method: Int, crc: Long, csize: Long, usize: Long, offset: Long, symlink: Boolean)
     val entries = List.newBuilder[Entry]
     var i = 0
     while i + 46 <= cd.length && u32(cd, i) == 0x02014b50L do
       val n = u16(cd, i + 28)
-      entries += Entry(new String(cd, i + 46, n, UTF_8), u16(cd, i + 10), u32(cd, i + 16), u32(cd, i + 20), u32(cd, i + 24), u32(cd, i + 42))
-      i += 46 + n + u16(cd, i + 30) + u16(cd, i + 32)
+      // the external attributes' high 16 bits: the Unix mode of a zip made on Unix (S_IFLNK = 0xA000)
+      val symlink = u16(cd, i + 4) >> 8 == 3 && (u32(cd, i + 38) >> 16 & 0xf000) == 0xa000
+      // sizes and offset that are 0xffffffff come, in this order, from the ZIP64 extra field (id 1)
+      var usize = u32(cd, i + 24)
+      var csize = u32(cd, i + 20)
+      var offset = u32(cd, i + 42)
+      val extraEnd = i + 46 + n + u16(cd, i + 30)
+      var x = i + 46 + n
+      while x + 4 <= extraEnd do
+        if u16(cd, x) == 1 then
+          var f = x + 4
+          if usize == 0xffffffffL then { usize = u64(cd, f); f += 8 }
+          if csize == 0xffffffffL then { csize = u64(cd, f); f += 8 }
+          if offset == 0xffffffffL then { offset = u64(cd, f); f += 8 }
+        x += 4 + u16(cd, x + 2)
+      entries += Entry(new String(cd, i + 46, n, UTF_8), u16(cd, i + 10), u32(cd, i + 16), csize, usize, offset, symlink)
+      i = extraEnd + u16(cd, i + 32)
     val all = entries.result().sortBy(_.offset)
     // a member's bytes end where the next one's local header starts
     val ends = (all.drop(1).map(_.offset) :+ cdOffset).zip(all).map((end, e) => e.offset -> end).toMap
@@ -329,6 +365,7 @@ object SysrootBuild:
       case (run :: rest, e) if e.offset - ends(run.head.offset) < (1L << 20) => (e :: run) :: rest
       case (acc, e) => List(e) :: acc
     }.reverse.map(_.reverse)
+    val links = List.newBuilder[(Path, String)]
     for run <- runs do
       val from = run.head.offset
       val bytes = httpRange(url, from, ends(run.last.offset) - 1, part, quiet)
@@ -356,7 +393,12 @@ object SysrootBuild:
         if content.length != e.usize || crc.getValue != e.crc then throw new java.io.IOException(s"${e.path}: corrupt (size or CRC-32 mismatch)")
         val f = dir.resolve(e.path)
         Files.createDirectories(f.getParent)
-        Files.write(f, content)
+        if e.symlink then links += f -> new String(content, UTF_8)
+        else Files.write(f, content)
+    for (f, target) <- links.result() do
+      val t = f.getParent.resolve(target).normalize
+      if !t.startsWith(dir) || !Files.isRegularFile(t) then throw new java.io.IOException(s"$f: a symlink to $target, which is not one of the files taken")
+      Files.copy(t, f)
     wanted.map(_.path)
 
   /** A Linux architecture as the package sources name it. `rt`: compiler-rt's name for it

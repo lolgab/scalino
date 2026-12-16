@@ -3134,3 +3134,34 @@ runs the x86_64 halves under Rosetta, as CI's macos-15 leg does. The previous di
 three repro programs alone), and arm64 macOS,
 Linux arm64 and Linux x86_64 (qemu) still pass. Windows (the `sys_sched_yield` override calls
 `SleepEx(0)` there, as the original did) is checked by CI only.
+
+## Cosmopolitan 5.1.0 (patch scala-native-0033, 2026-12-16)
+
+cosmocc 4.0.2 -> 5.1.0. What changed for scalino, besides two constants its headers dropped
+(`F_GETOWN`/`F_SETOWN`, `MADV_FREE`):
+
+- **The zip.** It is ZIP64 now (every central directory entry carries the ZIP64 extra field),
+  and `ld.bfd`, `bin/ape-aarch64.elf` and 187 headers under `include/libc/isystem/` are symlinks.
+  `SysrootBuild.fetchZipMembers` reads both; a symlink member becomes a copy of its target.
+- **TLS on x86_64.** libcosmo no longer rewrites `%fs` uses at startup. cosmocc compiles x86_64
+  C through `tlscc`, which compiles to assembly and turns each `mov %fs:0, %reg` into a call to
+  `__get_tls_<reg>`, so LLVM.compileFile does too. Two silent traps: tlscc takes the triple after
+  clang's two-argument `-target` for an input file and then rewrites nothing (pass
+  `--target=<triple>`), and it only knows `%fs:0`, so the stack protector's `%fs:0x28` canary
+  (on by default in Ubuntu's clang) would survive: `-fno-stack-protector`. Linux runs either
+  mistake fine; macOS and Windows would not. Check: in the x86_64 ELF only libcosmo's own
+  `__get_tls_*` touch `%fs`.
+- **`.eh_frame_hdr` on x86_64.** 5.1.0's GNU ld writes the search table's entries relative to the
+  start of the output section holding the header, and ape.lds puts it in the middle of
+  `.rodata`: every entry pointed 0xA1B78 bytes (its offset there) past its FDE. libunwind (bare
+  metal mode, which reads the table) then segfaulted in `parseCIE` at the first stack trace, here
+  the `OutOfMemoryError` preallocated at startup. Not every program got there: `stress` passed.
+  ape-scalanative.lds now puts the header at the start of `.rodata`. aarch64.lds gives it its own
+  output section, which is fine.
+- **The XNU workarounds (0032).** 5.1.0 dropped the duplicate `sys_sched_yield` member, so that
+  override is gone. Its monotonic clock is still `rdtsc() / 3` and its thread creation still
+  passes NULL where Rosetta dereferences, so those overrides stay.
+
+macOS arm64, Rosetta, Linux arm64 and Linux x86_64 (qemu) pass tests/cosmo/run.sh.
+`--native-mode release-fast` `stress` dies with SIGBUS on both architectures, as it does with
+v0.0.40 and 4.0.2: not from this update.

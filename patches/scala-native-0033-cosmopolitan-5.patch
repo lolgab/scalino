@@ -1,0 +1,146 @@
+diff --git a/nativelib/src/main/resources/scala-native/delimcc_oneshot.c b/nativelib/src/main/resources/scala-native/delimcc_oneshot.c
+index 52303446e..c60800eb8 100644
+--- a/nativelib/src/main/resources/scala-native/delimcc_oneshot.c
++++ b/nativelib/src/main/resources/scala-native/delimcc_oneshot.c
+@@ -355,7 +355,8 @@ static void adviseStack(Coroutine *coroutine, int advice) {
+ 
+ #if defined(__APPLE__)
+ #define RELEASE_PAGES MADV_FREE_REUSABLE
+-#elif defined(__linux__)
++#elif defined(__linux__) || defined(__COSMOPOLITAN__)
++// Cosmopolitan libc (5.0+) has no MADV_FREE
+ #define RELEASE_PAGES MADV_DONTNEED
+ #else
+ #define RELEASE_PAGES MADV_FREE
+diff --git a/nativelib/src/main/resources/scala-native/platform/cosmo_x86_64.c b/nativelib/src/main/resources/scala-native/platform/cosmo_x86_64.c
+index 8dcf7a229..c9be0faf1 100644
+--- a/nativelib/src/main/resources/scala-native/platform/cosmo_x86_64.c
++++ b/nativelib/src/main/resources/scala-native/platform/cosmo_x86_64.c
+@@ -1,15 +1,7 @@
+-// Fixes for Cosmopolitan libc (cosmocc 4.0.2) on x86_64. Each function below
++// Fixes for Cosmopolitan libc (cosmocc 5.1.0) on x86_64. Each function below
+ // replaces the libcosmo.a member of the same name: the linker takes the
+ // definition from this object and never pulls that archive member in.
+ //
+-// - sys_sched_yield: libcosmo.a has two members defining it, and the one the
+-//   linker picks is the generic syscall stub. On XNU, sched_yield is select(),
+-//   and the stub passes the caller's leftover registers as select's arguments:
+-//   a NULL %r8 (timeout) blocks forever. pthread_join() yields in a loop until
+-//   the new thread has published its tid, so it hung whenever it got there
+-//   before the thread had started (most of the time under Rosetta 2). This is
+-//   the shadowed member (libc/intrin/sys_sched_yield.S) in C.
+-//
+ // - sys_clock_gettime_mono: CLOCK_MONOTONIC on x86_64 XNU was rdtsc() / 3,
+ //   i.e. it assumed a 3 GHz TSC. Real Intel Macs run it at their own TSC rate,
+ //   Rosetta 2 at 1 GHz (time passed 3x too slowly). Use mach_absolute_time,
+@@ -27,13 +19,6 @@
+ #include <stdint.h>
+ #include <time.h>
+ 
+-extern const int __hostos;
+-extern const int __NR_sched_yield;
+-extern __attribute__((__ms_abi__)) uint32_t (*const __imp_SleepEx)(uint32_t,
+-                                                                   int32_t);
+-
+-#define HOSTWINDOWS 4 // libc/dce.h _HOSTWINDOWS
+-
+ // An XNU system call. XNU reports an error by setting the carry flag and
+ // returning the errno, which comes back here negated.
+ static long scalanative_cosmo_xnu_syscall(long nr, long a, long b, long c,
+@@ -71,26 +56,6 @@ static int scalanative_cosmo_under_rosetta(void) {
+     return cached;
+ }
+ 
+-int sys_sched_yield(void) {
+-    if (__hostos & HOSTWINDOWS) {
+-        __imp_SleepEx(0, 0);
+-        return 0;
+-    }
+-    // select(0, 0, 0, 0, &zero) on XNU, sched_yield() elsewhere (it ignores
+-    // the arguments)
+-    long timeout[2] = {0, 0};
+-    long ax;
+-    register long r10 __asm__("r10") = 0;
+-    register long r8 __asm__("r8") = (long)timeout;
+-    __asm__ volatile("clc\n\t"
+-                     "syscall"
+-                     : "=a"(ax)
+-                     : "0"((long)__NR_sched_yield), "D"(0), "S"(0), "d"(0),
+-                       "r"(r10), "r"(r8)
+-                     : "rcx", "r11", "memory", "cc");
+-    return 0;
+-}
+-
+ int sys_clock_gettime_mono(struct timespec *ts) {
+     static uint32_t numer, denom;
+     if (!denom) {
+diff --git a/posixlib/src/main/resources/scala-native/fcntl.c b/posixlib/src/main/resources/scala-native/fcntl.c
+index 65f7edf74..e1c933099 100644
+--- a/posixlib/src/main/resources/scala-native/fcntl.c
++++ b/posixlib/src/main/resources/scala-native/fcntl.c
+@@ -7,6 +7,12 @@
+ #endif
+ #include <fcntl.h>
+ 
++// Cosmopolitan libc (5.0+) has no F_GETOWN/F_SETOWN: Linux's values.
++#if defined(__COSMOPOLITAN__) && !defined(F_GETOWN)
++#define F_GETOWN 9
++#define F_SETOWN 8
++#endif
++
+ int scalanative_f_dupfd() { return F_DUPFD; }
+ 
+ int scalanative_f_getfd() { return F_GETFD; }
+diff --git a/tools/src/main/scala/scala/scalanative/build/LLVM.scala b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
+index 04c214fa7..68c6c098e 100644
+--- a/tools/src/main/scala/scala/scalanative/build/LLVM.scala
++++ b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
+@@ -166,8 +166,19 @@ private[scalanative] object LLVM {
+         Seq("-fomit-frame-pointer") ++
+         (if (isLl) pgoIrFlags else Nil) ++
+         config.compileOptions
++    val tlscc = cosmoTlscc(isLl || inpath.endsWith(".S"))
+     val compilec: Seq[String] =
+-      Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
++      if (tlscc.isEmpty) Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
++      else {
++        // tlscc takes the triple after `-target` for an input file, and then
++        // leaves the code as it is: the one-argument form
++        val i = flags.indexOf("-target")
++        val joined =
++          if (i >= 0 && i + 1 < flags.size)
++            flags.patch(i, Seq(s"--target=${flags(i + 1)}"), 2)
++          else flags
++        tlscc ++ Seq(compiler, "-c", inpath, "-o", outpath) ++ joined
++      }
+ 
+     // compile
+     config.logger.running(compilec)
+@@ -181,6 +192,27 @@ private[scalanative] object LLVM {
+     objPath
+   }
+ 
++  /** Cosmopolitan libc's `tlscc`, through which its own compiler driver
++   *  compiles C and C++ for x86_64: it compiles to assembly and replaces each
++   *  thread-local access through %fs with a call that finds the thread's TLS
++   *  on any OS (Cosmopolitan 5.0+ no longer patches %fs uses at startup).
++   *  Generated code has no thread-locals. Its path comes in the
++   *  `scalanative.cosmo.tlscc` property, as fixupobj's below.
++   */
++  private def cosmoTlscc(skip: Boolean)(implicit config: Config): Seq[String] =
++    if (skip || !config.targetsCosmopolitan ||
++        !config.compilerConfig.targetTriple.exists(_.startsWith("x86_64")))
++      Nil
++    else {
++      val tool = Option(System.getProperty("scalanative.cosmo.tlscc"))
++        .getOrElse(
++          throw new BuildException(
++            "targeting Cosmopolitan libc on x86_64 needs its tlscc tool: set the scalanative.cosmo.tlscc property"
++          )
++        )
++      if (Platform.isWindows) Seq(tool) else Seq("/bin/sh", tool)
++    }
++
+   /** Cosmopolitan libc's `fixupobj`, which its own compiler driver runs on
+    *  every object it compiles: among other things it rewrites thread-local
+    *  accesses for the TLS register Cosmopolitan uses on aarch64 (x28, not
