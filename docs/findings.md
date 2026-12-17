@@ -3196,3 +3196,21 @@ the computed stack top wrapped around, so the guard page fell outside the stack.
 stack WinMain allocates (`GetStaticStackSize()`), through `__rlimit_stack_get()`, which 5.1.0
 still has and which is RLIMIT_STACK on the other OSes. nativeThreadTLS.c calls it under
 Cosmopolitan. Seen in CI only (no local Windows); Linux and macOS unchanged.
+
+## Cosmopolitan 5 on Windows: `cmd /c` children read the wrong stdin (patch scala-native-0036, 2026-12-17)
+
+tests/cosmo's `runtime` hung on both Windows runners: it pipes a line into `cmd.exe /c sort` and
+closes the pipe, and sort never answered. Spawning `sort.exe` (Windows' or MSYS's) directly worked;
+only a grandchild behind `cmd /c` hung. A pure C program built with cosmocc does the same, so it is
+not Scala Native's process code. Sysinternals `handle` showed that nothing held the write end of the
+pipe any more, that `cmd.exe` had no console handles, and that `sort.exe` had a console of its own.
+
+5.x's `__get_creation_flags_nt()` (libc/proc/creationflags-nt.c) adds `DETACHED_PROCESS` to every
+child when `GetConsoleWindow()` is NULL, so that a program without a console doesn't open a console
+window for each child. A console created with `CREATE_NO_WINDOW`, as GitHub's runners (and
+services, IDEs) start programs, has no window either. `cmd.exe` then started detached, and the
+`sort.exe` it started got a new console and read its stdin from that console, not from the
+handle it was given. A direct child is unaffected because Cosmopolitan passes its standard handles
+explicitly. cosmo_x86_64.c replaces that member: the child is detached only when `GetConsoleCP()`
+says this process has no console at all, and after `setsid()` as before. Windows on ARM runs the
+x86_64 half, so there is no aarch64 version.
