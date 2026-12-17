@@ -3197,6 +3197,7 @@ object ScalinoCli:
        |  (await WebAssembly.instantiate(helperModuleBytes, {}, { builtins: ['js-string'] })).instance.exports;
        |const { readFile } = await import('node:fs/promises');
        |const { dirname, resolve } = await import('node:path');
+       |const { pathToFileURL } = await import('node:url');
        |const path = resolve(process.argv[2]);
        |// a null prototype is required to isolate Wasm even from what's in Object.prototype
        |const importsObj = Object.create(null);
@@ -3210,7 +3211,7 @@ object ScalinoCli:
        |for (const importDecl of WebAssembly.Module.imports(module)) {
        |  const moduleName = importDecl.module;
        |  if (!Object.hasOwn(importsObj, moduleName)) {
-       |    const resolved = (moduleName.startsWith("./") || moduleName.startsWith("../")) ? resolve(dir, moduleName) : moduleName;
+       |    const resolved = (moduleName.startsWith("./") || moduleName.startsWith("../")) ? pathToFileURL(resolve(dir, moduleName)).href : moduleName;
        |    importsObj[moduleName] = await import(resolved);
        |  }
        |}

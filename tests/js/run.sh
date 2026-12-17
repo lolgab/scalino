@@ -71,7 +71,8 @@ out="$("$SCALINO" run . -q --js-check-ir -- x y 2>&1)"; expect "$out" "report 12
 [[ -s lib.wasm ]] || fail "package --js-module-kind wasm wrote no lib.wasm"
 out="$(node --input-type=module -e '
   const { readFile } = await import("node:fs/promises");
-  const host = await import(process.cwd() + "/host.mjs");
+  const { pathToFileURL } = await import("node:url");
+  const host = await import(pathToFileURL(process.cwd() + "/host.mjs").href);
   const { instance } = await WebAssembly.instantiate(await readFile("lib.wasm"), { "./host.mjs": host });
   console.log("triple " + instance.exports.triple(14));' 2>&1)"
 expect "$out" "report 12 0 0.75"; expect "$out" "triple 42"
