@@ -3162,6 +3162,23 @@ cosmocc 4.0.2 -> 5.1.0. What changed for scalino, besides two constants its head
   override is gone. Its monotonic clock is still `rdtsc() / 3` and its thread creation still
   passes NULL where Rosetta dereferences, so those overrides stay.
 
+- **What 5.0 made unnecessary in patch 0028.** Signal numbers, errno values and `O_*` flags are
+  constants now, so stackOverflowGuards.c switches on `SIGSEGV`/`SIGBUS` again and fcntl.c needs
+  no `O_DSYNC` exception. `pthread_cond_timedwait` no longer returns EINTR (nsync never did, and
+  5.0 made the futex path retry, cosmopolitan bc3721517), so PosixThread no longer lets it through.
+  Still needed: `SI_USER`, `_POSIX_VDISABLE` and `MAP_POPULATE` are runtime values, and `dladdr`
+  is a stub that names nothing.
+
 macOS arm64, Rosetta, Linux arm64 and Linux x86_64 (qemu) pass tests/cosmo/run.sh.
-`--native-mode release-fast` `stress` dies with SIGBUS on both architectures, as it does with
-v0.0.40 and 4.0.2: not from this update.
+
+## Cosmopolitan on macOS: the GC's safepoint traps are SIGBUS (patch scala-native-0034, 2026-12-17)
+
+Any `cosmo` binary built with `--native-mode release-fast` (or another release mode) died with
+SIGBUS on macOS, arm64 and x86_64 alike, as soon as the GC stopped the world with a second thread
+running. Linux was fine. Release modes poll safepoints with a load from a page the GC protects
+(`ldr xzr, [x8]`), and the fault is SIGSEGV on Linux but SIGBUS on macOS. Synchronizer.c handled
+SIGBUS only `#ifdef __APPLE__`, which a Cosmopolitan binary is not compiled as, so it now handles
+it under `__COSMOPOLITAN__` too. Debug builds poll a flag, which is why tests/cosmo, debug only,
+never saw it (v0.0.40 has the bug too). tests/cosmo/run.sh now also builds and runs a
+release-fast `stress-release-fast`. A Cosmopolitan binary takes the generic ucontext path in
+SafepointPollTrampoline.c (no redirect, the yield runs in the handler), as on Linux.

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Cosmopolitan libc (`--native-target-triple cosmo`): builds tests/targets/Stress.scala, tests/cross/Zip.scala and
 # tests/cosmo/Net.scala as one Actually Portable Executable each (x86_64 + aarch64, for Linux, macOS, Windows and
-# the BSDs), then runs them on this machine, and runs `scalino run` and `scalino test` with the same target. ci.yml
-# builds the three files once and runs them on every OS, and also runs this whole script on each OS it has a
-# scalino for.
+# the BSDs), and Stress.scala once more with --native-mode release-fast (stress-release-fast: the GC's safepoints are
+# traps there, page faults whose signal differs per OS). Then it runs them on this machine, and runs `scalino run`
+# and `scalino test` with the same target. ci.yml builds the APEs once and runs them on every OS, and also runs this
+# whole script on each OS it has a scalino for.
 #
 # Usage: tests/cosmo/run.sh [path/to/scalino] [out dir]     RUN=0: build only
 #        tests/cosmo/run.sh --run [out dir]                 run binaries built earlier
@@ -12,6 +13,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 mains=(stress zipRoundTrip net runtime)
+apes=("${mains[@]}" stress-release-fast)
 scalino=""
 if [[ "${1:-}" == --run ]]; then
   out="${2:-cosmo-out}"
@@ -22,11 +24,13 @@ else
   mkdir -p "$out"
   "$scalino" package tests/targets/Stress.scala tests/cross/Zip.scala tests/cosmo/Net.scala tests/cosmo/Runtime.scala \
     --main-class "$(IFS=,; echo "${mains[*]}")" --native-target-triple cosmo -o "$out"
-  for b in "${mains[@]}"; do
+  "$scalino" package tests/targets/Stress.scala --main-class stress --native-target-triple cosmo \
+    --native-mode release-fast -o "$out/stress-release-fast"
+  for b in "${apes[@]}"; do
     # An APE starts as a shell script that is also a Windows PE ("MZqFpD")
     [[ "$(head -c 6 "$out/$b")" == "MZqFpD" ]] || { echo "$out/$b is not an APE"; exit 1; }
   done
-  [[ "${RUN:-1}" == 0 ]] && { echo "OK: built ${mains[*]} in $out"; exit 0; }
+  [[ "${RUN:-1}" == 0 ]] && { echo "OK: built ${apes[*]} in $out"; exit 0; }
 fi
 
 case "$(uname -s)" in
@@ -65,10 +69,10 @@ expect() { # <name> <output> <expected substring>
   echo "$2" | tail -3
   [[ "$2" == *"$3"* ]] || { echo "FAILED: $1 printed no '$3'"; exit 1; }
 }
-for b in "${mains[@]}"; do
+for b in "${apes[@]}"; do
   output="$(run "$b" 2>&1)" || { echo "$output"; echo "FAILED: $b"; exit 1; }
   case "$b" in
-    stress) expect "$b" "$output" "stress ok" ;;
+    stress|stress-release-fast) expect "$b" "$output" "stress ok" ;;
     zipRoundTrip) expect "$b" "$output" "zip ok" ;;
     net) expect "$b" "$output" "net ok" ;;
     runtime) expect "$b" "$output" "runtime ok" ;;

@@ -59,7 +59,7 @@ index 6538f6cc7..7ce5143c5 100644
  
  int scalanative_z_partial_flush() { return Z_PARTIAL_FLUSH; }
 diff --git a/javalib/src/main/scala/java/lang/impl/PosixThread.scala b/javalib/src/main/scala/java/lang/impl/PosixThread.scala
-index 7490847d9..78d8e29ba 100644
+index 7490847d9..990309c11 100644
 --- a/javalib/src/main/scala/java/lang/impl/PosixThread.scala
 +++ b/javalib/src/main/scala/java/lang/impl/PosixThread.scala
 @@ -133,8 +133,11 @@ private[java] class PosixThread(
@@ -76,20 +76,7 @@ index 7490847d9..78d8e29ba 100644
      }
    }
  
-@@ -265,7 +268,11 @@ private[java] class PosixThread(
-       operation: String,
-       timeoutAllowed: Boolean = false
-   ): Unit =
--    if (status != 0 && (!timeoutAllowed || status != ETIMEDOUT))
-+    // Cosmopolitan's pthread_cond_wait/timedwait return EINTR (with the mutex
-+    // reacquired) when a signal handler runs on the waiting thread. POSIX
-+    // forbids that, but for park it is a spurious wakeup, which callers handle.
-+    if (status != 0 && (!timeoutAllowed || status != ETIMEDOUT) &&
-+        !(isCosmopolitan && status == EINTR))
-       throw new AssertionError(s"$operation: status=$status")
- 
-   private def checkConditionIndex(
-@@ -358,6 +365,8 @@ private[java] class PosixThread(
+@@ -358,6 +361,8 @@ private[java] class PosixThread(
      fromRawPtr(classFieldRawPtr(this, "unparkGuard"))
    )
  
@@ -98,7 +85,7 @@ index 7490847d9..78d8e29ba 100644
    @inline private def priorityMapping(
        threadPriority: Int,
        schedulerPolicy: CInt
-@@ -374,7 +383,9 @@ private[java] class PosixThread(
+@@ -374,7 +379,9 @@ private[java] class PosixThread(
      errno = 0
      val minPriority = sched_get_priority_min(schedulerPolicy)
      val maxPriority = sched_get_priority_max(schedulerPolicy)
@@ -109,7 +96,7 @@ index 7490847d9..78d8e29ba 100644
  
      val priorityRange = maxPriority - minPriority
      val javaPriorityRange = Thread.MAX_PRIORITY - Thread.MIN_PRIORITY
-@@ -536,7 +547,9 @@ private[lang] object PosixThread extends NativeThread.Companion {
+@@ -536,7 +543,9 @@ private[lang] object PosixThread extends NativeThread.Companion {
        // musl's default thread stack is 128K, glibc's 8M. Programs written for
        // glibc (deep recursion on pool threads, GC marking) overflow the former,
        // so a binary linked against an unmodified musl gets glibc's size.
@@ -321,28 +308,10 @@ index 9d11db3c6..72066cb4c 100644
      if (buffer == NULL || length == 0) {
          return UNW_EINVAL;
 diff --git a/nativelib/src/main/resources/scala-native/stackOverflowGuards.c b/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
-index 4244b8827..a783ad620 100644
+index 4244b8827..107829d44 100644
 --- a/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
 +++ b/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
-@@ -91,12 +91,13 @@ void scalanative_StackOverflowGuards_reset() {
- #else // Unix
- static struct sigaction *resolvePreviousSignalHandler(int sig) {
-     static struct sigaction previousSignalHandlers[2];
--    switch (sig) {
--    case SIGSEGV:
-+    // if/else rather than switch: Cosmopolitan libc's signal numbers are
-+    // runtime values (they differ per OS), not constant expressions.
-+    if (sig == SIGSEGV)
-         return &previousSignalHandlers[0];
--    case SIGBUS:
-+    else if (sig == SIGBUS)
-         return &previousSignalHandlers[1];
--    default:
-+    else {
-         fprintf(stderr,
-                 "%s StackOverflowHandler does not define handler "
-                 "for %d signal\n",
-@@ -190,8 +191,18 @@ static void setupStackOverflowGuards() {
+@@ -190,8 +190,18 @@ static void setupStackOverflowGuards() {
      // OpenBSD makes the main thread's stack immutable (mimmutable, 7.3+), so
      // the guard can't be set there: run without it. An overflow then hits the
      // kernel's own guard (SIGSEGV) instead of throwing StackOverflowError.
@@ -362,27 +331,6 @@ index 4244b8827..a783ad620 100644
          currentThreadInfo.stackGuardPage = NULL;
          currentThreadInfo.stackGuardLow = NULL;
          return;
-@@ -208,9 +219,7 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
-     if (!threadInfoInitialized) {
-         goto dispatchDefaultSignal;
-     }
--    switch (sig) {
--    case SIGSEGV:
--    case SIGBUS:;
-+    if (sig == SIGSEGV || sig == SIGBUS) {
-         void *faultAddr = info->si_addr;
-         /* Fault outside this thread's stack (e.g. in delimcc heap fragment or
-          * allocator) must not be treated as stack overflow. Otherwise we
-@@ -282,7 +291,8 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
-             StackTrace_PrintStackTrace();
-             _exit(sig);
-         }
--    default:
-+    }
-+    {
-     dispatchDefaultSignal:;
-         struct sigaction *previousSignalHandler;
-         previousSignalHandler = resolvePreviousSignalHandler(sig);
 diff --git a/nativelib/src/main/resources/scala-native/stackOverflowGuards.h b/nativelib/src/main/resources/scala-native/stackOverflowGuards.h
 index 15b272c3b..3eb5d1e06 100644
 --- a/nativelib/src/main/resources/scala-native/stackOverflowGuards.h
@@ -434,20 +382,6 @@ index 4302e712a..9efc26699 100644
 +
    @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.is32BitPlatform")
    def is32BitPlatform: Boolean = resolved
- 
-diff --git a/posixlib/src/main/resources/scala-native/fcntl.c b/posixlib/src/main/resources/scala-native/fcntl.c
-index 6fd7c6692..65f7edf74 100644
---- a/posixlib/src/main/resources/scala-native/fcntl.c
-+++ b/posixlib/src/main/resources/scala-native/fcntl.c
-@@ -51,7 +51,8 @@ int scalanative_o_nonblock() { return O_NONBLOCK; }
- 
- int scalanative_o_sync() { return O_SYNC; }
- 
--#ifdef O_DSYNC
-+// Cosmopolitan libc's O_DSYNC is a variable (its value depends on the OS), not a macro
-+#if defined(O_DSYNC) || defined(__COSMOPOLITAN__)
- int scalanative_o_dsync() { return O_DSYNC; }
- #endif
  
 diff --git a/posixlib/src/main/resources/scala-native/glob.c b/posixlib/src/main/resources/scala-native/glob.c
 index de756053e..64bc5ce42 100644
