@@ -3182,3 +3182,13 @@ it under `__COSMOPOLITAN__` too. Debug builds poll a flag, which is why tests/co
 never saw it (v0.0.40 has the bug too). tests/cosmo/run.sh now also builds and runs a
 release-fast `stress-release-fast`. A Cosmopolitan binary takes the generic ucontext path in
 SafepointPollTrampoline.c (no redirect, the yield runs in the handler), as on Linux.
+
+## Cosmopolitan 5 on Windows: an unlimited main stack (patch scala-native-0035, 2026-12-17)
+
+Every `cosmo` program stopped at startup on Windows ("Cannot setup StackOverflowGuards handler").
+5.0's `getrlimit` answers on Windows from its process info block, where a limit nobody set reads
+as `RLIM_INFINITY`, and RLIMIT_STACK is the size Scala Native takes for the main thread's stack:
+the computed stack top wrapped around, so the guard page fell outside the stack. 4.x returned the
+stack WinMain allocates (`GetStaticStackSize()`), through `__rlimit_stack_get()`, which 5.1.0
+still has and which is RLIMIT_STACK on the other OSes. nativeThreadTLS.c calls it under
+Cosmopolitan. Seen in CI only (no local Windows); Linux and macOS unchanged.

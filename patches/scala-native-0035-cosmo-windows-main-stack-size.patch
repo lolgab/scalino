@@ -1,0 +1,18 @@
+diff --git a/nativelib/src/main/resources/scala-native/nativeThreadTLS.c b/nativelib/src/main/resources/scala-native/nativeThreadTLS.c
+index 000f13da8..b863950a7 100644
+--- a/nativelib/src/main/resources/scala-native/nativeThreadTLS.c
++++ b/nativelib/src/main/resources/scala-native/nativeThreadTLS.c
+@@ -44,6 +44,13 @@ size_t scalanative_mainThreadMaxStackSize() {
+         MEMORY_BASIC_INFORMATION mbi;
+         VirtualQuery(&mbi, &mbi, sizeof(mbi));
+         computed = (size_t)mbi.RegionSize;
++#elif defined(__COSMOPOLITAN__)
++        // Cosmopolitan libc 5's getrlimit(RLIMIT_STACK) is unlimited on
++        // Windows, where it allocated the main thread's stack itself. This is
++        // what its 4.x getrlimit returned: that stack's size on Windows,
++        // RLIMIT_STACK elsewhere (at most 2 GiB).
++        extern size_t __rlimit_stack_get(void);
++        computed = __rlimit_stack_get();
+ #else
+         struct rlimit rl;
+         if (getrlimit(RLIMIT_STACK, &rl) == 0) {
