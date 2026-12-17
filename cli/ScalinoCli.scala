@@ -2987,6 +2987,7 @@ object ScalinoCli:
     if split == "smallfor" && packages.isEmpty then fail("--js-module-split-style smallmodulesfor needs --js-small-module-for-package")
     if split != "fewest" && kind != "esmodule" then fail("a js module split style needs --js-module-kind esmodule")
     if split != "fewest" && wasm then fail("a WebAssembly link is one module: a js module split style is not supported with it")
+    jsWasm = wasm
     JsOpts(
       kind,
       if o.cliJsNoOpt || d.jsNoOpt.contains(true) then "fast" else mode,
@@ -3151,6 +3152,9 @@ object ScalinoCli:
 
   /** `--js-runtime node|deno|bun`, set from the command line by the build entry points. */
   private var jsRuntime = "node"
+  /** Whether the program is linked to WebAssembly (set by `resolveJsOpts`): node then has to be 24 or later. */
+  private var jsWasm = false
+  private var nodeChecked = false
 
   /** The command that runs a linked JavaScript file (append the file). `$SCALINO_NODE` names the node executable. */
   def jsRuntimeCommand(): List[String] =
@@ -3160,6 +3164,14 @@ object ScalinoCli:
       findOnPathOpt(name).getOrElse(fail(s"'$name' not found on PATH -- a Scala.js program runs on $name (--js-runtime picks another, $$SCALINO_NODE names node)"))
     }
     if !Files.isExecutable(Paths.get(exe)) then fail(s"cannot run '$exe' -- is it an executable file?")
+    // Scala.js's WebAssembly uses exception references and the JS string builtins: node 20-23 fail to
+    // compile the module with an error that says neither
+    if name == "node" && jsWasm && !nodeChecked then
+      val (exit, out) = runCaptureStdout(List(exe, "--version"))
+      val major = out.stripPrefix("v").takeWhile(_.isDigit).toIntOption
+      if exit == 0 && major.exists(_ < 24) then
+        fail(s"a Scala.js WebAssembly program needs Node.js 24 or later, and '$exe' is $out ($$SCALINO_NODE names another node)")
+      nodeChecked = true
     if name == "deno" then List(exe, "run", "--allow-all") else List(exe)
 
   /** What runs a standalone Wasm module (`--js-module-kind wasm`) on node: scalajs-env-nodejs 1.7.0's

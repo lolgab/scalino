@@ -86,6 +86,11 @@ jobs:
         shell: bash
         run: ./dist/scalino run examples/Hello.scala
 
+      # Scala.js's WebAssembly (tests/js/run.sh) needs Node.js 24: the runners' own node is 20
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
       - name: Smoke test -- Scala.js
         # See ci.yml's identical step. A failure here must not keep the release from shipping
         # assets either (same reasoning as the macro step below), but it shows in the log.
@@ -312,12 +317,14 @@ jobs:
           sudo apt-get update -y
           sudo apt-get install -y lld clang llvm xz-utils zstd
           ./build/12-update-nix-sysroot-hashes.sh "${{ inputs.tag || github.ref_name }}"
+          # the release's hashes now cover what tests/nix overrode (see tests/nix/apps.nix)
+          echo '{}' > tests/nix/sysroot-sources.json
 
       - name: Commit and push
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add packaging/arch/PKGBUILD packaging/arch/.SRCINFO packaging/nix/sources.json packaging/nix/sysroot-sources.json packaging/homebrew/scalino.rb packaging/scoop/scalino.json packaging/winget
+          git add packaging/arch/PKGBUILD packaging/arch/.SRCINFO packaging/nix/sources.json packaging/nix/sysroot-sources.json packaging/homebrew/scalino.rb packaging/scoop/scalino.json packaging/winget tests/nix/sysroot-sources.json
           if git diff --cached --quiet; then
             echo "No packaging metadata changes -- skipping commit"
             exit 0

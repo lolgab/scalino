@@ -480,6 +480,12 @@ jobs:
           cp examples/Hello.scala "$workdir/Hello.scala"
           ( cd "$workdir" && "$pkg/scalino" run Hello.scala )
 
+      # Scala.js's WebAssembly (tests/js/run.sh) needs Node.js 24: the runners' own node is 20
+      - uses: actions/setup-node@v4
+        if: matrix.test == 'js'
+        with:
+          node-version: 24
+
       - name: Smoke test -- Scala.js
         if: matrix.test == 'js'
         # No JVM anywhere: dotc -scalajs, scalino-jslink, node. Program arguments, optimized ES module
@@ -1074,6 +1080,12 @@ jobs:
         run: |
           (cd build/lsp-trace-fixture && scalino setup-ide Model.scala Greeter.scala Main.scala)
           python build/lsp-trace-drive.py "$PWD/build/lsp-trace-fixture" "$(command -v scalino-lsp)" -stdio
+
+      # Scala.js's WebAssembly (tests/js/run.sh) needs Node.js 24: the runners' own node is 20
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 24
 
       - name: Smoke test -- Scala.js
         if: ${{ !cancelled() }}
