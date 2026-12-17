@@ -3144,13 +3144,17 @@ cosmocc 4.0.2 -> 5.1.0. What changed for scalino, besides two constants its head
   and `ld.bfd`, `bin/ape-aarch64.elf` and 187 headers under `include/libc/isystem/` are symlinks.
   `SysrootBuild.fetchZipMembers` reads both; a symlink member becomes a copy of its target.
 - **TLS on x86_64.** libcosmo no longer rewrites `%fs` uses at startup. cosmocc compiles x86_64
-  C through `tlscc`, which compiles to assembly and turns each `mov %fs:0, %reg` into a call to
-  `__get_tls_<reg>`, so LLVM.compileFile does too. Two silent traps: tlscc takes the triple after
-  clang's two-argument `-target` for an input file and then rewrites nothing (pass
-  `--target=<triple>`), and it only knows `%fs:0`, so the stack protector's `%fs:0x28` canary
-  (on by default in Ubuntu's clang) would survive: `-fno-stack-protector`. Linux runs either
-  mistake fine; macOS and Windows would not. Check: in the x86_64 ELF only libcosmo's own
-  `__get_tls_*` touch `%fs`.
+  C through `tlscc`, which compiles to assembly and turns each `movq %fs:0, %reg` (and `addq`)
+  into a call to `__get_tls_<reg>` (`__add_tls_<reg>`). LLVM.compileFile does the same itself
+  (`cosmoTlsRewrite`, tlscc.c's exact-line table, with its `-mno-red-zone
+  -mno-tls-direct-seg-refs`) rather than run tlscc: an APE, it names its temp files with
+  Cosmopolitan paths, and on Windows the native clang it runs can't open them (`/Users/...`
+  without the drive; a relative `TMPDIR` is resolved to one too). Two silent traps found on the
+  way: tlscc takes the triple after clang's two-argument `-target` for an input file and then
+  rewrites nothing, and the rewrite only knows `%fs:0`, so the stack protector's `%fs:0x28`
+  canary (on by default in Ubuntu's clang) would survive: `-fno-stack-protector`. Linux runs
+  either mistake fine; macOS and Windows would not. Check: in the x86_64 ELF only libcosmo's
+  own `__get_tls_*` touch `%fs`.
 - **`.eh_frame_hdr` on x86_64.** 5.1.0's GNU ld writes the search table's entries relative to the
   start of the output section holding the header, and ape.lds puts it in the middle of
   `.rodata`: every entry pointed 0xA1B78 bytes (its offset there) past its FDE. libunwind (bare

@@ -75,7 +75,7 @@ index 8dcf7a229..c9be0faf1 100644
      static uint32_t numer, denom;
      if (!denom) {
 diff --git a/posixlib/src/main/resources/scala-native/fcntl.c b/posixlib/src/main/resources/scala-native/fcntl.c
-index 65f7edf74..e1c933099 100644
+index 6fd7c6692..356212a74 100644
 --- a/posixlib/src/main/resources/scala-native/fcntl.c
 +++ b/posixlib/src/main/resources/scala-native/fcntl.c
 @@ -7,6 +7,12 @@
@@ -92,54 +92,81 @@ index 65f7edf74..e1c933099 100644
  
  int scalanative_f_getfd() { return F_GETFD; }
 diff --git a/tools/src/main/scala/scala/scalanative/build/LLVM.scala b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
-index 04c214fa7..68c6c098e 100644
+index 04c214fa7..e3e2f7370 100644
 --- a/tools/src/main/scala/scala/scalanative/build/LLVM.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
-@@ -166,8 +166,19 @@ private[scalanative] object LLVM {
+@@ -2,6 +2,7 @@ package scala.scalanative
+ package build
+ 
+ import java.io.{BufferedReader, File, InputStreamReader, PrintWriter}
++import java.nio.charset.StandardCharsets
+ import java.nio.file.{Files, Path, Paths, StandardCopyOption}
+ 
+ import scala.concurrent._
+@@ -166,8 +167,19 @@ private[scalanative] object LLVM {
          Seq("-fomit-frame-pointer") ++
          (if (isLl) pgoIrFlags else Nil) ++
          config.compileOptions
-+    val tlscc = cosmoTlscc(isLl || inpath.endsWith(".S"))
-     val compilec: Seq[String] =
+-    val compilec: Seq[String] =
 -      Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
-+      if (tlscc.isEmpty) Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
-+      else {
-+        // tlscc takes the triple after `-target` for an input file, and then
-+        // leaves the code as it is: the one-argument form
-+        val i = flags.indexOf("-target")
-+        val joined =
-+          if (i >= 0 && i + 1 < flags.size)
-+            flags.patch(i, Seq(s"--target=${flags(i + 1)}"), 2)
-+          else flags
-+        tlscc ++ Seq(compiler, "-c", inpath, "-o", outpath) ++ joined
-+      }
++    // Cosmopolitan on x86_64: to assembly first, for cosmoTlsRewrite
++    val tlsAsm =
++      if (isLl || inpath.endsWith(".S") || !config.targetsCosmopolitan ||
++          !config.compilerConfig.targetTriple.exists(_.startsWith("x86_64")))
++        None
++      else Some((outpath + ".s", outpath + ".tls.s"))
++    val compilec: Seq[String] = tlsAsm match {
++      case None => Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
++      case Some((asm, _)) =>
++        // a call where %fs was read: no red zone, and no %fs-relative operands
++        Seq(compiler, "-S", inpath, "-o", asm) ++ flags ++
++          Seq("-mno-red-zone", "-mno-tls-direct-seg-refs")
++    }
  
      // compile
      config.logger.running(compilec)
-@@ -181,6 +192,27 @@ private[scalanative] object LLVM {
+@@ -175,12 +187,45 @@ private[scalanative] object LLVM {
+     if (result != 0) {
+       throw new BuildException(s"Failed to compile ${inpath}")
+     }
++    tlsAsm.foreach { case (asm, fixed) =>
++      cosmoTlsRewrite(Paths.get(asm), Paths.get(fixed))
++      // the flags again, as tlscc does: its MD5 checksums warning is noise
++      val assemble = Seq(compiler, "-c", fixed, "-o", outpath) ++ flags ++
++        Seq("-Wno-unused-command-line-argument", "-Wa,--no-warn")
++      config.logger.running(assemble)
++      if (runProcess(assemble, workDir.toFile, config.logger) != 0)
++        throw new BuildException(s"Failed to assemble ${fixed}")
++      Files.deleteIfExists(Paths.get(asm))
++      Files.deleteIfExists(Paths.get(fixed))
++    }
+     if (config.targetsCosmopolitan && !isLl && !inpath.endsWith(".S"))
+       cosmoFixupObj(outpath)
+ 
      objPath
    }
  
-+  /** Cosmopolitan libc's `tlscc`, through which its own compiler driver
-+   *  compiles C and C++ for x86_64: it compiles to assembly and replaces each
-+   *  thread-local access through %fs with a call that finds the thread's TLS
-+   *  on any OS (Cosmopolitan 5.0+ no longer patches %fs uses at startup).
-+   *  Generated code has no thread-locals. Its path comes in the
-+   *  `scalanative.cosmo.tlscc` property, as fixupobj's below.
++  /** What Cosmopolitan libc's `tlscc` (its x86_64 compiler wrapper) does to
++   *  the assembly it has clang write: each read of the thread pointer, `movq
++   *  %fs:0, %reg` or `addq %fs:0, %reg`, becomes a call to the libc function
++   *  that finds the thread's TLS on any OS (Cosmopolitan 5.0+ no longer patches
++   *  %fs uses at startup). The same exact-line table as its
++   *  tool/build/tlscc.c, done here rather than by running that APE: on Windows
++   *  it would name its temp files as paths the native clang it runs can't
++   *  open. Generated code has no thread-locals.
 +   */
-+  private def cosmoTlscc(skip: Boolean)(implicit config: Config): Seq[String] =
-+    if (skip || !config.targetsCosmopolitan ||
-+        !config.compilerConfig.targetTriple.exists(_.startsWith("x86_64")))
-+      Nil
-+    else {
-+      val tool = Option(System.getProperty("scalanative.cosmo.tlscc"))
-+        .getOrElse(
-+          throw new BuildException(
-+            "targeting Cosmopolitan libc on x86_64 needs its tlscc tool: set the scalanative.cosmo.tlscc property"
-+          )
-+        )
-+      if (Platform.isWindows) Seq(tool) else Seq("/bin/sh", tool)
-+    }
++  private def cosmoTlsRewrite(asm: Path, fixed: Path): Unit = {
++    val calls = (for {
++      (op, fn) <- Seq("movq" -> "get", "addq" -> "add")
++      reg <- Seq("rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp") ++
++        (8 to 15).map("r" + _)
++    } yield s"\t$op\t%fs:0, %$reg" -> s"\tcall\t__${fn}_tls_$reg").toMap
++    val out = new java.util.ArrayList[String]
++    Files
++      .readAllLines(asm, StandardCharsets.UTF_8)
++      .forEach(line => out.add(calls.getOrElse(line, line)))
++    Files.write(fixed, out, StandardCharsets.UTF_8)
++  }
 +
    /** Cosmopolitan libc's `fixupobj`, which its own compiler driver runs on
     *  every object it compiles: among other things it rewrites thread-local

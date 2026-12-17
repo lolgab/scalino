@@ -184,11 +184,11 @@ object SysrootBuild:
   // ---- Cosmopolitan libc --------------------------------------------------------
 
   /** The files a `cosmo` sysroot takes from cosmocc's release zip: Cosmopolitan's headers, its libc and startup
-   *  objects and linker scripts per architecture, and its tools (GNU ld, `apelink`, `fixupobj`, `tlscc`, the APE
+   *  objects and linker scripts per architecture, and its tools (GNU ld, `apelink`, `fixupobj`, the APE
    *  loaders). Not its compilers: the host's clang compiles for it (cli's LinkDriver passes it cosmocc's flags).
    *  Only regular files: `ld.bfd` and `ape-aarch64.elf` are symlinks to `ld` and `ape-arm64.elf` in the zip. */
   private def cosmoMember(path: String): Boolean =
-    val tools = Set("apelink", "fixupobj", "tlscc", "ape-x86_64.elf", "ape-arm64.elf", "ape-m1.c")
+    val tools = Set("apelink", "fixupobj", "ape-x86_64.elf", "ape-arm64.elf", "ape-m1.c")
     val lib = Map("x86_64" -> Set("libcosmo.a", "crt.o", "ape.o", "ape.lds"), "aarch64" -> Set("libcosmo.a", "crt.o", "aarch64.lds"))
     path.split('/').toList match
       case "include" :: rest => rest.nonEmpty && !path.endsWith("/")
@@ -236,7 +236,7 @@ object SysrootBuild:
     val lds = apeLds.replace(anchor, snSections + anchor).replace(hdr, "").replace(rodata, rodata + hdr)
     Files.write(out.resolve("x86_64/lib/ape-scalanative.lds"), lds.getBytes(UTF_8))
     val bin = out.resolve("bin")
-    for t <- List("apelink", "fixupobj", "tlscc", "ape-x86_64.elf", "ape-m1.c") do put(s"bin/$t", bin.resolve(t))
+    for t <- List("apelink", "fixupobj", "ape-x86_64.elf", "ape-m1.c") do put(s"bin/$t", bin.resolve(t))
     put("bin/ape-arm64.elf", bin.resolve("ape-aarch64.elf"))
     // The tools are APE programs: on Windows a PE that needs an .exe name, elsewhere a shell script that `sh` runs
     // (no exec bit needed). clang's --ld-path wants one executable: a wrapper script.
@@ -246,9 +246,9 @@ object SysrootBuild:
         val w = bin.resolve(s"ld.bfd-$arch.sh")
         Files.write(w, s"#!/bin/sh\nexec /bin/sh \"$$(dirname \"$$0\")/ld.bfd-$arch\" \"$$@\"\n".getBytes(UTF_8))
         w.toFile.setExecutable(true)
-    if ScalinoCli.isWindows then for t <- List("apelink", "fixupobj", "tlscc") do copy(bin.resolve(t), bin.resolve(s"$t.exe"))
+    if ScalinoCli.isWindows then for t <- List("apelink", "fixupobj") do copy(bin.resolve(t), bin.resolve(s"$t.exe"))
     // run through `sh` they still check their own exec bit ("ape error: ... maybe chmod +x")
-    else for t <- List("apelink", "fixupobj", "tlscc", "ld.bfd-x86_64", "ld.bfd-aarch64") do bin.resolve(t).toFile.setExecutable(true)
+    else for t <- List("apelink", "fixupobj", "ld.bfd-x86_64", "ld.bfd-aarch64") do bin.resolve(t).toFile.setExecutable(true)
     put("LICENSE.gpl3", out.resolve("LICENSES/binutils-COPYING3"))
     writeReadme(out, "cosmo",
       s"""Components (from the cosmocc $ver release, https://github.com/jart/cosmopolitan):
@@ -257,7 +257,7 @@ object SysrootBuild:
          |                            libcxx/compiler-rt and others, whose notices libcosmo.a embeds in every
          |                            program: see https://github.com/jart/cosmopolitan/blob/$ver/LICENSE and
          |                            its third_party/ directory).
-         |  bin/apelink, bin/fixupobj, bin/tlscc, bin/ape-*   Cosmopolitan's tools and APE loaders (ISC).
+         |  bin/apelink, bin/fixupobj, bin/ape-*   Cosmopolitan's tools and APE loaders (ISC).
          |  bin/ld.bfd-*              GNU ld from GNU Binutils, cosmocc's build of it (GPL-3.0-or-later, see
          |                            binutils-COPYING3; sources: https://www.gnu.org/software/binutils/).
          |cosmocc's own README is README.cosmocc.md.""".stripMargin)
