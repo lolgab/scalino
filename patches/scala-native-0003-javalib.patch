@@ -223,7 +223,7 @@ index ab5956de4..7dfba7767 100644
    }
  
 diff --git a/javalib/src/main/scala/java/lang/Character.scala b/javalib/src/main/scala/java/lang/Character.scala
-index 23728c0ee..6c71dc466 100644
+index 94b401ef9..6ffe6a545 100644
 --- a/javalib/src/main/scala/java/lang/Character.scala
 +++ b/javalib/src/main/scala/java/lang/Character.scala
 @@ -4,21 +4,32 @@ import java.lang.constant.Constable
@@ -683,7 +683,7 @@ index ebaa7b452..55355c86c 100644
  
    /* Porcelain Support methods
 diff --git a/javalib/src/main/scala/java/nio/file/Files.scala b/javalib/src/main/scala/java/nio/file/Files.scala
-index 828c5a369..8d0c7ede3 100644
+index 2e92775b4..8eec508f3 100644
 --- a/javalib/src/main/scala/java/nio/file/Files.scala
 +++ b/javalib/src/main/scala/java/nio/file/Files.scala
 @@ -345,11 +345,21 @@ object Files {
@@ -762,7 +762,7 @@ index 828c5a369..8d0c7ede3 100644
      } else { // Windows
        val in = newInputStream(source, Array.empty)
        try copy(in, target, options.filter(_ == REPLACE_EXISTING))
-@@ -1115,13 +1151,23 @@ object Files {
+@@ -1104,13 +1140,23 @@ object Files {
       * "./".
       */
  
@@ -792,7 +792,7 @@ index 828c5a369..8d0c7ede3 100644
    }
  
    private def mismatchCore(is1: InputStream, is2: InputStream): Long = {
-@@ -1363,7 +1409,25 @@ object Files {
+@@ -1352,7 +1398,25 @@ object Files {
        throw new OutOfMemoryError("Required array size too large")
      }
  

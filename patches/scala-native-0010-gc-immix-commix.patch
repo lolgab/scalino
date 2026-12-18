@@ -5108,7 +5108,7 @@ index 8f2c57aac..b618d5edc 100644
  #error "Unable to capture registers state"
  #endif // CaptureRegisters
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
-index e5dd216b0..0c7e3d346 100644
+index e5dd216b0..bd9253a3e 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
 @@ -153,8 +153,14 @@ static LONG WINAPI UnhandledAccessViolationFilter(EXCEPTION_POINTERS *ex) {
@@ -5145,7 +5145,19 @@ index e5dd216b0..0c7e3d346 100644
      if (signal == SIGBUS)
          return &previousSigbusHandler;
  #endif
-@@ -248,7 +254,7 @@ static void SetupYieldPointTrapHandler(void) {
+@@ -222,8 +228,9 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
+     }
+ 
+     GC_LOG_ERROR("%s Unhandled signal %d triggered when accessing "
+-                 "memory address %p, code=%d",
+-                 SN_ERROR_PREFIX, signal, siginfo->si_addr, siginfo->si_code);
++                 "memory address %p, code=%d (yieldpoint trap %p, mutator %p)",
++                 SN_ERROR_PREFIX, signal, siginfo->si_addr, siginfo->si_code,
++                 (void *)scalanative_GC_yieldpoint_trap, (void *)self);
+     StackTrace_PrintStackTrace();
+     abort();
+ }
+@@ -248,7 +255,7 @@ static void SetupYieldPointTrapHandler(void) {
                       strerror(errno));
          exit(errno);
      }
@@ -5154,7 +5166,7 @@ index e5dd216b0..0c7e3d346 100644
      sigemptyset(&trapSignals);
      sigaddset(&trapSignals, SIGBUS);
      sigaddset(&trapSignals, SIGSEGV);
-@@ -300,7 +306,7 @@ static void Synchronizer_SuspendThreads(void) {
+@@ -300,7 +307,7 @@ static void Synchronizer_SuspendThreads(void) {
      atomic_store_explicit(&Synchronizer_stopThreads, true,
                            memory_order_release);
      YieldPointTrap_resetTaskMachBadAccessPorts();
@@ -5163,7 +5175,7 @@ index e5dd216b0..0c7e3d346 100644
      YieldPointTrap_unblockSignals();
  #endif
      YieldPointTrap_arm(scalanative_GC_yieldpoint_trap);
-@@ -618,7 +624,7 @@ static bool Synchronizer_acquireGeneration(atomic_uint_fast64_t *completed,
+@@ -618,7 +625,7 @@ static bool Synchronizer_acquireGeneration(atomic_uint_fast64_t *completed,
                  abort();
              }
  

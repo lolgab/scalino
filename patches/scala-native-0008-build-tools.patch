@@ -102,7 +102,7 @@ index fe672fc99..ebb845d57 100644
    private val count = new AtomicInteger()
  
 diff --git a/tools/src/main/scala/scala/scalanative/build/Config.scala b/tools/src/main/scala/scala/scalanative/build/Config.scala
-index 5433a117c..11a1cfbf2 100644
+index d4add3ae8..39a6555a7 100644
 --- a/tools/src/main/scala/scala/scalanative/build/Config.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/Config.scala
 @@ -192,6 +192,25 @@ sealed trait Config {
@@ -1091,7 +1091,7 @@ index 6260c21f3..11b400bcb 100644
    /** Used to find native source files in directories */
    private def srcPatterns(path: Path, elems: String*): String = {
 diff --git a/tools/src/main/scala/scala/scalanative/build/ScalaNative.scala b/tools/src/main/scala/scala/scalanative/build/ScalaNative.scala
-index e58f58cc7..78536e678 100644
+index ee7b40abe..5ef211e6a 100644
 --- a/tools/src/main/scala/scala/scalanative/build/ScalaNative.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/ScalaNative.scala
 @@ -68,7 +68,22 @@ private[scalanative] object ScalaNative {
@@ -1136,7 +1136,7 @@ index e58f58cc7..78536e678 100644
    private def withReachabilityPostprocessing(
        config: Config,
        stage: String,
-@@ -300,7 +326,7 @@ private[scalanative] object ScalaNative {
+@@ -307,7 +333,7 @@ private[scalanative] object ScalaNative {
      log(s"\n${errors.size} errors found")
    }
  

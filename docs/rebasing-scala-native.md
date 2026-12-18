@@ -12,7 +12,6 @@ The patches are split by area, with disjoint file sets, so they are independent 
 
 | patch | contents |
 | --- | --- |
-| `0000-upstream-*` | open upstream PRs carried until they are merged (now #5707 lightweight locking and #5751 compact object headers); not written by the regen script |
 | `selfhost` | the few `nscplugin` hunks that only compile against scalino's self-hosted dotc; `01a` reverts it while sbt runs |
 | `nscplugin-tagging` | SMI / pointer tagging, enum-with-explicit-nulls |
 | `javalib` | zip file system provider, provider-generic `Files`, SMI boxes, ... |
@@ -36,9 +35,9 @@ do one merge instead:
    patched behaviour to the new place instead of keeping the old file.
 3. Build with `sbt` (revert the `selfhost` patch first, as `01a` does) and fix what 3.x/Scala Native changed.
 4. `build/tools/regen-scala-native-patches.py <clone> new-base merged patches` rewrites the series and checks
-   that applying it to `new-base` gives exactly `merged`. It deletes every `scala-native-*.patch` first: write
-   the carried upstream PRs again with `git diff --binary --no-renames <new upstream commit> new-base >
-   patches/scala-native-0000-upstream-<prs>.patch`.
+   that applying it to `new-base` gives exactly `merged`. It deletes every `scala-native-*.patch` first. If
+   `new-base` carries open upstream PRs, write them as `patches/scala-native-0000-upstream-<prs>.patch` with
+   `git diff --binary --no-renames <new upstream commit> new-base`; `build/00b-setup-vendor.sh` applies the series in name order.
 5. Bump `SCALA_NATIVE_REF`/`SCALA_NATIVE_VERSION` (`project/ScalaNativeBuildInfo.scala`'s `baseVersion`) in
    `versions.env`, and the values in `build/selfhost/ScalaNativeBuildInfo.scala`.
 

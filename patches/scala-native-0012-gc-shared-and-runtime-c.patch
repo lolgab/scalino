@@ -879,25 +879,41 @@ index 383430550..7cc9de4da 100644
      !defined(__ARM_DWARF_EH__) && !defined(__SEH__)
  #define _LIBUNWIND_ARM_EHABI
 diff --git a/nativelib/src/main/resources/scala-native/platform/posix/unwind.c b/nativelib/src/main/resources/scala-native/platform/posix/unwind.c
-index 9d11db3c6..72066cb4c 100644
+index b5eeab306..82d14ad81 100644
 --- a/nativelib/src/main/resources/scala-native/platform/posix/unwind.c
 +++ b/nativelib/src/main/resources/scala-native/platform/posix/unwind.c
-@@ -9,8 +9,13 @@
+@@ -9,7 +9,11 @@
  
  #include "../unwind.h"
  #include "libunwind/libunwind.h"
--#include <dlfcn.h>
- #include <string.h>
 +#if defined(__COSMOPOLITAN__)
-+#include <stdint.h>
 +#include <libc/runtime/symbols.internal.h>
 +#else
-+#include <dlfcn.h>
+ #include <dlfcn.h>
 +#endif
+ #include <stdatomic.h>
+ #include <stdbool.h>
+ #include <stdint.h>
+@@ -79,7 +83,8 @@ int scalanative_unw_reg_ip() { return UNW_REG_IP; }
+ size_t scalanative_unwind_sizeof_context() { return sizeof(unw_context_t); }
+ size_t scalanative_unwind_sizeof_cursor() { return sizeof(unw_cursor_t); }
  
- // Set in nativelib's scala-native.properties. Without it libunwind gives up on
- // a frame with a signed return address instead of authenticating it, which
-@@ -80,6 +85,27 @@ int scalanative_unwind_get_proc_name_by_ip(size_t ip, char *buffer,
+-#if !defined(__NetBSD__)
++// Cosmopolitan libc has no dladdr, see scalanative_unwind_get_proc_name_by_ip
++#if !defined(__NetBSD__) && !defined(__COSMOPOLITAN__)
+ static int dladdrName(const Dl_info *info, size_t ip, char *buffer,
+                       size_t length, size_t *offset) {
+     if (info->dli_sname == NULL) {
+@@ -176,7 +181,7 @@ static int moduleOffsetName(const Dl_info *info, size_t ip, char *buffer,
+     return 0;
+ }
+ #endif // SCALANATIVE_SYMBOL_TABLE
+-#endif // !__NetBSD__
++#endif // !__NetBSD__ && !__COSMOPOLITAN__
+ 
+ // Look up procedure name by instruction pointer address.
+ // This works without needing the cursor to be at the correct stack frame.
+@@ -185,6 +190,27 @@ int scalanative_unwind_get_proc_name_by_ip(size_t ip, char *buffer,
                                             size_t length, size_t *offset) {
  #ifdef __NetBSD__
      return UNW_EUNSPEC;
