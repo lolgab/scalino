@@ -304,20 +304,20 @@
 <span class="k">@main def</span> hello() = println(<span class="s">"Hello from native Scala!"</span>)
 
 <span class="p">$ </span>scalino Hello.scala
-Compiling project (Scala 3.10.1, Scala Native 0.5.13-SNAPSHOT)
-Compiled project (Scala 3.10.1, Scala Native 0.5.13-SNAPSHOT)
-<span class="d">[info] Linking (multithreadingEnabled=true) (1843 ms)</span>
-<span class="d">[info] Discovered 962 classes and 5966 methods after classloading</span>
-<span class="d">[info] Checking intermediate code (quick) (11 ms)</span>
-<span class="d">[info] Discovered 936 classes and 4470 methods after optimization</span>
-<span class="d">[info] Optimizing (debug mode) (1058 ms)</span>
-<span class="d">[info] Produced 51 object files (direct codegen)</span>
-<span class="d">[info] Generating intermediate code (2716 ms)</span>
-<span class="d">[info] Compiling to native code (2955 ms)</span>
+Compiling project (Scala 3.10.1, Scala Native 0.5.14-SNAPSHOT)
+Compiled project (Scala 3.10.1, Scala Native 0.5.14-SNAPSHOT)
+<span class="d">[info] Linking (multithreadingEnabled=true) (2059 ms)</span>
+<span class="d">[info] Discovered 1008 classes and 6439 methods after classloading</span>
+<span class="d">[info] Checking intermediate code (quick) (9 ms)</span>
+<span class="d">[info] Discovered 971 classes and 4723 methods after optimization</span>
+<span class="d">[info] Optimizing (debug mode) (713 ms)</span>
+<span class="d">[info] Produced 58 LLVM IR files</span>
+<span class="d">[info] Generating intermediate code (956 ms)</span>
+<span class="d">[info] Compiling to native code (1548 ms)</span>
 <span class="d">[info] Linking with [pthread, dl, m]</span>
-<span class="d">[info] Linking native code (immix gc, none lto) (451 ms)</span>
+<span class="d">[info] Linking native code (immix gc, none lto) (102 ms)</span>
 <span class="d">[info] Postprocessing (0 ms)</span>
-<span class="d">[info] Total (8682 ms)</span>
+<span class="d">[info] Total (5057 ms)</span>
 Hello from native Scala!
 <span class="p">$ </span><span class="cursor" aria-hidden="true"></span></pre>
   </div>
@@ -394,8 +394,8 @@ nix profile install 'github:lolgab/scalino?dir=packaging/nix'</pre>
   test(<span class="s">"fib(0) is 0"</span>):
     assertEquals(fib(0), BigInt(0))</pre>
 <pre class="term" data-play aria-label="Terminal session: scalino test"><span class="p">$ </span>scalino test .
-Compiling project (Scala 3.10.1, Scala Native 0.5.13-SNAPSHOT)
-Compiled project (Scala 3.10.1, Scala Native 0.5.13-SNAPSHOT)
+Compiling project (Scala 3.10.1, Scala Native 0.5.14-SNAPSHOT)
+Compiled project (Scala 3.10.1, Scala Native 0.5.14-SNAPSHOT)
 <span class="d">...</span>
 FibSuite:
   <span class="ok">+</span> fib(10) is 55 <span class="d">0.000s</span>
@@ -425,12 +425,12 @@ scalino: 2 passed, 0 failed, 0 errored, 0 skipped</pre>
     <div class="card rise" data-ui>
       <b><code>scalino-linkdriver</code></b>
       <table>
-        <tr><td>loaded</td><td>962 classes</td></tr>
-        <tr><td></td><td>5966 methods</td></tr>
-        <tr class="new"><td>kept</td><td>936 classes</td></tr>
-        <tr class="new"><td></td><td>4470 methods</td></tr>
-        <tr><td>link</td><td>1843 ms</td></tr>
-        <tr><td>optimize</td><td>1058 ms</td></tr>
+        <tr><td>loaded</td><td>1008 classes</td></tr>
+        <tr><td></td><td>6439 methods</td></tr>
+        <tr class="new"><td>kept</td><td>971 classes</td></tr>
+        <tr class="new"><td></td><td>4723 methods</td></tr>
+        <tr><td>link</td><td>2059 ms</td></tr>
+        <tr><td>optimize</td><td>713 ms</td></tr>
       </table>
     </div>
     <p class="clause">Then the linker keeps what the entry point can reach and optimizes it.</p>
@@ -440,24 +440,24 @@ scalino: 2 passed, 0 failed, 0 errored, 0 skipped</pre>
     <div class="card rise" data-ui>
       <b><code>scalino-linkdriver</code></b>
       <table>
-        <tr><td>NIR</td><td>4470 methods</td></tr>
-        <tr class="new"><td>object files</td><td>51</td></tr>
-        <tr><td>generate</td><td>2716 ms</td></tr>
-        <tr><td>compile</td><td>2955 ms</td></tr>
+        <tr><td>NIR</td><td>4723 methods</td></tr>
+        <tr class="new"><td>LLVM bitcode files</td><td>58</td></tr>
+        <tr><td>generate</td><td>956 ms</td></tr>
+        <tr><td>compile</td><td>1548 ms</td></tr>
       </table>
     </div>
-    <p class="clause">Then it calls libLLVM directly and writes object files. No <code>.ll</code> text on the way.</p>
+    <p class="clause">Then it writes LLVM bitcode, one file per package, for clang to compile in parallel.</p>
   </div>
   <div class="field">
     <div class="spacer"></div>
     <div class="card rise" data-ui>
       <b><code>clang</code></b>
       <table>
-        <tr><td>object files</td><td>51</td></tr>
-        <tr class="new"><td><code>hello</code></td><td>3.4 MB</td></tr>
+        <tr><td>object files</td><td>58</td></tr>
+        <tr class="new"><td><code>hello</code></td><td>4.4 MB</td></tr>
         <tr><td>format</td><td>Mach-O arm64</td></tr>
         <tr><td>links against</td><td>libSystem</td></tr>
-        <tr><td>link</td><td>451 ms</td></tr>
+        <tr><td>link</td><td>102 ms</td></tr>
       </table>
     </div>
     <p class="clause">Last, clang links them. The result is one executable and nothing else.</p>

@@ -1,5 +1,26 @@
+diff --git a/tools/src/main/scala/scala/scalanative/build/BooleanOption.scala b/tools/src/main/scala/scala/scalanative/build/BooleanOption.scala
+index 93b0d9c1a..30fb1cd02 100644
+--- a/tools/src/main/scala/scala/scalanative/build/BooleanOption.scala
++++ b/tools/src/main/scala/scala/scalanative/build/BooleanOption.scala
+@@ -1,13 +1,13 @@
+ package scala.scalanative.build
+ 
+-import java.util.Locale
+-
+ /** Boolean values of settings, environment variables and system properties. */
+ private[scalanative] object BooleanOption {
+ 
+   /** Parses 1, 0, true or false, ignoring case and surrounding spaces. */
+   def tryParse(value: String): Either[String, Boolean] =
+-    value.trim.toLowerCase(Locale.ROOT) match {
++    // Not `toLowerCase(Locale.ROOT)`: java.util.Locale does not exist on Scala
++    // Native, which the toolchain itself runs on (scalino-linkdriver)
++    value.trim.toLowerCase() match {
+       case "1" | "true"  => Right(true)
+       case "0" | "false" => Right(false)
+       case _             => Left(s"'$value' is not 1, 0, true or false")
 diff --git a/tools/src/main/scala/scala/scalanative/build/Build.scala b/tools/src/main/scala/scala/scalanative/build/Build.scala
-index d2cedcc0a..628781bb7 100644
+index 098a7ba9e..27c82d0cc 100644
 --- a/tools/src/main/scala/scala/scalanative/build/Build.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/Build.scala
 @@ -257,6 +257,7 @@ object Build {
@@ -9,10 +30,10 @@ index d2cedcc0a..628781bb7 100644
 +    // - the link-time environment variables that change the generated code
      // Since the NIR code is shipped in jars, we should be able to detect the changes in NIRs.
      // One thing we miss is, we cannot detect changes in c libraries somewhere in `/usr/lib`.
-     // - settings of the garbage collector in the environment of the build
-@@ -264,10 +265,31 @@ object Build {
-       config,
-       GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
+     // - settings of the garbage collector and unwind info in the environment of the build
+@@ -269,10 +270,32 @@ object Build {
+       Discover.compactUnwindOptOut,
+       scalanative.codegen.ClassReference.switches,
        config.classPath.map(getLastModifiedChild(_)),
 -      getLastModified(config.artifactPath)
 +      getLastModified(config.artifactPath),
@@ -35,7 +56,8 @@ index d2cedcc0a..628781bb7 100644
 +    "SCALANATIVE_INLINE_ALLOC",
 +    "SCALANATIVE_SITE_PROFILE",
 +    "SCALANATIVE_PGO_HOT_FACTOR",
-+    "SCALANATIVE_EA_X"
++    "SCALANATIVE_EA_X",
++    "SCALANATIVE_LAMBDA_SINGLETONS"
 +  )
 +  private def linkEnv: Seq[(String, Option[String])] =
 +    linkEnvNames.map(n => n -> sys.env.get(n))
@@ -43,7 +65,7 @@ index d2cedcc0a..628781bb7 100644
    /** Finds and compiles native libaries.
     *
     *  @param config
-@@ -345,10 +367,33 @@ object Build {
+@@ -355,8 +378,15 @@ object Build {
      // Fatal errors, e.g. StackOverflowErrors are not propagated by Futures
      // Use a helper promise to get notified about the underlying problem
      val promise = Promise[T]()
@@ -51,39 +73,69 @@ index d2cedcc0a..628781bb7 100644
 +    // memory-constrained CI runners where parallel clang invocations OOM.
 +    val poolSize = sys.env
 +      .get("SCALANATIVE_LINK_THREADS")
-+      .flatMap(v => scala.util.Try(v.trim.toInt).toOption)
++      .flatMap(_.trim.toIntOption)
 +      .filter(_ > 0)
 +      .getOrElse(Runtime.getRuntime().availableProcessors())
-+    // The pool threads run the optimizer, escape analysis and codegen, which
-+    // recurse deeply on big methods/call chains. The JVM-hosted driver runs
-+    // them with -Xss64m; a native pool thread would get the OS default
-+    // (512KB on macOS) and overflow on dotc-sized inputs. SCALANATIVE_LINK_STACK_MB
-+    // overrides the 64MB default.
-+    val stackBytes = sys.env
-+      .get("SCALANATIVE_LINK_STACK_MB")
-+      .flatMap(v => scala.util.Try(v.trim.toLong).toOption)
-+      .filter(_ > 0)
-+      .getOrElse(64L) * 1024L * 1024L
-+    val threadCount = new java.util.concurrent.atomic.AtomicInteger(0)
      val executor = Executors.newFixedThreadPool(
 -      Runtime.getRuntime().availableProcessors(),
 +      poolSize,
        (task: Runnable) => {
--        val thread = Executors.defaultThreadFactory().newThread(task)
-+        val thread = new Thread(
-+          null,
-+          task,
-+          s"scalanative-link-${threadCount.incrementAndGet()}",
-+          stackBytes
-+        )
+         val thread = BuildThreads.newThread(task)
          val defaultExceptionHandler = thread.getUncaughtExceptionHandler()
-         thread.setUncaughtExceptionHandler { (thread: Thread, ex: Throwable) =>
-           promise.tryFailure(ex)
+diff --git a/tools/src/main/scala/scala/scalanative/build/BuildThreads.scala b/tools/src/main/scala/scala/scalanative/build/BuildThreads.scala
+index fe672fc99..ebb845d57 100644
+--- a/tools/src/main/scala/scala/scalanative/build/BuildThreads.scala
++++ b/tools/src/main/scala/scala/scalanative/build/BuildThreads.scala
+@@ -9,7 +9,13 @@ import scala.concurrent.ExecutionContext
+  *  the program, deeper than the default stack of a JVM thread allows.
+  */
+ private[scalanative] object BuildThreads {
+-  final val StackSize = 32L * 1024 * 1024
++  // 64MB unless SCALANATIVE_LINK_STACK_MB says otherwise: the native-hosted
++  // linker of a dotc-sized program overflows 32MB
++  final val StackSize: Long = sys.env
++    .get("SCALANATIVE_LINK_STACK_MB")
++    .flatMap(_.trim.toLongOption)
++    .filter(_ > 0)
++    .getOrElse(64L) * 1024 * 1024
+ 
+   private val count = new AtomicInteger()
+ 
+diff --git a/tools/src/main/scala/scala/scalanative/build/Config.scala b/tools/src/main/scala/scala/scalanative/build/Config.scala
+index 5433a117c..11a1cfbf2 100644
+--- a/tools/src/main/scala/scala/scalanative/build/Config.scala
++++ b/tools/src/main/scala/scala/scalanative/build/Config.scala
+@@ -192,6 +192,25 @@ sealed trait Config {
+   private[scalanative] lazy val targetsCygwin: Boolean =
+     targets(Platform.isCygwin)("windows-cygnus")
+ 
++  /** Cosmopolitan libc (`x86_64-unknown-cosmo`, `aarch64-unknown-cosmo`): a
++   *  static ELF per architecture, which cosmo's `apelink` can join into one
++   *  executable for Linux, macOS, Windows and the BSDs. Its C code is compiled
++   *  against Cosmopolitan's headers, which the compile and linking options
++   *  must point to.
++   */
++  private[scalanative] lazy val targetsCosmopolitan: Boolean =
++    compilerConfig.targetTriple.exists(
++      TargetTriple.parse(_).os == TargetTriple.OS.Cosmo
++    )
++
++  /** The triple clang and LLVM are given. Cosmopolitan libc: Linux's, the ELF
++   *  platform its headers expect (they undefine `__linux__` themselves).
++   */
++  private[scalanative] lazy val llvmTargetTriple: Option[String] =
++    compilerConfig.targetTriple.map { t =>
++      if (targetsCosmopolitan) t.takeWhile(_ != '-') + "-unknown-linux" else t
++    }
++
+   private[scalanative] lazy val targetsLinux: Boolean =
+     targets(Platform.isLinux)("linux")
+ 
 diff --git a/tools/src/main/scala/scala/scalanative/build/Discover.scala b/tools/src/main/scala/scala/scalanative/build/Discover.scala
-index 7a1b9385a..564d47079 100644
+index bdd654022..c29f9d3b2 100644
 --- a/tools/src/main/scala/scala/scalanative/build/Discover.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/Discover.scala
-@@ -107,8 +107,11 @@ object Discover {
+@@ -113,8 +113,11 @@ object Discover {
     */
    def linkingOptions(): Seq[String] = {
      val llvmLibDirs =
@@ -97,60 +149,6 @@ index 7a1b9385a..564d47079 100644
  
      val libDirs =
        getenv("SCALANATIVE_LIB_DIRS")
-@@ -142,6 +145,53 @@ object Discover {
-   private def splitOptions(options: String): Seq[String] =
-     options.split("[\\s;]+").filter(_.nonEmpty).toSeq
- 
-+  /** Info needed to bind against libLLVM's C API directly (experimental
-+   *  direct codegen backend). See [[NativeConfig.useLLVMDirectCodeGen]].
-+   */
-+  private[scalanative] case class LLVMInfo(
-+      libDir: Path,
-+      majorVersion: Int
-+  )
-+
-+  /** Minimum LLVM version whose C API surface the experimental direct codegen
-+   *  backend is willing to call into. Chosen conservatively; widen only after
-+   *  verifying the relevant `LLVMBuildXxx`/`LLVMCreateTargetMachine` etc.
-+   *  signatures are stable back to a lower version.
-+   */
-+  private[scalanative] final val MinimumSupportedLLVMDirectCodeGenVersion = 13
-+
-+  /** Discover `libLLVM`'s lib directory and version via `llvm-config`, for
-+   *  the experimental direct codegen backend. Returns `None` (rather than
-+   *  throwing) when `llvm-config` isn't found or reports an unusable
-+   *  version, so callers can decide whether that's fatal. Cached per
-+   *  `NativeConfig`: CodeGen.scala's direct-codegen wiring calls this once
-+   *  per partition (dozens, for a real program) to decide whether to even
-+   *  attempt the direct path there, and re-shelling out to `llvm-config`
-+   *  that often would eat into the very link-time savings the feature is
-+   *  for.
-+   */
-+  private[scalanative] def discoverLibLLVM()(implicit
-+      config: NativeConfig
-+  ): Option[LLVMInfo] =
-+    cache("discover-libllvm")(_ => discoverLibLLVMUncached())
-+
-+  private def discoverLibLLVMUncached(): Option[LLVMInfo] =
-+    try {
-+      val libDirLines = Process(s"$llvmConfigCLI --libdir")
-+        .lineStream_!(silentLogger())
-+        .toList
-+      val versionLines = Process(s"$llvmConfigCLI --version")
-+        .lineStream_!(silentLogger())
-+        .toList
-+      for {
-+        libDirLine <- libDirLines.headOption
-+        versionLine <- versionLines.headOption
-+        major <- Try(versionLine.takeWhile(_.isDigit).toInt).toOption
-+      } yield LLVMInfo(Paths.get(libDirLine), major)
-+    } catch {
-+      case _: Exception => None
-+    }
-+
-   private case class ClangInfo(
-       majorVersion: Int,
-       fullVersion: String,
 diff --git a/tools/src/main/scala/scala/scalanative/build/IO.scala b/tools/src/main/scala/scala/scalanative/build/IO.scala
 index fbf4be30b..3cca78ea7 100644
 --- a/tools/src/main/scala/scala/scalanative/build/IO.scala
@@ -449,15 +447,16 @@ index fbf4be30b..3cca78ea7 100644
          }
  
 diff --git a/tools/src/main/scala/scala/scalanative/build/LLVM.scala b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
-index fb18291dc..9be97275e 100644
+index 0eb40e8d1..56779ba8b 100644
 --- a/tools/src/main/scala/scala/scalanative/build/LLVM.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
-@@ -1,11 +1,10 @@
+@@ -1,11 +1,11 @@
  package scala.scalanative
  package build
  
 -import java.io.{File, PrintWriter}
 +import java.io.{BufferedReader, File, InputStreamReader, PrintWriter}
++import java.nio.charset.StandardCharsets
  import java.nio.file.{Files, Path, Paths, StandardCopyOption}
  
  import scala.concurrent._
@@ -465,7 +464,7 @@ index fb18291dc..9be97275e 100644
  import scala.util.{Failure, Success, Try}
  
  import scala.scalanative.build.IO.RichPath
-@@ -35,6 +34,43 @@ private[scalanative] object LLVM {
+@@ -43,6 +43,43 @@ private[scalanative] object LLVM {
    /** List of source patterns used: ".c, .cpp, .S" */
    val srcExtensions = Seq(".c", cppExt, ".S")
  
@@ -509,51 +508,27 @@ index fb18291dc..9be97275e 100644
    /** Compile the given files to object files
     *
     *  @param config
-@@ -62,6 +98,17 @@ private[scalanative] object LLVM {
-     implicit val _config: Config = config
-     implicit val _analysis: ReachabilityAnalysis.Result = analysis
- 
-+    // EXPERIMENTAL (NativeConfig.useLLVMDirectCodeGen): a partition already
-+    // compiled straight to an object file by DirectCodeGen (CodeGen.scala)
-+    // arrives here already ending in `oExt` -- pass it through unchanged.
-+    // An `.ll` (or other source) path never does, since the normal path
-+    // below always derives its own output path by *appending* oExt. An early
-+    // `return` here (rather than wrapping the rest of the method in an
-+    // `else` block) deliberately leaves every line below byte-for-byte
-+    // unchanged, so it doesn't shift patches/scala-native-0001's own hunk
-+    // against this exact method out of the context it expects.
-+    if (path.abs.endsWith(oExt)) return Future.successful(path)
-+
-     val inpath = path.abs
-     val outpath = inpath + oExt
-     val objPath = Paths.get(outpath)
-@@ -98,13 +145,17 @@ private[scalanative] object LLVM {
-         if (config.compilerConfig.multithreadingSupport)
-           Seq("-DSCALANATIVE_MULTITHREADING_ENABLED")
-         else Nil
-+      val compactHeaders =
-+        if (config.compilerConfig.compactHeadersEnabled)
-+          Seq("-DSCALANATIVE_COMPACT_HEADERS")
-+        else Nil
-       val usingCppExceptions =
-         if (config.usingCppExceptions)
-           Seq("-DSCALANATIVE_USING_CPP_EXCEPTIONS")
-         else Nil
-       val allowTargetOverrrides =
-         config.compilerConfig.targetTriple.map(_ => s"-Wno-override-module")
--      multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides
-+      multithreadingEnabled ++ compactHeaders ++ usingCppExceptions ++ allowTargetOverrrides
-     }
-     val debugFlags = sourceLevelDebugFlags
- 
-@@ -113,14 +164,14 @@ private[scalanative] object LLVM {
+@@ -145,21 +182,91 @@ private[scalanative] object LLVM {
          target ++ langOptions ++ platformFlags ++ debugFlags ++
          configFlags ++ Seq("-fvisibility=hidden", opt) ++
-         Seq("-fomit-frame-pointer") ++
-+        (if (isLl) pgoIrFlags else Nil) ++
-         config.compileOptions
-     val compilec: Seq[String] =
-       Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
+         framePointerFlags ++
++        (if (isIR) pgoIrFlags else Nil) ++
+         config.compileOptions ++ fileOptions
+-    val compilec: Seq[String] =
+-      Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
++    // Cosmopolitan on x86_64: to assembly first, for cosmoTlsRewrite
++    val tlsAsm =
++      if (isIR || inpath.endsWith(".S") || !config.targetsCosmopolitan ||
++          !config.compilerConfig.targetTriple.exists(_.startsWith("x86_64")))
++        None
++      else Some((outpath + ".s", outpath + ".tls.s"))
++    val compilec: Seq[String] = tlsAsm match {
++      case None => Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
++      case Some((asm, _)) =>
++        // a call where %fs was read: no red zone, and no %fs-relative operands
++        Seq(compiler, "-S", inpath, "-o", asm) ++ flags ++
++          Seq("-mno-red-zone", "-mno-tls-direct-seg-refs")
++    }
  
      // compile
      config.logger.running(compilec)
@@ -563,7 +538,73 @@ index fb18291dc..9be97275e 100644
      if (result != 0) {
        throw new BuildException(s"Failed to compile ${inpath}")
      }
-@@ -162,7 +213,7 @@ private[scalanative] object LLVM {
++    tlsAsm.foreach { case (asm, fixed) =>
++      cosmoTlsRewrite(Paths.get(asm), Paths.get(fixed))
++      // the flags again, as tlscc does: its MD5 checksums warning is noise
++      val assemble = Seq(compiler, "-c", fixed, "-o", outpath) ++ flags ++
++        Seq("-Wno-unused-command-line-argument", "-Wa,--no-warn")
++      config.logger.running(assemble)
++      if (runProcess(assemble, workDir.toFile, config.logger) != 0)
++        throw new BuildException(s"Failed to assemble ${fixed}")
++      Files.deleteIfExists(Paths.get(asm))
++      Files.deleteIfExists(Paths.get(fixed))
++    }
++    if (config.targetsCosmopolitan && !isIR && !inpath.endsWith(".S"))
++      cosmoFixupObj(outpath)
+ 
+     objPath
+   }
+ 
++  /** What Cosmopolitan libc's `tlscc` (its x86_64 compiler wrapper) does to
++   *  the assembly it has clang write: each read of the thread pointer, `movq
++   *  %fs:0, %reg` or `addq %fs:0, %reg`, becomes a call to the libc function
++   *  that finds the thread's TLS on any OS (Cosmopolitan 5.0+ no longer patches
++   *  %fs uses at startup). The same exact-line table as its
++   *  tool/build/tlscc.c, done here rather than by running that APE: on Windows
++   *  it would name its temp files as paths the native clang it runs can't
++   *  open. Generated code has no thread-locals.
++   */
++  private def cosmoTlsRewrite(asm: Path, fixed: Path): Unit = {
++    val calls = (for {
++      (op, fn) <- Seq("movq" -> "get", "addq" -> "add")
++      reg <- Seq("rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp") ++
++        (8 to 15).map("r" + _)
++    } yield s"\t$op\t%fs:0, %$reg" -> s"\tcall\t__${fn}_tls_$reg").toMap
++    val out = new java.util.ArrayList[String]
++    Files
++      .readAllLines(asm, StandardCharsets.UTF_8)
++      .forEach(line => out.add(calls.getOrElse(line, line)))
++    Files.write(fixed, out, StandardCharsets.UTF_8)
++  }
++
++  /** Cosmopolitan libc's `fixupobj`, which its own compiler driver runs on
++   *  every object it compiles: among other things it rewrites thread-local
++   *  accesses for the TLS register Cosmopolitan uses on aarch64 (x28, not
++   *  tpidr_el0). Generated code has no thread-locals, so only C/C++ objects
++   *  need it. Its path comes in the `scalanative.cosmo.fixupobj` property,
++   *  set by the build driver that knows where Cosmopolitan's tools are. The
++   *  tool is an APE program: run through `sh` everywhere but on Windows.
++   */
++  private[scalanative] def cosmoFixupObj(path: String)(implicit
++      config: Config
++  ): Unit = {
++    val tool = Option(System.getProperty("scalanative.cosmo.fixupobj"))
++      .getOrElse(
++        throw new BuildException(
++          "targeting Cosmopolitan libc needs its fixupobj tool: set the scalanative.cosmo.fixupobj property"
++        )
++      )
++    val cmd =
++      if (Platform.isWindows) Seq(tool, path) else Seq("/bin/sh", tool, path)
++    config.logger.running(cmd)
++    if (runProcess(cmd, config.workDir.toFile, config.logger) != 0)
++      throw new BuildException(s"fixupobj failed on $path")
++  }
++
+   /** Links a collection of `.ll.o` files and the `.o` files from the
+    *  `nativelib`, other libaries, and the application project into the native
+    *  binary.
+@@ -194,7 +301,7 @@ private[scalanative] object LLVM {
          prepareArchiveCommand(objectsPaths)
      }
      // link
@@ -572,7 +613,7 @@ index fb18291dc..9be97275e 100644
      if (result != 0) {
        throw new BuildException(s"Failed to link ${buildPath}")
      }
-@@ -175,8 +226,11 @@ private[scalanative] object LLVM {
+@@ -207,8 +314,11 @@ private[scalanative] object LLVM {
     */
    def dsymutil(config: Config, path: Path): Unit =
      Discover.tryDiscover("dsymutil", "LLVM_BIN").flatMap { dsymutil =>
@@ -586,7 +627,7 @@ index fb18291dc..9be97275e 100644
        if (result != 0) {
          Failure(
            new BuildException(
-@@ -203,7 +257,16 @@ private[scalanative] object LLVM {
+@@ -278,7 +388,16 @@ private[scalanative] object LLVM {
      try {
        config.compilerConfig.buildTarget match {
          case BuildTarget.Application =>
@@ -604,7 +645,16 @@ index fb18291dc..9be97275e 100644
          case _: BuildTarget.Library => outPath
        }
      } catch {
-@@ -323,7 +386,7 @@ private[scalanative] object LLVM {
+@@ -309,6 +428,8 @@ private[scalanative] object LLVM {
+       val platformsLinks =
+         if (config.targetsWindows) Nil
+         else if (config.targetsOpenBSD) Seq("pthread")
++        // all in Cosmopolitan's libcosmo.a, which the linking options name
++        else if (config.targetsCosmopolitan) Nil
+         else if (config.targetsNetBSD) Seq("pthread", "m")
+         else Seq("pthread", "dl", "m")
+       platformsLinks ++ srclinks ++ gclinks
+@@ -397,7 +518,7 @@ private[scalanative] object LLVM {
  
      val command = Seq(compiler, s"@${configFile.getAbsolutePath()}")
      config.logger.running(command)
@@ -613,7 +663,7 @@ index fb18291dc..9be97275e 100644
    }
  
    private def prepareArchiveCommand(
-@@ -364,7 +427,7 @@ private[scalanative] object LLVM {
+@@ -438,7 +559,7 @@ private[scalanative] object LLVM {
        val command = Seq(ar.abs, "-M")
        config.logger.running(command)
  
@@ -622,7 +672,7 @@ index fb18291dc..9be97275e 100644
      }
  
      MRICompatibleAR match {
-@@ -372,7 +435,7 @@ private[scalanative] object LLVM {
+@@ -446,7 +567,7 @@ private[scalanative] object LLVM {
          val ar = Discover.discover("ar")
          val command = Seq(ar.abs, "rc", config.buildPath.abs) ++ stageFiles()
          config.logger.running(command)
@@ -631,7 +681,7 @@ index fb18291dc..9be97275e 100644
        case Some(path) => useMRIScript(path)
      }
    }
-@@ -414,7 +477,11 @@ private[scalanative] object LLVM {
+@@ -488,7 +609,11 @@ private[scalanative] object LLVM {
    @inline private def needsLinking(in: Seq[Path], out: Path): Boolean = {
      val inmax = in.map(_.toFile().lastModified()).max
      val outmax = out.toFile().lastModified()
@@ -643,18 +693,23 @@ index fb18291dc..9be97275e 100644
 +    inmax >= outmax
    }
  
-   /** DWARF debug sections embedded in the binary (PE or ELF), used by stack
-@@ -467,6 +534,35 @@ private[scalanative] object LLVM {
+   /* Without optimizations the backend reloads values at the start of a basic
+@@ -540,11 +665,39 @@ private[scalanative] object LLVM {
+     }
+ 
+   private def target(implicit config: Config): Seq[String] =
+-    config.compilerConfig.targetTriple match {
++    config.llvmTargetTriple match {
+       case Some(tt) => Seq("-target", tt)
        case None     => Seq("-Wno-override-module")
      }
  
-+  /** IR-level profile guided optimization of the textual `.ll` files, for
-+   *  links without direct codegen (the direct path runs the same passes itself,
-+   *  see DirectCodeGen). `SCALANATIVE_PGO_GEN=1` instruments every function
-+   *  (entry-first, like the direct path) -- the program must link the
-+   *  compiler-rt profile runtime; `SCALANATIVE_PGO_USE=<indexed .profdata>`
-+   *  annotates the IR with it. Only `.ll` files: the C/C++ runtime has no
-+   *  profile and is not instrumented.
++  /** IR-level profile guided optimization of the generated LLVM IR.
++   *  `SCALANATIVE_PGO_GEN=1` instruments every function (entry-first) -- the
++   *  program must link the compiler-rt profile runtime;
++   *  `SCALANATIVE_PGO_USE=<indexed .profdata>` annotates the IR with it. Only
++   *  the generated IR: the C/C++ runtime has no profile and is not
++   *  instrumented.
 +   */
 +  private lazy val pgoIrFlags: Seq[String] = {
 +    def env(name: String) = sys.env.get(name).filter(_.nonEmpty)
@@ -754,58 +809,13 @@ index cc6bb2fd8..01363ce2f 100644
  
  }
 diff --git a/tools/src/main/scala/scala/scalanative/build/NativeConfig.scala b/tools/src/main/scala/scala/scalanative/build/NativeConfig.scala
-index 68880581d..a81aba9b0 100644
+index a23f1c6d7..59329b957 100644
 --- a/tools/src/main/scala/scala/scalanative/build/NativeConfig.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/NativeConfig.scala
-@@ -74,6 +74,23 @@ sealed trait NativeConfig {
-   /** Shall we use the incremental compilation? */
-   def useIncrementalCompilation: Boolean
- 
-+  /** EXPERIMENTAL. Shall codegen call directly into libLLVM's C API to build
-+   *  the LLVM module in memory and emit object files, instead of writing
-+   *  textual `.ll` files and shelling out to `clang` to compile them?
-+   *
-+   *  Only takes effect when the toolchain itself is running as compiled
-+   *  Scala Native code (not on the JVM) and a compatible `libLLVM`/
-+   *  `llvm-config` is discoverable; otherwise this setting is ignored and the
-+   *  regular `.ll` + `clang` path is used. Partitions using features the
-+   *  direct backend does not yet support (exceptions, debug info, atomics)
-+   *  automatically fall back to the regular path.
-+   *
-+   *  Default `false`. This is an experimental, opt-in optimization to reduce
-+   *  the number of `clang` subprocesses spawned during linking; it may be
-+   *  enabled by default in the future once proven.
-+   */
-+  def useLLVMDirectCodeGen: Boolean
-+
-    // format: off
-   /** Shall be compiled with multithreading support.
-    *
-@@ -113,6 +130,40 @@ sealed trait NativeConfig {
+@@ -120,6 +120,19 @@ sealed trait NativeConfig {
    private[scalanative] def multithreadingSupport: Boolean =
      multithreading.getOrElse(true)
  
-+  /** Use compact object headers: the header is a 32 bit word, the offset of
-+   *  the RTTI in the RTTI space with the lock state (lightweight locking) in
-+   *  its 2 lowest bits, instead of an RTTI pointer and a lock word, so object
-+   *  headers are 4 bytes instead of 16 (arrays keep 16). On by default, but
-+   *  only takes effect for multithreaded 64-bit targets using the Immix GC
-+   *  (single-threaded programs have no lock word anyway), see
-+   *  [[compactHeadersEnabled]].
-+   */
-+  def compactHeaders: Boolean
-+
-+  /** Whether compact object headers are actually used for this configuration.
-+   */
-+  private[scalanative] def compactHeadersEnabled: Boolean =
-+    compactHeaders && multithreadingSupport && !is32BitPlatform &&
-+      gc == GC.Immix
-+
-+  /** EXPERIMENTAL. Create a new config with given compactHeaders value. See
-+   *  [[compactHeaders]].
-+   */
-+  def withCompactHeaders(value: Boolean): NativeConfig
-+
 +  /** EXPERIMENTAL, commix GC only. Keep mutator threads fully paused through
 +   *  the parallel sweep phase instead of resuming them as soon as marking
 +   *  finishes (commix's normal behavior). Commix's marking phase is already
@@ -822,18 +832,7 @@ index 68880581d..a81aba9b0 100644
    /** Map of user defined properties resolved at linktime */
    def linktimeProperties: NativeConfig.LinktimeProperites
  
-@@ -279,12 +330,22 @@ sealed trait NativeConfig {
-   /** Create a new config with given incrementalCompilation value */
-   def withIncrementalCompilation(value: Boolean): NativeConfig
- 
-+  /** EXPERIMENTAL. Create a new config with given useLLVMDirectCodeGen value.
-+   *  See [[useLLVMDirectCodeGen]].
-+   */
-+  def withLLVMDirectCodeGen(value: Boolean): NativeConfig
-+
-   /** Create a new config with support for multithreading */
-   def withMultithreading(enabled: Boolean): NativeConfig
- 
+@@ -311,6 +324,11 @@ sealed trait NativeConfig {
    /** Create a new config with support for multithreading */
    def withMultithreading(defined: Option[Boolean]): NativeConfig
  
@@ -845,42 +844,23 @@ index 68880581d..a81aba9b0 100644
    /** Create a new config with given linktime properites */
    final def withLinktimeProperties(
        value: NativeConfig.LinktimeProperites
-@@ -363,7 +424,10 @@ object NativeConfig {
-       linkStubs = false,
-       optimize = true,
+@@ -400,6 +418,7 @@ object NativeConfig {
        useIncrementalCompilation = true,
-+      useLLVMDirectCodeGen = false,
-+      compactHeaders = true,
+       emitTextualIR = false,
        multithreading = None, // detect
 +      gcStwSweep = false,
        linktimeProperties = Map.empty,
        embedResources = false,
        resourceIncludePatterns = Seq("**"),
-@@ -396,7 +460,10 @@ object NativeConfig {
-       linkStubs: Boolean,
-       optimize: Boolean,
+@@ -434,6 +453,7 @@ object NativeConfig {
        useIncrementalCompilation: Boolean,
-+      useLLVMDirectCodeGen: Boolean,
-+      compactHeaders: Boolean,
+       emitTextualIR: Boolean,
        multithreading: Option[Boolean],
 +      gcStwSweep: Boolean,
        linktimeProperties: LinktimeProperites,
        embedResources: Boolean,
        resourceIncludePatterns: Seq[String],
-@@ -480,12 +547,22 @@ object NativeConfig {
-     override def withIncrementalCompilation(value: Boolean): NativeConfig =
-       copy(useIncrementalCompilation = value)
- 
-+    override def withLLVMDirectCodeGen(value: Boolean): NativeConfig =
-+      copy(useLLVMDirectCodeGen = value)
-+
-+    override def withCompactHeaders(value: Boolean): NativeConfig =
-+      copy(compactHeaders = value)
-+
-+
-     def withMultithreading(enabled: Boolean): NativeConfig =
-       copy(multithreading = Some(enabled))
- 
+@@ -526,6 +546,9 @@ object NativeConfig {
      def withMultithreading(defined: Option[Boolean]): NativeConfig =
        copy(multithreading = defined)
  
@@ -890,19 +870,16 @@ index 68880581d..a81aba9b0 100644
      def withLinktimeProperties(
          update: Mapping[LinktimeProperites]
      ): NativeConfig = {
-@@ -574,7 +651,10 @@ object NativeConfig {
-           | - linkStubs:               $linkStubs
-           | - optimize                 $optimize
+@@ -616,6 +639,7 @@ object NativeConfig {
            | - incrementalCompilation:  $useIncrementalCompilation
-+          | - useLLVMDirectCodeGen:    $useLLVMDirectCodeGen
-+          | - compactHeaders:          $compactHeaders
+           | - emitTextualIR:           $emitTextualIR
            | - multithreading           ${multithreading.getOrElse("detect")}
 +          | - gcStwSweep:              $gcStwSweep
            | - linktimeProperties:      ${showMap(linktimeProperties)}
            | - embedResources:          $embedResources
            | - resourceIncludePatterns: ${showSeq(resourceIncludePatterns)}
 diff --git a/tools/src/main/scala/scala/scalanative/build/NativeLib.scala b/tools/src/main/scala/scala/scalanative/build/NativeLib.scala
-index 2726bdf94..bc60b88fd 100644
+index 6260c21f3..11b400bcb 100644
 --- a/tools/src/main/scala/scala/scalanative/build/NativeLib.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/NativeLib.scala
 @@ -22,6 +22,34 @@ private[scalanative] object NativeLib {
@@ -946,10 +923,10 @@ index 2726bdf94..bc60b88fd 100644
      val destPath = unpackNativeCode(nativeLib)
 -    val paths = findNativePaths(destPath)
 +    val paths = findNativePaths(nativeLib, destPath)
-     val projConfig = configureNativeLibrary(config, analysis, destPath)
-     /* `projConfig` extends the user's config with flags derived from the
-      * linked program (e.g. `@define`s) and the environment, so it is
-@@ -171,7 +199,9 @@ private[scalanative] object NativeLib {
+     val nativeCodePath = destPath.resolve(nativeCodeDir)
+     val descriptor = loadDescriptor(nativeCodePath)
+     val projConfig =
+@@ -188,7 +216,9 @@ private[scalanative] object NativeLib {
            if (config.compilerConfig.gc != GC.boehm) None
            else Some("-DSCALANATIVE_GC_STOPS_THREADS_ANYWHERE"),
            if (!config.useTrapBasedGCYieldPoints) None
@@ -960,7 +937,7 @@ index 2726bdf94..bc60b88fd 100644
          ).flatten ++
            GarbageCollectorConfig.Settings
              .resolve(config.compilerConfig)
-@@ -233,10 +263,12 @@ private[scalanative] object NativeLib {
+@@ -250,10 +280,12 @@ private[scalanative] object NativeLib {
      if (Build.userConfigHasChanged(config))
        IO.deleteRecursive(nativeCodeDir)
  
@@ -974,7 +951,7 @@ index 2726bdf94..bc60b88fd 100644
  
      val extractPaths =
        for ((path, index) <- nativeLibPaths.zipWithIndex) yield {
-@@ -276,9 +308,19 @@ private[scalanative] object NativeLib {
+@@ -293,9 +325,19 @@ private[scalanative] object NativeLib {
     *  @return
     *    All file paths to compile
     */
@@ -997,7 +974,7 @@ index 2726bdf94..bc60b88fd 100644
    }
  
    /** The linker uses the VirtualDirectory which is sensitive to empty
-@@ -333,18 +375,41 @@ private[scalanative] object NativeLib {
+@@ -350,18 +392,41 @@ private[scalanative] object NativeLib {
        IO.unzip(source, target)
      }
  
@@ -1050,7 +1027,7 @@ index 2726bdf94..bc60b88fd 100644
      target
    }
  
-@@ -409,11 +474,58 @@ private[scalanative] object NativeLib {
+@@ -426,11 +491,58 @@ private[scalanative] object NativeLib {
        case false => None
      }
  
@@ -1114,14 +1091,14 @@ index 2726bdf94..bc60b88fd 100644
    /** Used to find native source files in directories */
    private def srcPatterns(path: Path, elems: String*): String = {
 diff --git a/tools/src/main/scala/scala/scalanative/build/ScalaNative.scala b/tools/src/main/scala/scala/scalanative/build/ScalaNative.scala
-index 51607936e..840becc55 100644
+index e58f58cc7..78536e678 100644
 --- a/tools/src/main/scala/scala/scalanative/build/ScalaNative.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/ScalaNative.scala
-@@ -66,7 +66,22 @@ private[scalanative] object ScalaNative {
-         ) {
+@@ -68,7 +68,22 @@ private[scalanative] object ScalaNative {
+           val entries = analysis.entries
            Interflow
              .optimize(config, analysis)
--            .map(Link(config, analysis.entries, _))
+-            .map(Link(config, entries, _))
 +            .map { defns =>
 +              if (sys.env.contains("SCALANATIVE_ESCAPE_REPORT"))
 +                config.logger.time("Escape analysis report") {
@@ -1136,12 +1113,12 @@ index 51607936e..840becc55 100644
 +                  }
 +                else defns
 +              if (sys.env.contains("SCALANATIVE_STACK_EXIT")) sys.exit(0)
-+              Link(config, analysis.entries, finalDefns)
++              Link(config, entries, finalDefns)
 +            }
          }
        }
      else {
-@@ -75,6 +90,17 @@ private[scalanative] object ScalaNative {
+@@ -77,6 +92,17 @@ private[scalanative] object ScalaNative {
      }
    }
  
@@ -1159,30 +1136,7 @@ index 51607936e..840becc55 100644
    private def withReachabilityPostprocessing(
        config: Config,
        stage: String,
-@@ -220,7 +246,21 @@ private[scalanative] object ScalaNative {
-         .flatMap(Future.sequence(_))
-         .andThen {
-           case Success(paths) =>
--            config.logger.info(s"Produced ${paths.length} LLVM IR files")
-+            // useLLVMDirectCodeGen (CodeGen.scala) makes some/all of these
-+            // straight-to-object-file, not the old always-.ll path -- report
-+            // what was actually produced instead of a hardcoded "LLVM IR
-+            // files" that's wrong (0 of them) once direct codegen covers a
-+            // whole build.
-+            val llCount = paths.count(_.toString.endsWith(".ll"))
-+            val objCount = paths.length - llCount
-+            val message =
-+              if (llCount == 0)
-+                s"Produced ${paths.length} object files (direct codegen)"
-+              else if (objCount == 0)
-+                s"Produced ${paths.length} LLVM IR files"
-+              else
-+                s"Produced $objCount object files (direct codegen) and $llCount LLVM IR files"
-+            config.logger.info(message)
-         }
-     }
-     codeGen
-@@ -298,7 +338,7 @@ private[scalanative] object ScalaNative {
+@@ -300,7 +326,7 @@ private[scalanative] object ScalaNative {
      log(s"\n${errors.size} errors found")
    }
  
@@ -1191,33 +1145,27 @@ index 51607936e..840becc55 100644
      if (config.dump) {
        config.logger.time(s"Dumping intermediate code ($phase)") {
          val path = config.workDir.resolve(phase + ".hnir")
-diff --git a/tools/src/main/scala/scala/scalanative/build/Validator.scala b/tools/src/main/scala/scala/scalanative/build/Validator.scala
-index 7ba4452cc..68d8f6590 100644
---- a/tools/src/main/scala/scala/scalanative/build/Validator.scala
-+++ b/tools/src/main/scala/scala/scalanative/build/Validator.scala
-@@ -83,6 +83,22 @@ private[build] object Validator {
-         s"the path can be found using `xcrun --sdk $sdk --show-sdk-path`"
-     )
+diff --git a/tools/src/main/scala/scala/scalanative/build/TargetTriple.scala b/tools/src/main/scala/scala/scalanative/build/TargetTriple.scala
+index 68b6a0c11..16a098bd8 100644
+--- a/tools/src/main/scala/scala/scalanative/build/TargetTriple.scala
++++ b/tools/src/main/scala/scala/scalanative/build/TargetTriple.scala
+@@ -355,6 +355,8 @@ private[scalanative] object TargetTriple {
+       case os if os.startsWith("emscripten")  => Emscripten
+       case os if os.startsWith("shadermodel") => ShaderModel
+       case os if os.startsWith("liteos")      => LiteOS
++      // Not an LLVM OS: Cosmopolitan libc, see Config.targetsCosmopolitan
++      case os if os.startsWith("cosmo")       => Cosmo
+       case _                                  => Unknown
+     }
  
-+    // Only warn about the one gap left that's actually still true: this
-+    // backend calls directly into libLLVM's C API, which requires the
-+    // toolchain itself to be running as compiled Scala Native code (not
-+    // plain JVM-hosted tools) with a discoverable, compatible libLLVM --
-+    // there, it silently has no effect at all (CodeGen.scala keeps using the
-+    // regular .ll + clang path). Exceptions/debug info/atomics/multithreading
-+    // are all supported now (Phase 3); the remaining per-definition fallback
-+    // (an `if` whose two branches target the same block with different
-+    // phi args, a rare shape) doesn't warrant a standing warning.
-+    if (c.useLLVMDirectCodeGen && Platform.isJVM)
-+      warn(
-+        "useLLVMDirectCodeGen has no effect on a plain JVM-hosted toolchain " +
-+          "(it calls directly into libLLVM's C API, which requires the toolchain " +
-+          "itself to be compiled Scala Native code); the regular .ll + clang path is used instead."
-+      )
-+
-     issues.result() match {
-       case Nil    => config
-       case issues =>
+@@ -371,6 +373,7 @@ private[scalanative] object TargetTriple {
+     final val DriverKit = "driverkit"
+     final val ELFIAMCU = "elfiamcu"
+     final val Emscripten = "emscripten"
++    final val Cosmo = "cosmo"
+     final val FreeBSD = "freebsd"
+     final val Fuchsia = "fuchsia"
+     final val Haiku = "haiku"
 diff --git a/tools/src/test/scala/scala/scalanative/optimizer/InliningTest.scala b/tools/src/test/scala/scala/scalanative/optimizer/InliningTest.scala
 index d0137c97e..2b5d849f3 100644
 --- a/tools/src/test/scala/scala/scalanative/optimizer/InliningTest.scala
@@ -1281,7 +1229,7 @@ index 620fce857..a55f8b077 100644
            "named vals",
            Seq("a", "b", "myTmp"),
 diff --git a/tools/src/test/scala/scala/scalanative/optimizer/LocalNamesTest.scala b/tools/src/test/scala/scala/scalanative/optimizer/LocalNamesTest.scala
-index 0d3fcc48a..ad4f3ea67 100644
+index 30184e2e8..06592315b 100644
 --- a/tools/src/test/scala/scala/scalanative/optimizer/LocalNamesTest.scala
 +++ b/tools/src/test/scala/scala/scalanative/optimizer/LocalNamesTest.scala
 @@ -79,7 +79,7 @@ class LocalNamesTest extends OptimizerSpec {
@@ -1293,8 +1241,8 @@ index 0d3fcc48a..ad4f3ea67 100644
        afterLowering(config, result)(checkLocalNames)
    }
  
-@@ -242,7 +242,7 @@ class LocalNamesTest extends OptimizerSpec {
-               Seq("buffer", "addr", "rawptr", "toPtr", "fromPtr", "size")
+@@ -256,7 +256,7 @@ class LocalNamesTest extends OptimizerSpec {
+               )
              assertDistinct(lets.values.toSeq.filterNot(filteredOut.contains))
            }
 -      checkLocalNames(result.defns, beforeLowering = true)
@@ -1302,7 +1250,7 @@ index 0d3fcc48a..ad4f3ea67 100644
        afterLowering(config, result) {
          checkLocalNames(_, beforeLowering = false)
        }
-@@ -306,7 +306,7 @@ class LocalNamesTest extends OptimizerSpec {
+@@ -320,7 +320,7 @@ class LocalNamesTest extends OptimizerSpec {
                }
                .getOrElse(fail("not found label with expected params"))
            }
@@ -1311,7 +1259,7 @@ index 0d3fcc48a..ad4f3ea67 100644
    }
  
    @Test def inlinedNames(): Unit = optimize(
-@@ -356,7 +356,7 @@ class LocalNamesTest extends OptimizerSpec {
+@@ -370,7 +370,7 @@ class LocalNamesTest extends OptimizerSpec {
                defn.debugInfo.localNames.values
              )
            }
@@ -1320,7 +1268,7 @@ index 0d3fcc48a..ad4f3ea67 100644
    }
  
    @Test def inlinedNames2(): Unit = optimize(
-@@ -406,7 +406,7 @@ class LocalNamesTest extends OptimizerSpec {
+@@ -420,7 +420,7 @@ class LocalNamesTest extends OptimizerSpec {
                defn.debugInfo.localNames.values
              )
            }
@@ -1329,7 +1277,7 @@ index 0d3fcc48a..ad4f3ea67 100644
    }
  
    @Test def polyInlinedNames(): Unit = optimize(
-@@ -453,7 +453,7 @@ class LocalNamesTest extends OptimizerSpec {
+@@ -467,7 +467,7 @@ class LocalNamesTest extends OptimizerSpec {
                defn.debugInfo.localNames.values
              )
            }
@@ -1524,7 +1472,7 @@ index d3d4939cf..4f599d2f7 100644
              case nir.Inst.Let(id, nir.Op.Stackalloc(_, _), _) => id
            }
 diff --git a/tools/src/test/scala/scala/scalanative/optimizer/package.scala b/tools/src/test/scala/scala/scalanative/optimizer/package.scala
-index 3882202c0..1ab554649 100644
+index f337b0955..0e4489308 100644
 --- a/tools/src/test/scala/scala/scalanative/optimizer/package.scala
 +++ b/tools/src/test/scala/scala/scalanative/optimizer/package.scala
 @@ -111,7 +111,7 @@ package object optimizer {

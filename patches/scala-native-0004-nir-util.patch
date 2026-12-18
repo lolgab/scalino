@@ -1,140 +1,3 @@
-diff --git a/nir/src/main/scala/scala/scalanative/nir/ControlFlow.scala b/nir/src/main/scala/scala/scalanative/nir/ControlFlow.scala
-index c56002854..11cb72692 100644
---- a/nir/src/main/scala/scala/scalanative/nir/ControlFlow.scala
-+++ b/nir/src/main/scala/scala/scalanative/nir/ControlFlow.scala
-@@ -20,8 +20,12 @@ private[scalanative] object ControlFlow {
-       insts: Seq[Inst],
-       isEntry: Boolean
-   )(implicit val pos: SourcePosition) {
--    val inEdges = mutable.UnrolledBuffer.empty[Edge]
--    val outEdges = mutable.UnrolledBuffer.empty[Edge]
-+    // ArrayBuffer, not UnrolledBuffer: a block has one or two edges each
-+    // way, and an empty UnrolledBuffer is a ClassTag, the buffer, a node and
-+    // a 32-slot array (built reflectively). Graphs are built per function by
-+    // UseDef, Opt.removeDeadBlocks and LinktimeValueResolver.
-+    val inEdges = new mutable.ArrayBuffer[Edge](2)
-+    val outEdges = new mutable.ArrayBuffer[Edge](2)
- 
-     lazy val splitCount: Int = {
-       var count = 0
-@@ -43,29 +47,60 @@ private[scalanative] object ControlFlow {
-   final class Graph(
-       val entry: Block,
-       val all: Seq[Block],
--      val find: mutable.Map[Local, Block]
--  )
-+      blocksById: mutable.LongMap[Block]
-+  ) {
-+
-+    // `find` is public API (mutable.Map[Local, Block], used well beyond this
-+    // file) but DirectCodeGen -- the hot path -- never touches it, only the
-+    // legacy Lower.scala backend does. Building it eagerly meant boxing every
-+    // block id/Local/Tuple2 on every Graph construction for nothing on the
-+    // hot path. Lazy + built once from the unboxed LongMap on first access.
-+    lazy val find: mutable.Map[Local, Block] = {
-+      val m = mutable.Map.empty[Local, Block]
-+      blocksById.foreach { case (id, b) => m(Local(id)) = b }
-+      m
-+    }
-+  }
- 
-   object Graph {
-     def apply(insts: Seq[Inst]): Graph = {
-       assert(insts.nonEmpty)
- 
--      val locations = {
--        val entries = mutable.Map.empty[Local, (Int, Inst.Label)]
-+      // Single linear pass: for every label, record its start index and the
-+      // index of the terminating control-flow instruction that closes its
-+      // body. Doing this once avoids re-scanning `insts` with `indexWhere`
-+      // for every block, which made Graph construction O(n^2) on large
-+      // generated functions.
-+      //
-+      // Keyed by the raw Long id (mutable.LongMap), not by Local itself: a
-+      // generic mutable.Map[Local, _] boxes every Local (an AnyVal wrapping
-+      // a Long) on every insert/lookup, which shows up as its own hot
-+      // allocation site (ControlFlow$Graph$$anon$1.applyOrElse et al.) once
-+      // the O(n^2) rescan above is fixed and this becomes the dominant cost
-+      // on large generated functions. LongMap has no such boxing.
-+      val locations = mutable.LongMap.empty[(Int, Inst.Label)]
-+      val blockEnd = mutable.LongMap.empty[Int]
-+      locally {
-         var i = 0
-+        var pendingLabel: Long = -1L
-+        var hasPending = false
-         insts.foreach { inst =>
-           inst match {
--            case inst: Inst.Label => entries(inst.id) = (i, inst)
--            case _                => ()
-+            case inst: Inst.Label =>
-+              locations(inst.id.id) = (i, inst)
-+              pendingLabel = inst.id.id
-+              hasPending = true
-+            case _: Inst.Cf if hasPending =>
-+              blockEnd(pendingLabel) = i
-+              hasPending = false
-+            case _ => ()
-           }
- 
-           i += 1
-         }
--
--        entries
-       }
- 
--      val blocks = mutable.Map.empty[Local, Block]
-+      val blocks = mutable.LongMap.empty[Block]
-       var todo = List.empty[Block]
- 
-       def edge(from: Block, to: Block, next: Next) = {
-@@ -76,16 +111,13 @@ private[scalanative] object ControlFlow {
- 
-       def block(local: Local)(implicit pos: SourcePosition): Block =
-         blocks.getOrElseUpdate(
--          local, {
--            val (k, Inst.Label(n, params)) = locations(local)
-+          local.id, {
-+            val (k, Inst.Label(n, params)) = locations(local.id)
- 
-             // copy all instruction up until and including
-             // first control-flow instruction after the label
-             val firstInst = k + 1
--            val body = insts.slice(
--              firstInst,
--              insts.indexWhere(_.isInstanceOf[Inst.Cf], from = firstInst) + 1
--            )
-+            val body = insts.slice(firstInst, blockEnd(local.id) + 1)
- 
-             val block = Block(n, params, body, isEntry = k == 0)
-             todo ::= block
-@@ -132,21 +164,19 @@ private[scalanative] object ControlFlow {
- 
-       val entryInst = insts.head.asInstanceOf[Inst.Label]
-       val entry = block(entryInst.id)(entryInst.pos)
--      val visited = mutable.Set.empty[Local]
- 
-+      // No separate "visited" set needed: `block()` only ever pushes a given
-+      // local onto `todo` the FIRST time it's discovered (getOrElseUpdate),
-+      // so every element popped here is visited exactly once already.
-       while (todo.nonEmpty) {
-         val block = todo.head
-         todo = todo.tail
--        val id = block.id
--        if (!visited(id)) {
--          visited += id
--          visit(block)
--        }
-+        visit(block)
-       }
- 
-       val all = insts.collect {
--        case Inst.Label(id, _) if visited.contains(id) =>
--          blocks(id)
-+        case Inst.Label(id, _) if blocks.contains(id.id) =>
-+          blocks(id.id)
-       }
- 
-       new Graph(entry, all, blocks)
 diff --git a/nir/src/main/scala/scala/scalanative/nir/Global.scala b/nir/src/main/scala/scala/scalanative/nir/Global.scala
 index 756768084..582fbe9c0 100644
 --- a/nir/src/main/scala/scala/scalanative/nir/Global.scala
@@ -157,50 +20,8 @@ index 756768084..582fbe9c0 100644
  
    /** Returns the owner of `this`. */
    def top: Global.Top
-diff --git a/nir/src/main/scala/scala/scalanative/nir/InstructionBuilder.scala b/nir/src/main/scala/scala/scalanative/nir/InstructionBuilder.scala
-index 40d880898..e820215c6 100644
---- a/nir/src/main/scala/scala/scalanative/nir/InstructionBuilder.scala
-+++ b/nir/src/main/scala/scala/scalanative/nir/InstructionBuilder.scala
-@@ -6,7 +6,9 @@ import scala.collection.mutable
- /** A class to build sequences of NIR instructions. */
- class InstructionBuilder(implicit fresh: Fresh) {
- 
--  private val buffer = mutable.UnrolledBuffer.empty[Inst]
-+  // ArrayBuffer, not UnrolledBuffer: one builder per Interflow state/block,
-+  // and an UnrolledBuffer is three objects before the first instruction.
-+  private val buffer = new mutable.ArrayBuffer[Inst](4)
-   def +=(inst: Inst): Unit = buffer += inst
-   def ++=(insts: Seq[Inst]): Unit = buffer ++= insts
-   def ++=(other: InstructionBuilder): Unit = buffer ++= other.buffer
-diff --git a/nir/src/main/scala/scala/scalanative/nir/Insts.scala b/nir/src/main/scala/scala/scalanative/nir/Insts.scala
-index 586605fbd..322ef03a6 100644
---- a/nir/src/main/scala/scala/scalanative/nir/Insts.scala
-+++ b/nir/src/main/scala/scala/scalanative/nir/Insts.scala
-@@ -1,7 +1,13 @@
- package scala.scalanative
- package nir
- 
-+import scala.annotation.nowarn
-+import scala.util.hashing.MurmurHash3
-+
- sealed abstract class Inst extends Positioned {
-+  self: Product =>
-+  override lazy val hashCode = MurmurHash3.productHash(self): @nowarn
-+
-   final def show: String = nir.Show(this)
- }
- 
-@@ -22,7 +28,7 @@ object Inst {
-       Let(fresh(), op, unwind)
-   }
- 
--  sealed abstract class Cf extends Inst
-+  sealed abstract class Cf extends Inst with Product
-   final case class Ret(value: Val)(implicit val pos: SourcePosition) extends Cf
-   final case class Jump(next: Next)(implicit val pos: SourcePosition) extends Cf
-   final case class If(value: Val, thenp: Next, elsep: Next)(implicit
 diff --git a/nir/src/main/scala/scala/scalanative/nir/Show.scala b/nir/src/main/scala/scala/scalanative/nir/Show.scala
-index 69f98b072..965079878 100644
+index 07d3da139..a81d8bab5 100644
 --- a/nir/src/main/scala/scala/scalanative/nir/Show.scala
 +++ b/nir/src/main/scala/scala/scalanative/nir/Show.scala
 @@ -11,6 +11,9 @@ import scalanative.util.{ShowBuilder, unreachable}
@@ -222,16 +43,14 @@ index 69f98b072..965079878 100644
      val pw = new java.io.PrintWriter(fileName)
  
      try {
-@@ -738,7 +741,7 @@ object Show {
+@@ -738,29 +741,29 @@ object Show {
      }
  
      private def escapeNewLine(s: String): String =
 -      """([^\\]|^)\n""".r.replaceAllIn(
 +      newLineRegex.replaceAllIn(
          s,
-         _.matched.toSeq match {
-           case Seq(sngl)     => raw"\\n"
-@@ -748,23 +751,23 @@ object Show {
+         m => scala.util.matching.Regex.quoteReplacement(m.group(1)) + raw"\\n"
        )
  
      private def escapeQuotes(s: String): String = {
@@ -298,7 +117,7 @@ index 410d0e20e..ca689774f 100644
  object NIRSource {
    object None extends NIRSource(null, null) {
 diff --git a/nir/src/main/scala/scala/scalanative/nir/Types.scala b/nir/src/main/scala/scala/scalanative/nir/Types.scala
-index 7d4d46c87..baaeefc53 100644
+index 7d4d46c87..ee7f92b8d 100644
 --- a/nir/src/main/scala/scala/scalanative/nir/Types.scala
 +++ b/nir/src/main/scala/scala/scalanative/nir/Types.scala
 @@ -1,9 +1,14 @@
@@ -343,7 +162,7 @@ index 7d4d46c87..baaeefc53 100644
    case object Vararg extends SpecialKind
    case object Nothing extends SpecialKind
    case object Virtual extends SpecialKind
-@@ -236,6 +241,189 @@ object Type {
+@@ -236,6 +241,233 @@ object Type {
    def isUnsignedType(ty: Type): Boolean =
      unsigned.values.contains(normalize(ty))
  
@@ -352,7 +171,8 @@ index 7d4d46c87..baaeefc53 100644
 +   *  Single source of truth for the tagged-pointer encoding used to box
 +   *  `Boolean`/`Byte`/`Short`/`Char`/`Int`/`Float` inline into the pointer
 +   *  word itself on 64-bit targets, instead of allocating a real
-+   *  `java.lang.X` heap object. Consumed by `codegen.Lower` (box/unbox,
++   *  `java.lang.X` heap object. `Long` is tagged only when its value fits
++   *  the 58-bit payload (`fitsLong`); a bigger one stays a real object. Consumed by `codegen.Lower` (box/unbox,
 +   *  virtual dispatch, `isInstanceOf`/`asInstanceOf`) and mirrored (by
 +   *  value, not by reference - different compilation universe) in the
 +   *  runtime-side helpers under `nativelib` and in the GC's `Marker.c`.
@@ -360,10 +180,11 @@ index 7d4d46c87..baaeefc53 100644
 +   *  Word layout (64-bit, MSB-first):
 +   *  {{{
 +   *  bit 63      : tag           1 = tagged immediate, 0 = real pointer
-+   *  bits 58-62  : discriminant  5 bits, 9 of 32 values used currently
++   *  bits 58-62  : discriminant  5 bits, 10 of 32 values used currently
 +   *  bits 0-57   : payload       stored unshifted/right-justified - decoding
 +   *                a fixed-width primitive (e.g. Int) is a plain truncating
-+   *                cast to that width, no shift needed
++   *                cast to that width, no shift needed; a Long is the
++   *                payload sign-extended from bit 57 (shl 6, then ashr 6)
 +   *  }}}
 +   *
 +   *  Tag lives at the *top* of the word, deliberately disjoint from
@@ -393,14 +214,12 @@ index 7d4d46c87..baaeefc53 100644
 +    // negative Byte/Short/Int widened to Long) leaking upward on encode.
 +    final val PayloadMask: Long = (1L << DiscriminantShift) - 1L
 +
-+    // Discriminant values. 9 of 32 possible values used today; 9-31 remain
-+    // reserved for further follow-ups (Double - see design doc for why it
-+    // does not fit this scheme as-is). UByte/UShort/UInt added here: they
-+    // fit trivially (unsigned, so decode is a logical zero-extend/mask,
-+    // same shape as Char - never sign-extended). ULong/USize are excluded,
-+    // same reasoning that excludes Long/Double: both are 64-bit-wide, no
-+    // room left for tag+discriminant bits without a NaN-boxing-style
-+    // redesign.
++    // Discriminant values. 10 of 32 possible values used today; 10-31 are
++    // free. UByte/UShort/UInt fit trivially (unsigned, so decode is a
++    // logical zero-extend/mask, same shape as Char - never sign-extended).
++    // Long is 64 bits wide, so only the values that fit the 58-bit payload
++    // are tagged (`fitsLong`); the others stay real objects, which unbox
++    // already handles. ULong/USize/Double are not tagged.
 +    final val BooleanDiscriminant: Int = 0
 +    final val ByteDiscriminant: Int = 1
 +    final val ShortDiscriminant: Int = 2
@@ -410,8 +229,17 @@ index 7d4d46c87..baaeefc53 100644
 +    final val UByteDiscriminant: Int = 6
 +    final val UShortDiscriminant: Int = 7
 +    final val UIntDiscriminant: Int = 8
++    final val LongDiscriminant: Int = 9
 +
-+    /** The 9 box reference types eligible for tagged-pointer boxing
++    /** Can `value` be a tagged `java.lang.Long`? It must survive a round trip
++     *  through the 58-bit payload: bits 57-63 all equal (sign-extended).
++     */
++    def fitsLong(value: Long): Boolean = {
++      val unused = 64 - DiscriminantShift
++      ((value << unused) >> unused) == value
++    }
++
++    /** The 10 box reference types eligible for tagged-pointer boxing
 +     *  (`java.lang.X` plus Scala Native's own unsigned wrapper types),
 +     *  together with their fixed discriminant value.
 +     */
@@ -424,8 +252,21 @@ index 7d4d46c87..baaeefc53 100644
 +      Type.Ref(Global.Top("java.lang.Float")) -> FloatDiscriminant,
 +      unsigned.Byte -> UByteDiscriminant,
 +      unsigned.Short -> UShortDiscriminant,
-+      unsigned.Int -> UIntDiscriminant
++      unsigned.Int -> UIntDiscriminant,
++      Type.Ref(Global.Top("java.lang.Long")) -> LongDiscriminant
 +    )
++
++    /** Box types whose values are tagged only when they fit the payload
++     *  (`fitsLong`): boxing one may still allocate a real object, so `new`
++     *  of one must stay a real allocation (see linker.Reach's
++     *  rewriteSmiAllocs, which turns `new java.lang.Integer(v)` into a box).
++     */
++    val rangeCheckedBoxTypes: Set[Type] =
++      Set(Type.Ref(Global.Top("java.lang.Long")))
++
++    /** Is `ty` an eligible box type every value of which is tagged? */
++    def isAlwaysTaggedBoxType(ty: Type): Boolean =
++      isEligibleBoxType(ty) && !rangeCheckedBoxTypes.contains(normalize(ty))
 +
 +    /** Same, keyed by the corresponding primitive representation type
 +     *  (`Type.Bool`, ..., or - for the 3 unsigned types, which share their
@@ -438,7 +279,8 @@ index 7d4d46c87..baaeefc53 100644
 +      Type.Short -> ShortDiscriminant,
 +      Type.Char -> CharDiscriminant,
 +      Type.Int -> IntDiscriminant,
-+      Type.Float -> FloatDiscriminant
++      Type.Float -> FloatDiscriminant,
++      Type.Long -> LongDiscriminant
 +    )
 +
 +    /** Discriminant for the 3 unsigned box types, keyed by box type (not by
@@ -460,7 +302,7 @@ index 7d4d46c87..baaeefc53 100644
 +    val eligiblePrimitiveTypes: Set[Type] = discriminantOfPrimitive.keySet
 +    val eligibleUnsignedBoxTypes: Set[Type] = discriminantOfUnsignedBox.keySet
 +
-+    /** Is `ty` one of the 9 box reference types eligible for tagged-pointer
++    /** Is `ty` one of the 10 box reference types eligible for tagged-pointer
 +     *  boxing? (`ty` is normalized first, so `exact`/`nullable` flags on
 +     *  `Type.Ref` don't matter.)
 +     */
@@ -507,9 +349,15 @@ index 7d4d46c87..baaeefc53 100644
 +   *  low 3 bits are 0 going in, so `|` is exact - no information lost).
 +   *  Decode: `rawptr = tagged & ~Mask`.
 +   *
-+   *  Currently only `Ptr[T]` (kind 1) is wired up end to end - kinds 2-7
-+   *  are reserved for future boxed reference-ish types whose payload is
-+   *  itself pointer-shaped/aligned (`Some`, `Right`, `Success`, ...).
++   *  Kind 1 is `Ptr[T]`, boxed through `Op.Box`. Kinds 2-7 are final
++   *  classes with a single immutable reference field (`refBoxKinds`): a
++   *  heap allocation of one is replaced by `field | kind` when the field
++   *  value is a plain (untagged, 8-byte aligned) reference or null, so
++   *  `Some(null)` is `0x2`. The field load decodes it (`word & ~Mask`), and
++   *  any other value keeps the real allocation (`Some(1)`: the Int is Smi
++   *  tagged; `Some(Some(x))`: the inner Some is tagged). See
++   *  `codegen.Lower` (allocation, field load, typeptrOf) and
++   *  `codegen.Metadata.ptrTagRefKinds` (which of them a program can use).
 +   */
 +  object PtrTag {
 +    final val Bits: Int = 3
@@ -517,7 +365,22 @@ index 7d4d46c87..baaeefc53 100644
 +
 +    final val RealPointer: Int = 0
 +    final val PtrDiscriminant: Int = 1
-+    // 2-7 reserved for future boxed reference kinds.
++
++    /** Kinds 2-7: picked by allocation profiles of the self-hosted compiler
++     *  and linker (Some, ArraySeq.ofRef, HashSet) and for common user code
++     *  (Right, Success, cats-effect's IO.Pure). Left and Failure are left
++     *  out: Either and Try are right biased, they are the unhappy path.
++     *  The runtime reads the kinds through a table generated by
++     *  `codegen.Generate` (scalanative_ptrtag_rtti), not this map.
++     */
++    val refBoxKinds: Map[Global.Top, Int] = Map(
++      Global.Top("scala.Some") -> 2,
++      Global.Top("scala.util.Right") -> 3,
++      Global.Top("scala.util.Success") -> 4,
++      Global.Top("cats.effect.IO$Pure") -> 5,
++      Global.Top("scala.collection.immutable.ArraySeq$ofRef") -> 6,
++      Global.Top("scala.collection.immutable.HashSet") -> 7
++    )
 +
 +    val discriminantOfBox: Map[Type, Int] = Map(
 +      Type.Ref(Global.Top("scala.scalanative.unsafe.Ptr")) -> PtrDiscriminant
@@ -533,26 +396,8 @@ index 7d4d46c87..baaeefc53 100644
    object NothingType {
      def unapply(v: nir.Type): Option[nir.Type] =
        if (isNothing(v)) Some(v) else None
-diff --git a/nir/src/main/scala/scala/scalanative/nir/Vals.scala b/nir/src/main/scala/scala/scalanative/nir/Vals.scala
-index 1c97cab35..3a118bff3 100644
---- a/nir/src/main/scala/scala/scalanative/nir/Vals.scala
-+++ b/nir/src/main/scala/scala/scalanative/nir/Vals.scala
-@@ -4,8 +4,13 @@ package nir
- import java.lang.Double.doubleToRawLongBits
- import java.lang.Float.floatToRawIntBits
- 
-+import scala.annotation.nowarn
-+import scala.util.hashing.MurmurHash3
-+
- /** A NIR value. */
- sealed abstract class Val {
-+  self: Product =>
-+  override lazy val hashCode = MurmurHash3.productHash(self): @nowarn
- 
-   /** The type of the value. */
-   final def ty: Type = this match {
 diff --git a/util/src/main/scala/scala/scalanative/io/VirtualDirectory.scala b/util/src/main/scala/scala/scalanative/io/VirtualDirectory.scala
-index 732c77fba..aa801c283 100644
+index 4b60bc134..0c8476ad7 100644
 --- a/util/src/main/scala/scala/scalanative/io/VirtualDirectory.scala
 +++ b/util/src/main/scala/scala/scalanative/io/VirtualDirectory.scala
 @@ -36,6 +36,24 @@ sealed trait VirtualDirectory {
@@ -590,7 +435,7 @@ index 732c77fba..aa801c283 100644
      override def read(path: Path, len: Int): ByteBuffer = {
        val stream = Files.newInputStream(resolve(path))
        try {
-@@ -174,12 +195,30 @@ object VirtualDirectory {
+@@ -182,12 +203,30 @@ object VirtualDirectory {
      def uri: URI = URI.create(s"jar:${path.toUri}")
      // A private file system, not the one registered for the jar's URI: builds
      // running at once in one JVM would otherwise close it under each other.
@@ -622,7 +467,7 @@ index 732c77fba..aa801c283 100644
      override def files: Seq[Path] = {
        val roots = jIteratorToSeq(fileSystem.getRootDirectories.iterator())
  
-@@ -207,6 +246,11 @@ object VirtualDirectory {
+@@ -215,6 +254,11 @@ object VirtualDirectory {
  
      override def read(path: Path, len: Int): ByteBuffer = read(path)
  

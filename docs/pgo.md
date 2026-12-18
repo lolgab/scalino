@@ -19,9 +19,9 @@ for `linkdriver`, `dotc`, `lsp`). `build/04` (linkdriver), `build/03` (dotc) and
 
 | variable | effect |
 |---|---|
-| `SCALANATIVE_PGO_USE=<indexed .profdata>` | direct codegen runs `pgo-instr-use,pgo-icall-prom` before the O2 pipeline: block layout, inlining, hot/cold splitting and indirect call promotion (a polymorphic inline cache) follow the profile |
+| `SCALANATIVE_PGO_USE=<indexed .profdata>` | clang compiles the generated IR with `-fprofile-use=`: block layout, inlining, hot/cold splitting and indirect call promotion (a polymorphic inline cache) follow the profile |
 | `SCALANATIVE_PGO_PROFILE=<function counts>` | Interflow reads function entry counts (`PgoProfile`), see below |
-| `SCALANATIVE_PGO_GEN=1` | direct codegen instruments every function (`pgo-instr-gen,instrprof`, entry-first, with indirect call value profiling); the program must link `libclang_rt.profile` and writes `.profraw` files at exit (`LLVM_PROFILE_FILE`) |
+| `SCALANATIVE_PGO_GEN=1` | clang instruments every function of the generated IR (`-fprofile-generate -mllvm -pgo-instrument-entry=true`); the program must link `libclang_rt.profile` and writes `.profraw` files at exit (`LLVM_PROFILE_FILE`) |
 
 `SCALANATIVE_PGO_STATS=1` prints how many inlining decisions the profile changed.
 
@@ -63,23 +63,13 @@ runs in two rounds:
 
 ## JVM links (`SCALINO_JVM_LINK=1`)
 
-CI links scalino-dotc, scalino-lsp and the CLI with `LinkDriver` on a JVM
-(`build/link-lib.sh`) instead of the native linkdriver: no direct codegen, so the
-IR is textual `.ll` and clang compiles it. PGO works there too, with clang doing
-what the direct codegen does itself (patch `scala-native-0082`):
-`SCALANATIVE_PGO_GEN=1` adds `-fprofile-generate -mllvm -pgo-instrument-entry=true`
-to the clang call of every `.ll` file, `SCALANATIVE_PGO_USE=<.profdata>` adds
-`-fprofile-use=`. The Interflow profile (`SCALANATIVE_PGO_PROFILE`) is the same.
-
-The IR differs from the direct codegen's, so the JVM link has its own profiles,
-`pgo/<name>.jvm.{llvm,interflow}.gz` (`pgo_key` in `build/pgo/pgo-lib.sh`), taken
-by the same `build/pgo/pgo-<name>.sh` scripts with `SCALINO_JVM_LINK=1`.
-The `Refresh PGO profiles` workflow (`workflow_dispatch`) does that on a CI runner
+CI and the release link scalino-dotc, scalino-lsp and the CLI with `LinkDriver`
+on a JVM (`build/link-lib.sh`) instead of the native linkdriver. Both run the same
+code and write the same IR, so they share the profiles in `pgo/`.
+The `Refresh PGO profiles` workflow (`workflow_dispatch`) takes them on a CI runner
 with the toolchain, clang and `SCALANATIVE_LINK_THREADS` of the release build,
-so the CFG hashes match, and opens a PR with the new files. It refreshes
-`pgo/linkdriver.*.gz` too (natively linked, direct codegen; `names` input selects). Until they are
-committed a JVM release link simply has no PGO. scalino-linkdriver is always
-linked natively and keeps its direct-codegen profile.
+so the CFG hashes match, and opens a PR with the new files (`names` input
+selects which). scalino-linkdriver is always linked natively.
 
 ## Refreshing the profiles
 
@@ -131,11 +121,5 @@ code) simply do not match and are optimized as before.
   `SCALANATIVE_LINK_STACK_MB`), like the JVM driver's `-Xss64m`; with the OS
   default (512KB on macOS) the escape analysis recursion overflowed on dotc-sized
   inputs.
-* Linking dotc/lsp needs `SCALANATIVE_EVAC_ENABLE=1`. The long LLVM-C calls
-  (`LLVMRunPasses`, `LLVMTargetMachineEmitToFile`, `LLVMVerifyModule`,
-  `LLVMDIBuilderFinalize`, module/context disposal) are `@blocking` externs
-  (patch `scala-native-0080`), so the GC can collect while a codegen thread is
-  inside LLVM; unannotated they looked like a stuck thread, and one huge function
-  exceeded the GC's 60s safepoint timeout and aborted the link. The instrumented
-  pipeline links still set `SCALANATIVE_GC_SYNC_TIMEOUT_MS=0` as a precaution.
+* Linking dotc/lsp needs `SCALANATIVE_EVAC_ENABLE=1`.
 * Don't run several dotc links at once on a 16GB machine.

@@ -90,7 +90,7 @@ index 1ffdfa98e..ca3bcde4d 100644
      private val scopes = {
        val out =
 diff --git a/tools/src/main/scala/scala/scalanative/linker/ClassPath.scala b/tools/src/main/scala/scala/scalanative/linker/ClassPath.scala
-index 98b63367c..6c39baba0 100644
+index 98b63367c..da3b40b44 100644
 --- a/tools/src/main/scala/scala/scalanative/linker/ClassPath.scala
 +++ b/tools/src/main/scala/scala/scalanative/linker/ClassPath.scala
 @@ -20,6 +20,12 @@ sealed trait ClassPath {
@@ -106,7 +106,7 @@ index 98b63367c..6c39baba0 100644
    private[scalanative] def classesWithEntryPoints: Iterable[nir.Global.Top]
  
    private[scalanative] def definedServicesProviders
-@@ -28,70 +34,222 @@ sealed trait ClassPath {
+@@ -28,70 +34,232 @@ sealed trait ClassPath {
  
  object ClassPath {
  
@@ -270,6 +270,16 @@ index 98b63367c..6c39baba0 100644
 -        name, {
 -          nirFiles.get(name.top).map { file =>
 -            deserializeBinary(directory, file)
++      if (Link.keepParsedNir) loadCached(name)
++      else {
++        // One-shot link: a class is loaded once, keep its NIR no longer than
++        // the caller does (preload may have parsed it ahead of time)
++        val result = loadCached(name)
++        cache.synchronized(cache.remove(name))
++        result
++      }
++
++    private def loadCached(name: nir.Global.Top): Option[Seq[nir.Defn]] =
 +      nirFiles.get(name.top) match {
 +        case None => None
 +        case Some(file) =>
@@ -299,8 +309,7 @@ index 98b63367c..6c39baba0 100644
          }
 -      )
 +      }
- 
--    lazy val classesWithEntryPoints: Iterable[nir.Global.Top] = {
++
 +    // Not `lazy val`: `Impl` now outlives a single build (see `registry`
 +    // above), and `refresh()` mutates `nirFiles`/`serviceProviders` in place
 +    // on every incremental relink, so a value memoized from the first build
@@ -311,7 +320,8 @@ index 98b63367c..6c39baba0 100644
 +        if (entryPointsCache == null) entryPointsCache = scanEntryPoints()
 +        entryPointsCache
 +      } else scanEntryPoints()
-+
+ 
+-    lazy val classesWithEntryPoints: Iterable[nir.Global.Top] = {
 +    private def scanEntryPoints(): Iterable[nir.Global.Top] = {
 +      val perFile = jarStamp == null
        nirFiles.filter {
@@ -364,7 +374,7 @@ index 98b63367c..6c39baba0 100644
        serviceProviders.map {
          case (name, path) =>
 diff --git a/tools/src/main/scala/scala/scalanative/linker/Infos.scala b/tools/src/main/scala/scala/scalanative/linker/Infos.scala
-index fe6eb396a..3cc978fa0 100644
+index fe6eb396a..18997644b 100644
 --- a/tools/src/main/scala/scala/scalanative/linker/Infos.scala
 +++ b/tools/src/main/scala/scala/scalanative/linker/Infos.scala
 @@ -15,7 +15,28 @@ sealed abstract class ScopeInfo extends Info {
@@ -418,7 +428,22 @@ index fe6eb396a..3cc978fa0 100644
      out
    }
  
-@@ -167,19 +188,45 @@ final class Class(
+@@ -164,22 +185,60 @@ final class Class(
+ 
+     isModule && (isAllowlisted || attrs.isExtern || (hasEmptyOrNoCtor && hasNoFields))
+   }
++
++  /** A class nscplugin generated for a lambda (`<owner>$$Lambda$<n>`, both
++   *  the Scala 2 and the Scala 3 plugin) that captures nothing. Its instances
++   *  have no state, so `Lower` hands out one static instance (emitted by
++   *  `Generate`) instead of allocating at every evaluation of the lambda, like
++   *  the JVM does for non-capturing lambdas: Scala promises no identity for
++   *  function values.
++   */
++  lazy val isCapturelessLambda: Boolean =
++    Class.lambdaSingletons && !isModule && fields.isEmpty &&
++      parent.exists(_.name == nir.Rt.Object.name) &&
++      Class.isLambdaClassName(name.id)
    def resolve(sig: nir.Sig): Option[nir.Global.Member] = {
      responds.get(sig).orElse(defaultResponds.get(sig))
    }
@@ -471,7 +496,26 @@ index fe6eb396a..3cc978fa0 100644
    def is(info: ScopeInfo): Boolean = {
      (info eq this) || {
        info match {
-@@ -232,30 +279,99 @@ final class Field(
+@@ -193,6 +252,18 @@ final class Class(
+ }
+ 
+ object Class {
++  /** `SCALANATIVE_LAMBDA_SINGLETONS=0` allocates every lambda, for A/B runs */
++  private[scalanative] val lambdaSingletons: Boolean =
++    !sys.env.get("SCALANATIVE_LAMBDA_SINGLETONS").contains("0")
++
++  /** `<owner>$$Lambda$<n>`, the name nscplugin gives the class of a lambda */
++  private[scalanative] def isLambdaClassName(id: String): Boolean = {
++    val marker = "$$Lambda$"
++    val i = id.lastIndexOf(marker)
++    i > 0 && i + marker.length < id.length &&
++      id.substring(i + marker.length).forall(c => c >= '0' && c <= '9')
++  }
++
+   implicit val classOrdering: Ordering[Class] = new Ordering[Class] {
+     override def compare(x: Class, y: Class): Int =
+       nir.Global.globalOrdering.compare(x.name, y.name)
+@@ -232,30 +303,99 @@ final class Field(
  }
  
  sealed trait ReachabilityAnalysis {
@@ -581,10 +625,10 @@ index fe6eb396a..3cc978fa0 100644
      lazy val StringClass = infos(nir.Rt.StringName).asInstanceOf[Class]
      lazy val StringValueField =
 diff --git a/tools/src/main/scala/scala/scalanative/linker/Link.scala b/tools/src/main/scala/scala/scalanative/linker/Link.scala
-index e10d3a6cc..956016a11 100644
+index e10d3a6cc..29ede2b5d 100644
 --- a/tools/src/main/scala/scala/scalanative/linker/Link.scala
 +++ b/tools/src/main/scala/scala/scalanative/linker/Link.scala
-@@ -5,17 +5,46 @@ import scalanative.util.Scope
+@@ -5,17 +5,64 @@ import scalanative.util.Scope
  
  object Link {
  
@@ -603,6 +647,24 @@ index e10d3a6cc..956016a11 100644
 +  private val previousReach =
 +    scala.collection.mutable.HashMap.empty[java.nio.file.Path, Reach]
 +
++  /** Does this process link again after this build (scalino's
++   *  `--long-running` LinkDriver sets the system property
++   *  `scalino.longRunning`)? Only then is the state that makes a relink
++   *  incremental worth keeping: the previous `Reach` and `Interflow`, the
++   *  asker edges Interflow records, and the parsed NIR in `ClassPath`. A
++   *  one-shot link drops it as soon as it is used, which lowers its peak
++   *  memory (Lower and codegen run after Interflow).
++   */
++  private[scalanative] def keepForRelink: Boolean =
++    java.lang.Boolean.getBoolean("scalino.longRunning")
++
++  /** Keep parsed NIR in `ClassPath` for the next link in this process: a
++   *  relink, or the next config of a link of several main classes or
++   *  targets (system property `scalino.severalLinks`).
++   */
++  private[scalanative] def keepParsedNir: Boolean =
++    keepForRelink || java.lang.Boolean.getBoolean("scalino.severalLinks")
++
    /** Load all clases and methods reachable from the entry points. */
 -  def apply(config: build.Config, entries: Seq[nir.Global])(implicit
 +  def apply(config: build.Config, entries: collection.Seq[nir.Global])(implicit
@@ -619,7 +681,7 @@ index e10d3a6cc..956016a11 100644
 +        val reach = new Reach(config, entries, loader)
 +        reach.process()
 +        reach.processDelayed()
-+        previousReach(config.workDir) = reach
++        if (keepForRelink) previousReach(config.workDir) = reach
 +        val result = reach.result()
 +        if (result.isSuccessful) ReachHint.save(config, reach.rawLoaded.keys)
 +        result
@@ -637,19 +699,20 @@ index e10d3a6cc..956016a11 100644
      Reach(config, entries, ClassLoader.fromMemory(defns))
  
 diff --git a/tools/src/main/scala/scala/scalanative/linker/LinktimeValueResolver.scala b/tools/src/main/scala/scala/scalanative/linker/LinktimeValueResolver.scala
-index 8bfe217dd..6201d1f6d 100644
+index 116e50a40..5d5f47d5c 100644
 --- a/tools/src/main/scala/scala/scalanative/linker/LinktimeValueResolver.scala
 +++ b/tools/src/main/scala/scala/scalanative/linker/LinktimeValueResolver.scala
-@@ -24,6 +24,7 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
-       s"$linktimeInfo.debugMode" -> (conf.mode == Mode.debug),
-       s"$linktimeInfo.releaseMode" -> (conf.mode == Mode.releaseFast || conf.mode == Mode.releaseFull || conf.mode == Mode.releaseSize),
+@@ -26,6 +26,8 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
        s"$linktimeInfo.isMultithreadingEnabled" -> conf.multithreadingSupport,
-+      s"$linktimeInfo.isCompactHeaders" -> conf.compactHeadersEnabled,
+       s"$linktimeInfo.isCompactObjectHeadersEnabled" -> codegen.ClassReference
+         .usesCompactHeaders(conf),
++      s"$linktimeInfo.isTinyObjectHeadersEnabled" -> codegen.ClassReference
++        .usesTinyHeaders(conf),
        s"$linktimeInfo.isWeakReferenceSupported" -> {
          conf.gc == GC.Immix ||
          conf.gc == GC.Commix ||
 diff --git a/tools/src/main/scala/scala/scalanative/linker/Reach.scala b/tools/src/main/scala/scala/scalanative/linker/Reach.scala
-index 0fa9e1100..55231780d 100644
+index f6d4778e9..770fbf72e 100644
 --- a/tools/src/main/scala/scala/scalanative/linker/Reach.scala
 +++ b/tools/src/main/scala/scala/scalanative/linker/Reach.scala
 @@ -8,14 +8,23 @@ import scala.collection.mutable
@@ -678,7 +741,7 @@ index 0fa9e1100..55231780d 100644
    val unreachable = mutable.Map.empty[nir.Global, UnreachableSymbol]
    val unsupported = mutable.Map.empty[nir.Global, UnsupportedFeature]
    val enqueued = mutable.Set.empty[nir.Global]
-@@ -71,6 +80,7 @@ private[linker] class Reach(
+@@ -76,6 +85,7 @@ private[linker] class Reach(
    def result(): ReachabilityAnalysis = {
      cleanup()
      orderFieldsByDeclaration()
@@ -686,7 +749,7 @@ index 0fa9e1100..55231780d 100644
  
      // Drop nulls from reachUnavailable. Fields of classes follow their
      // ordered members: relinking takes the field order from this sequence.
-@@ -97,21 +107,23 @@ private[linker] class Reach(
+@@ -102,21 +112,23 @@ private[linker] class Reach(
      if (unreachable.isEmpty && unsupported.isEmpty)
        new ReachabilityAnalysis.Result(
          infos = infos,
@@ -717,7 +780,7 @@ index 0fa9e1100..55231780d 100644
          foundServiceProviders = foundServiceProviders
        )
    }
-@@ -142,6 +154,24 @@ private[linker] class Reach(
+@@ -147,6 +159,24 @@ private[linker] class Reach(
        case _ => ()
      }
  
@@ -742,7 +805,7 @@ index 0fa9e1100..55231780d 100644
    def cleanup(): Unit = {
      // Remove all unreachable methods from the
      // responds and defaultResponds of every class.
-@@ -154,6 +184,7 @@ private[linker] class Reach(
+@@ -159,6 +189,7 @@ private[linker] class Reach(
            case (sig, name) =>
              if (!done.contains(name)) {
                cls.responds -= sig
@@ -750,7 +813,7 @@ index 0fa9e1100..55231780d 100644
              }
          }
  
-@@ -162,6 +193,7 @@ private[linker] class Reach(
+@@ -167,6 +198,7 @@ private[linker] class Reach(
            case (sig, name) =>
              if (!done.contains(name)) {
                cls.defaultResponds -= sig
@@ -758,7 +821,7 @@ index 0fa9e1100..55231780d 100644
              }
          }
  
-@@ -186,6 +218,7 @@ private[linker] class Reach(
+@@ -191,6 +223,7 @@ private[linker] class Reach(
            val scope = mutable.Map.empty[nir.Global, nir.Defn]
            defns.foreach { defn => scope(defn.name) = defn }
            loaded(owner) = scope
@@ -766,7 +829,7 @@ index 0fa9e1100..55231780d 100644
          }
      }
  
-@@ -278,12 +311,103 @@ private[linker] class Reach(
+@@ -305,12 +338,103 @@ private[linker] class Reach(
      done(defn.name) = defn
    }
  
@@ -873,7 +936,7 @@ index 0fa9e1100..55231780d 100644
  
        case _ => defn
      }
-@@ -297,6 +421,90 @@ private[linker] class Reach(
+@@ -324,6 +448,93 @@ private[linker] class Reach(
      else defn
    }
  
@@ -900,11 +963,14 @@ index 0fa9e1100..55231780d 100644
 +   *  Scala standard library aren't necessarily compiled by this project's
 +   *  own patched compiler (an unpatched/vanilla one may bootstrap them).
 +   */
-+  /** Constructor of one of the 9 SMI-eligible box types, keyed by its NIR
-+   *  global, mapped to the box type it constructs.
++  /** Constructor of one of the always-tagged SMI box types, keyed by its NIR
++   *  global, mapped to the box type it constructs. Not java.lang.Long: a
++   *  Long that does not fit the payload is boxed by `Long.valueOf`, whose
++   *  `new Long(v)` must stay a real allocation (rewriting it into a box would
++   *  make that box call `valueOf` again).
 +   */
 +  private lazy val SmiBoxCtors: Map[nir.Global, nir.Type] =
-+    nir.Type.Smi.discriminantOfBox.keys.map { boxTy =>
++    nir.Type.Smi.discriminantOfBox.keys.filter(nir.Type.Smi.isAlwaysTaggedBoxType).map { boxTy =>
 +      val nir.Type.Ref(name, _, _) = boxTy: @unchecked
 +      val ctor = name.member(nir.Sig.Ctor(Seq(nir.Type.unbox(boxTy))))
 +      ctor -> boxTy
@@ -924,7 +990,7 @@ index 0fa9e1100..55231780d 100644
 +
 +    defn.insts.foreach {
 +      case nir.Inst.Let(n, nir.Op.Classalloc(clsName, None), _)
-+          if nir.Type.Smi.isEligibleBoxType(nir.Type.Ref(clsName)) =>
++          if nir.Type.Smi.isAlwaysTaggedBoxType(nir.Type.Ref(clsName)) =>
 +        // Dropped, not appended - the matching Call case below emits the
 +        // real replacement (an Op.Box `Let` bound to this same local) once
 +        // it's found.
@@ -964,7 +1030,7 @@ index 0fa9e1100..55231780d 100644
    def reachEntry(
        name: nir.Global
    )(implicit srcPosition: nir.SourcePosition): Unit = {
-@@ -384,7 +592,17 @@ private[linker] class Reach(
+@@ -411,7 +622,17 @@ private[linker] class Reach(
        case info: MemberInfo =>
          info.owner match {
            case owner: ScopeInfo =>
@@ -983,7 +1049,7 @@ index 0fa9e1100..55231780d 100644
            case _ =>
              ()
          }
-@@ -1233,15 +1451,172 @@ private[linker] class Reach(
+@@ -1268,15 +1489,172 @@ private[linker] class Reach(
      )
  
    lazy val injects: Seq[nir.Defn] = UnsupportedFeatureExtractor.injects

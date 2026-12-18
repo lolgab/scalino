@@ -1,24 +1,54 @@
 diff --git a/nativelib/src/main/scala/scala/scalanative/meta/LinktimeInfo.scala b/nativelib/src/main/scala/scala/scalanative/meta/LinktimeInfo.scala
-index d6bbbd5d1..4302e712a 100644
+index 475a66041..9f11ddb0f 100644
 --- a/nativelib/src/main/scala/scala/scalanative/meta/LinktimeInfo.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/meta/LinktimeInfo.scala
-@@ -106,6 +106,11 @@ object LinktimeInfo {
-   )
-   def isMultithreadingEnabled: Boolean = resolved
+@@ -72,6 +72,15 @@ object LinktimeInfo {
+   @resolvedAtLinktime
+   def isMusl: Boolean = target.env == "musl"
  
++  /** True when targeting Cosmopolitan libc: one binary for Linux, macOS,
++   *  Windows and the BSDs, which provides the same POSIX API (with Linux's
++   *  struct layouts) on all of them. None of the OS checks above is true for
++   *  it; `scala.scalanative.runtime.Platform` tells at runtime which OS the
++   *  binary runs on.
++   */
++  @resolvedAtLinktime
++  def isCosmopolitan: Boolean = target.os == "cosmo"
++
+   @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.is32BitPlatform")
+   def is32BitPlatform: Boolean = resolved
+ 
+@@ -128,6 +137,14 @@ object LinktimeInfo {
+   )
+   private[scalanative] def isCompactObjectHeadersEnabled: Boolean = resolved
+ 
++  /** scalino: whether the header of an object is a single 32-bit word, the
++   *  class reference with the lock state in its 3 lowest bits.
++   */
 +  @resolvedAtLinktime(
-+    "scala.scalanative.meta.linktimeinfo.isCompactHeaders"
++    "scala.scalanative.meta.linktimeinfo.isTinyObjectHeadersEnabled"
 +  )
-+  def isCompactHeaders: Boolean = resolved
++  private[scalanative] def isTinyObjectHeadersEnabled: Boolean = resolved
 +
    // Referenced in nscplugin and codegen
    @resolvedAtLinktime(
      "scala.scalanative.meta.linktimeinfo.contendedPaddingWidth"
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala b/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala
-index 4f630f493..1e7f23bb2 100644
+index 4f630f493..95fa4c08f 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala
-@@ -324,7 +324,7 @@ final class ByteArray private () extends Array[Byte] {
+@@ -114,6 +114,10 @@ object Array {
+       val toPtr   = to.atRawUnsafe(toPos)
+       val size    = to.stride * len
+       ffi.memmove(toPtr, fromPtr, castIntToRawSizeUnsigned(size))
++      // References copied into an old array: the generational collector's
++      // write barrier (see GC.writeBarrierRange)
++      if (to.isInstanceOf[ObjectArray])
++        GC.writeBarrierRange(toPtr, castIntToRawSizeUnsigned(size))
+     }
+   }
+ 
+@@ -324,7 +328,7 @@ final class ByteArray private () extends Array[Byte] {
  
    @inline def atRawUnsafe(i: Int): RawPtr = {
      val rawptr = castObjectToRawPtr(this)
@@ -27,7 +57,7 @@ index 4f630f493..1e7f23bb2 100644
    }
  
    @inline def apply(i: Int): Byte = loadByte(atRaw(i))
-@@ -336,8 +336,8 @@ final class ByteArray private () extends Array[Byte] {
+@@ -336,8 +340,8 @@ final class ByteArray private () extends Array[Byte] {
      val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(1))
      val src     = castObjectToRawPtr(this)
      ffi.memcpy(
@@ -38,7 +68,7 @@ index 4f630f493..1e7f23bb2 100644
        castIntToRawSizeUnsigned(1 * length)
      )
      val array = castRawPtrToObject(arr).asInstanceOf[ByteArray]
-@@ -362,7 +362,7 @@ object ByteArray {
+@@ -362,7 +366,7 @@ object ByteArray {
        throw new NegativeArraySizeException
      }
      val arrcls  = classOf[ByteArray]
@@ -48,10 +78,21 @@ index 4f630f493..1e7f23bb2 100644
      val array = castRawPtrToObject(arr).asInstanceOf[ByteArray]
      storeInt(elemRawPtr(arr, MemoryLayout.Array.LengthOffset), length)
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala.gyb b/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala.gyb
-index 9e06318a0..4a35d234b 100644
+index 9e06318a0..17160d69d 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala.gyb
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala.gyb
-@@ -179,6 +179,7 @@ object Array {
+@@ -113,6 +113,10 @@ object Array {
+       val toPtr   = to.atRawUnsafe(toPos)
+       val size    = to.stride * len
+       ffi.memmove(toPtr, fromPtr, castIntToRawSizeUnsigned(size))
++      // References copied into an old array: the generational collector's
++      // write barrier (see GC.writeBarrierRange)
++      if (to.isInstanceOf[ObjectArray])
++        GC.writeBarrierRange(toPtr, castIntToRawSizeUnsigned(size))
+     }
+   }
+ 
+@@ -179,6 +183,7 @@ object Array {
  % for T, sizeT in types.items():
  %{
     Repr = 'Byte' if T == 'Blob' else T
@@ -59,7 +100,7 @@ index 9e06318a0..4a35d234b 100644
  }%
  
  % if T == 'Blob':
-@@ -218,7 +219,7 @@ final class ${T}Array private () extends Array[${Repr}] {
+@@ -218,7 +223,7 @@ final class ${T}Array private () extends Array[${Repr}] {
  
    @inline def atRawUnsafe(i: Int): RawPtr = {
      val rawptr = castObjectToRawPtr(this)
@@ -68,7 +109,7 @@ index 9e06318a0..4a35d234b 100644
    }
  
    @inline def apply(i: Int): ${Repr} = load${Repr}(atRaw(i))
-@@ -230,8 +231,8 @@ final class ${T}Array private () extends Array[${Repr}] {
+@@ -230,8 +235,8 @@ final class ${T}Array private () extends Array[${Repr}] {
      val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(${sizeT}))
      val src     = castObjectToRawPtr(this)
      ffi.memcpy(
@@ -79,7 +120,7 @@ index 9e06318a0..4a35d234b 100644
        castIntToRawSizeUnsigned(${sizeT} * length)
      )
      val array = castRawPtrToObject(arr).asInstanceOf[${T}Array]
-@@ -262,7 +263,7 @@ object ${T}Array {
+@@ -262,7 +267,7 @@ object ${T}Array {
        throw new NegativeArraySizeException
      }
      val arrcls  = classOf[${T}Array]
@@ -162,23 +203,37 @@ index fe00e56ed..53cf5088b 100644
                  val dSYMBin: BinaryFile = new BinaryFile(
                    new File(dSymPath)
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Class.scala b/nativelib/src/main/scala/scala/scalanative/runtime/Class.scala
-index 3373628b3..fe5d2ae8a 100644
+index 3e96591e1..ec039bd18 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/Class.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/Class.scala
-@@ -103,7 +103,7 @@ private[runtime] final class _Class[A] {
-   // The class of an object is never an interface: no check on its side
-   @inline def isInstance(obj: Object): scala.Boolean =
-     obj != null && _Class.classIs(
--      Intrinsics.loadRawPtr(Intrinsics.castObjectToRawPtr(obj)),
-+      loadHeaderRtti(Intrinsics.castObjectToRawPtr(obj)),
-       this
-     )
+@@ -104,12 +104,17 @@ private[runtime] final class _Class[A] {
+     else _Class.classIs(Intrinsics.castObjectToRawPtr(left), this)
+   }
  
+-  // The class of an object is never an interface: no check on its side
++  // The class of an object is never an interface: no check on its side.
++  // `obj` may be a tagged immediate (e.g. a boxed Int), which has no header.
+   @inline def isInstance(obj: Object): scala.Boolean =
+-    obj != null && _Class.classIs(
+-      ObjectHeader.rtti(Intrinsics.castObjectToRawPtr(obj)),
+-      this
+-    )
++    obj != null && {
++      val ptr = Intrinsics.castObjectToRawPtr(obj)
++      val rtti =
++        if (TaggedRef.isTagged(ptr))
++          Intrinsics.castObjectToRawPtr(TaggedRef.classOf(ptr))
++        else ObjectHeader.rtti(ptr)
++      _Class.classIs(rtti, this)
++    }
+ 
+   @inline override def equals(other: Any): scala.Boolean =
+     other match {
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/GC.scala b/nativelib/src/main/scala/scala/scalanative/runtime/GC.scala
-index cf4341c17..84a574751 100644
+index 7efda795e..2e098876f 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/GC.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/GC.scala
-@@ -30,6 +30,12 @@ object GC {
+@@ -30,6 +30,20 @@ object GC {
    @name("scalanative_GC_collect")
    private[runtime] def collect(): Unit = extern
  
@@ -188,224 +243,126 @@ index cf4341c17..84a574751 100644
 +  @name("scalanative_GC_note_identity_hash")
 +  def noteIdentityHash(obj: RawPtr): Unit = extern
 +
++  /** Write barrier of the generational collector for `bytes` of references
++   *  stored at `addr` without a store the code generator sees (memmove of an
++   *  object array), see gc/shared/WriteBarrier.h. A no-op with other
++   *  collectors and outside the heap.
++   */
++  @name("scalanative_GC_write_barrier_range")
++  def writeBarrierRange(addr: RawPtr, bytes: RawSize): Unit = extern
++
    private[runtime] type WeakReferencesCollectedCallback = CFuncPtr0[Unit]
    @name("scalanative_GC_set_weak_references_collected_callback")
    private[runtime] def setWeakReferencesCollectedCallback(
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/MemoryLayout.scala b/nativelib/src/main/scala/scala/scalanative/runtime/MemoryLayout.scala
-index ef9d367a8..99f68ba33 100644
+index 4cbe85459..3bdcd9141 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/MemoryLayout.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/MemoryLayout.scala
-@@ -1,7 +1,10 @@
- package scala.scalanative.runtime
+@@ -2,7 +2,8 @@ package scala.scalanative.runtime
  
  import scala.scalanative.annotation.alwaysinline
--import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
-+import scala.scalanative.meta.LinktimeInfo.{
-+  isCompactHeaders,
-+  isMultithreadingEnabled
-+}
+ import scala.scalanative.meta.LinktimeInfo.{
+-  isCompactObjectHeadersEnabled, isMultithreadingEnabled
++  isCompactObjectHeadersEnabled, isMultithreadingEnabled,
++  isTinyObjectHeadersEnabled
+ }
  import scala.scalanative.runtime.Intrinsics.{castRawSizeToInt, sizeOf}
  
- private[runtime] object MemoryLayout {
-@@ -15,25 +18,44 @@ private[runtime] object MemoryLayout {
-   @alwaysinline private def PtrSize = castRawSizeToInt(sizeOf[RawPtr])
-   @alwaysinline private def IntSize = 4
+@@ -31,7 +32,9 @@ private[runtime] object MemoryLayout {
  
-+  /** With compact headers the header is a 32 bit word: the offset of the
-+   *  RTTI in the RTTI space, with the lock state in its 2 lowest bits (see
-+   *  monitor.CompactMonitor). There is no separate lock word.
-+   */
-+  @alwaysinline private def usesLockWord =
-+    isMultithreadingEnabled && !isCompactHeaders
-+
-+  /** Mask of the RTTI offset in the header of an object with compact
-+   *  headers, see codegen.Metadata.CompactHeaderRttiMask.
-+   */
-+  @alwaysinline def CompactHeaderRttiMask = ~3
-+
-+  /** Size of the RTTI word of an object header */
-+  @alwaysinline private def HeaderRttiSize =
-+    if (isCompactHeaders) IntSize else PtrSize
-+
-   private def requiresEnabledMulithreading = throw new IllegalStateException(
--    "Field available only in multithreading mode"
-+    "Field available only in multithreading mode without compact headers"
-   )
+   // Size of the header common to objects, arrays and RTTI
+   @alwaysinline private def HeaderSize =
+-    if (isMultithreadingEnabled && !isCompactObjectHeadersEnabled) 2 * PtrSize
++    if (isTinyObjectHeadersEnabled) IntSize
++    else if (isMultithreadingEnabled && !isCompactObjectHeadersEnabled)
++      2 * PtrSize
+     else PtrSize
  
-   object Rtti {
-     @alwaysinline def ClassOffset = 0
-     @alwaysinline def LockWordOffset =
--      if (isMultithreadingEnabled) PtrSize
-+      if (usesLockWord) PtrSize
-       else requiresEnabledMulithreading
-     @alwaysinline def FlagsOffset =
--      if (isMultithreadingEnabled) LockWordOffset + PtrSize
--      else PtrSize
-+      if (usesLockWord) LockWordOffset + PtrSize
-+      else HeaderRttiSize
-     @deprecated("Class ids were replaced by flags", since = "0.5.13")
-     @alwaysinline def IdOffset = FlagsOffset
- 
+   /* The first word of an object holds its class. Read it with
+@@ -47,7 +50,10 @@ private[runtime] object MemoryLayout {
      @deprecated("No longer used", since = "0.5.6") @alwaysinline
      def TraitIdOffset = -1
      @alwaysinline def InterfacesCountOffset = FlagsOffset + IntSize
 -    @alwaysinline def InterfacesOffset = InterfacesCountOffset + IntSize
-+    // Pointer aligned, after a padding word with compact headers
++    // Pointer aligned: after padding with a 32-bit header
 +    @alwaysinline def InterfacesOffset =
-+      if (isCompactHeaders) InterfacesCountOffset + 2 * IntSize
++      if (isTinyObjectHeadersEnabled) InterfacesCountOffset + 2 * IntSize
 +      else InterfacesCountOffset + IntSize
      @alwaysinline def NameOffset = InterfacesOffset + PtrSize
  
      @deprecated("Not a part of Rtti layout", since = "0.5.6") @alwaysinline
-@@ -56,23 +78,31 @@ private[runtime] object MemoryLayout {
-   object Object {
-     @alwaysinline def RttiOffset = 0
-     @alwaysinline def LockWordOffset =
--      if (isMultithreadingEnabled) PtrSize
-+      if (usesLockWord) PtrSize
-       else requiresEnabledMulithreading
-     @alwaysinline def FieldsOffset =
--      if (isMultithreadingEnabled) LockWordOffset + PtrSize
--      else PtrSize
-+      if (usesLockWord) LockWordOffset + PtrSize
-+      else HeaderRttiSize
-   }
- 
-   object Array {
-     @alwaysinline def RttiOffset = 0
-     @alwaysinline def LockWordOffset =
--      if (isMultithreadingEnabled) PtrSize
-+      if (usesLockWord) PtrSize
-       else requiresEnabledMulithreading
-     @alwaysinline def LengthOffset =
--      if (isMultithreadingEnabled) LockWordOffset + PtrSize
--      else PtrSize
-+      if (usesLockWord) LockWordOffset + PtrSize
-+      else HeaderRttiSize
+@@ -78,7 +84,15 @@ private[runtime] object MemoryLayout {
+     @alwaysinline def LockWordOffset = HeaderLockWordOffset
+     @alwaysinline def LengthOffset = HeaderSize
      @alwaysinline def StrideOffset = LengthOffset + IntSize
 -    @alwaysinline def ValuesOffset = StrideOffset + IntSize
-+    // The compact header is padded, the elements stay at the same offset
++    // 16 in every layout: a 32-bit header is followed by padding
 +    @alwaysinline def ValuesOffset =
-+      if (isCompactHeaders) StrideOffset + 2 * IntSize
++      if (isTinyObjectHeadersEnabled) StrideOffset + 2 * IntSize
 +      else StrideOffset + IntSize
-+    // ByteArray keeps its elements where they are with a lock word, also with
-+    // compact headers: third party code (jsoniter-scala) depends on it.
++    // ByteArray keeps its elements where they were before compact headers:
++    // libraries (jsoniter-scala) read them with a copy of that offset, see
++    // codegen.CommonMemoryLayouts.ArrayHeader.byteLayout
 +    @alwaysinline def ByteValuesOffset =
-+      if (isCompactHeaders) ValuesOffset + PtrSize
-+      else ValuesOffset
++      Math.max(ValuesOffset, (if (isMultithreadingEnabled) 3 else 2) * PtrSize)
    }
  
  }
-diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/NativeThread.scala b/nativelib/src/main/scala/scala/scalanative/runtime/NativeThread.scala
-index a6322875d..ed9066ba3 100644
---- a/nativelib/src/main/scala/scala/scalanative/runtime/NativeThread.scala
-+++ b/nativelib/src/main/scala/scala/scalanative/runtime/NativeThread.scala
-@@ -8,7 +8,11 @@ import scala.annotation.nowarn
- 
- import scala.scalanative.annotation.alwaysinline
- import scala.scalanative.concurrent.NativeExecutionContext
--import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isWindows}
-+import scala.scalanative.meta.LinktimeInfo.{
-+  isCompactHeaders,
-+  isMultithreadingEnabled,
-+  isWindows
-+}
- import scala.scalanative.runtime.GC.{ThreadRoutineArg, ThreadStartRoutine}
- import scala.scalanative.runtime.Intrinsics._
- import scala.scalanative.runtime.ffi.stdatomic.atomic_thread_fence
-@@ -206,7 +210,14 @@ object NativeThread {
- 
-   @alwaysinline def currentThread: Thread = TLS.currentThread
-   @alwaysinline def setCurrentThread(thread: Thread): Unit = {
--    TLS.assignCurrentThread(thread, currentNativeThread)
-+    val native = currentNativeThread
-+    TLS.assignCurrentThread(thread, native)
-+    // Mounting a virtual thread: the lock stack of lightweight locking belongs
-+    // to the carrier, see monitor.CompactMonitor
-+    if (isCompactHeaders)
-+      monitor.LockStack.setVirtualMounted(
-+        native != null && (thread ne native.thread)
-+      )
-   }
-   @alwaysinline def currentNativeThread: NativeThread = TLS.currentNativeThread
- 
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Object.scala b/nativelib/src/main/scala/scala/scalanative/runtime/Object.scala
-index 227a04644..7eda31af7 100644
+index 2c837ea9d..69a270cd8 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/Object.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/Object.scala
-@@ -1,6 +1,9 @@
- package scala.scalanative.runtime
- 
--import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
-+import scala.scalanative.meta.LinktimeInfo.{
-+  isCompactHeaders,
-+  isMultithreadingEnabled
-+}
- import scala.scalanative.runtime.Intrinsics._
- import scala.scalanative.runtime._
- import scala.scalanative.unsigned._
-@@ -11,7 +14,9 @@ private[runtime] class _Object {
+@@ -11,7 +11,10 @@ private[runtime] class _Object {
      this eq that
  
    @inline def __hashCode(): scala.Int = {
 -    val addr = castRawPtrToLong(castObjectToRawPtr(this))
 +    val ptr = castObjectToRawPtr(this)
++    // The hash is the address: an evacuating collection must not move it
 +    GC.noteIdentityHash(ptr)
 +    val addr = castRawPtrToLong(ptr)
      addr.toInt ^ (addr >> 32).toInt
    }
  
-@@ -20,8 +25,30 @@ private[runtime] class _Object {
+@@ -19,8 +22,15 @@ private[runtime] class _Object {
+     getClass.getName + "@" + Integer.toHexString(hashCode)
  
    @inline def __getClass(): _Class[_] = {
-     val ptr = castObjectToRawPtr(this)
--    val rtti = loadRawPtr(ptr)
+-    val rtti = ObjectHeader.rtti(castObjectToRawPtr(this))
 -    castRawPtrToObject(rtti).asInstanceOf[_Class[_]]
-+    val bits = castRawPtrToLong(ptr)
-+    if ((bits & 1L) != 0L) {
-+      // SMI-tagged immediate (see nir.Type.Smi): no header to load an RTTI
-+      // pointer from - the discriminant alone determines the boxed class.
-+      val discriminant = ((bits >>> 1L) & 0x1FL).toInt
-+      (discriminant match {
-+        case 0 => classOf[java.lang.Boolean]
-+        case 1 => classOf[java.lang.Byte]
-+        case 2 => classOf[java.lang.Short]
-+        case 3 => classOf[java.lang.Character]
-+        case 4 => classOf[java.lang.Integer]
-+        case 5 => classOf[java.lang.Float]
-+        case 6 => classOf[scala.scalanative.unsigned.UByte]
-+        case 7 => classOf[scala.scalanative.unsigned.UShort]
-+        case 8 => classOf[scala.scalanative.unsigned.UInt]
-+        case other =>
-+          throw new IllegalStateException(
-+            s"Unknown SMI discriminant $other in tagged pointer"
-+          )
-+      }).asInstanceOf[_Class[_]]
++    val ptr = castObjectToRawPtr(this)
++    if (TaggedRef.isTagged(ptr)) {
++      // Tagged immediate (nir.Type.Smi or nir.Type.PtrTag): no header to
++      // load an RTTI pointer from, the tag alone determines the class.
++      TaggedRef.classOf(ptr)
 +    } else {
-+      val rtti = loadHeaderRtti(ptr)
++      val rtti = ObjectHeader.rtti(ptr)
 +      castRawPtrToObject(rtti).asInstanceOf[_Class[_]]
 +    }
    }
  
    @inline def __notify(): Unit = if (isMultithreadingEnabled) {
-@@ -53,7 +80,10 @@ private[runtime] class _Object {
-         GC.alloc(cls.asInstanceOf[Class[_]], castIntToRawSizeUnsigned(size))
+@@ -53,8 +63,12 @@ private[runtime] class _Object {
        val src = castObjectToRawPtr(this)
        ffi.memcpy(clone, src, Intrinsics.castIntToRawSize(size))
--      if (isMultithreadingEnabled) {
-+      if (isCompactHeaders) {
-+        // Reset the lock state, stored in the lowest bits of the header
-+        storeInt(clone, loadInt(clone) & MemoryLayout.CompactHeaderRttiMask)
-+      } else if (isMultithreadingEnabled) {
-         // Reset object monitor
-         storeRawSize(
-           elemRawPtr(clone, MemoryLayout.Array.LockWordOffset),
+       if (isMultithreadingEnabled) {
+-        // Reset object monitor
+-        storeInt(elemRawPtr(clone, MemoryLayout.Object.LockWordOffset), 0)
++        // Reset object monitor. scalino's 32-bit header has the class
++        // reference in the same word, above the lock state.
++        val lockWord = elemRawPtr(clone, MemoryLayout.Object.LockWordOffset)
++        if (scala.scalanative.meta.LinktimeInfo.isTinyObjectHeadersEnabled)
++          storeInt(lockWord, loadInt(lockWord) & ~monitor.LockWord.StateMask)
++        else storeInt(lockWord, 0)
+       }
+       castRawPtrToObject(clone).asInstanceOf[_Object]
+     case _ =>
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/SmiBox.scala b/nativelib/src/main/scala/scala/scalanative/runtime/SmiBox.scala
 new file mode 100644
-index 000000000..a3fdcc22c
+index 000000000..111ba0f0a
 --- /dev/null
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/SmiBox.scala
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,202 @@
 +package scala.scalanative.runtime
 +
 +import scala.scalanative.runtime.Intrinsics._
@@ -420,7 +377,7 @@ index 000000000..a3fdcc22c
 + *  Word layout (64-bit, MSB-first):
 + *  {{{
 + *  bit 63      : tag           1 = tagged immediate, 0 = real pointer
-+ *  bits 58-62  : discriminant  5 bits, 9 of 32 values used currently
++ *  bits 58-62  : discriminant  5 bits, 10 of 32 values used currently
 + *  bits 0-57   : payload       stored unshifted/right-justified
 + *  }}}
 + */
@@ -442,6 +399,9 @@ index 000000000..a3fdcc22c
 +  private final val UByteDiscriminant = 6
 +  private final val UShortDiscriminant = 7
 +  private final val UIntDiscriminant = 8
++  private final val LongDiscriminant = 9
++  // Bits above a Long payload: tag + discriminant (nir.Type.Smi.fitsLong)
++  private final val LongUnusedBits = 64 - DiscriminantShift
 +
 +  @inline def isTagged(obj: RawPtr): Boolean =
 +    (castRawPtrToLong(obj) & TagMask) != 0L
@@ -478,13 +438,16 @@ index 000000000..a3fdcc22c
 +    (castRawPtrToLong(obj) & 0xFFFFL).toShort
 +  @inline def decodeUInt(obj: RawPtr): scala.Int =
 +    (castRawPtrToLong(obj) & 0xFFFFFFFFL).toInt
++  // Long: the payload sign-extended from its top bit (bit 57)
++  @inline def decodeLong(obj: RawPtr): scala.Long =
++    (castRawPtrToLong(obj) << LongUnusedBits) >> LongUnusedBits
 +
 +  // Encode direction: given a primitive value, construct the tagged AnyRef
 +  // bit pattern directly - the mirror image of `codegen.Lower`'s
 +  // `genSmiBoxOp` (see that method for the compiler-side version of this
-+  // exact formula). Used by the 5 cache-backed `valueOf` methods
-+  // (java.lang.{Boolean,Byte,Short,Character,Integer} - Float has no JLS-
-+  // mandated cache, Long is out of scope for SMI entirely) on 64-bit, so an
++  // exact formula). Used by the cache-backed `valueOf` methods
++  // (java.lang.{Boolean,Byte,Short,Character,Integer,Long} - Float has no
++  // JLS-mandated cache) on 64-bit, so an
 +  // *explicit* `Integer.valueOf(x)`-style call gets the same zero-allocation,
 +  // tagged-identity treatment as implicit autoboxing already does.
 +  //
@@ -520,6 +483,13 @@ index 000000000..a3fdcc22c
 +    encode(UShortDiscriminant, value.toLong & 0xFFFFL, 0xFFFFL)
 +  @inline def encodeUInt(value: scala.Int): AnyRef =
 +    encode(UIntDiscriminant, value.toLong & 0xFFFFFFFFL, 0xFFFFFFFFL)
++
++  /** Can `value` be a tagged Long (does it survive the 58-bit payload)? */
++  @inline def fitsLong(value: scala.Long): Boolean =
++    ((value << LongUnusedBits) >> LongUnusedBits) == value
++  /** Requires `fitsLong(value)`. */
++  @inline def encodeLong(value: scala.Long): AnyRef =
++    encode(LongDiscriminant, value, (1L << DiscriminantShift) - 1L)
 +}
 +
 +/** Runtime-side counterpart of the compiler's `PtrTag` low-3-bit pointer
@@ -541,741 +511,138 @@ index 000000000..a3fdcc22c
 +  @inline def encode(rawptr: RawPtr): AnyRef =
 +    castRawPtrToObject(castLongToRawPtr(castRawPtrToLong(rawptr) | PtrDiscriminant))
 +}
-diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/ffi.scala b/nativelib/src/main/scala/scala/scalanative/runtime/ffi.scala
-index 62c59eb30..3248df1ce 100644
---- a/nativelib/src/main/scala/scala/scalanative/runtime/ffi.scala
-+++ b/nativelib/src/main/scala/scala/scalanative/runtime/ffi.scala
-@@ -57,6 +57,26 @@ object ffi {
-         desired: RawPtr
-     ): CBool = extern
- 
-+    @name("scalanative_atomic_compare_exchange_strong_int")
-+    private[runtime] def atomic_compare_exchange_int(
-+        ptr: RawPtr,
-+        expected: RawPtr,
-+        desired: Int
-+    ): CBool = extern
 +
-+    @name("scalanative_atomic_load_explicit_int")
-+    private[runtime] def atomic_load_int(
-+        ptr: RawPtr,
-+        memoryOrder: memory_order
-+    ): Int = extern
++/** Helpers for code that may receive any `AnyRef`, tagged immediates of
++ *  either scheme (`SmiBox`, `PtrBox`) included. A tagged reference has no
++ *  header: its class comes from the tag, and it has no lock word.
++ */
++object TaggedRef {
++  // Bit 63 (Smi) or any of the low 3 bits (PtrTag), see nir.Type.Smi/PtrTag.
++  private final val AnyTagMask = (1L << 63) | 0x7L
 +
-+    @name("scalanative_atomic_store_explicit_int")
-+    private[runtime] def atomic_store_int(
-+        ptr: RawPtr,
-+        v: Int,
-+        memoryOrder: memory_order
-+    ): Unit = extern
++  /** Is `obj` a tagged immediate of either scheme? Always false on 32-bit,
++   *  where codegen never tags.
++   */
++  @inline def isTagged(obj: RawPtr): Boolean =
++    !scala.scalanative.meta.LinktimeInfo.is32BitPlatform &&
++      (castRawPtrToLong(obj) & AnyTagMask) != 0L
 +
-     @name("scalanative_atomic_load_explicit_llong")
-     private[runtime] def atomic_load_llong(
-         ptr: RawPtr,
++  /** The class of a tagged immediate (requires `isTagged(obj)`). */
++  @noinline def classOf(obj: RawPtr): _Class[_] = {
++    val cls =
++      if (SmiBox.isTagged(obj)) SmiBox.discriminant(obj) match {
++        case 0 => scala.Predef.classOf[java.lang.Boolean]
++        case 1 => scala.Predef.classOf[java.lang.Byte]
++        case 2 => scala.Predef.classOf[java.lang.Short]
++        case 3 => scala.Predef.classOf[java.lang.Character]
++        case 4 => scala.Predef.classOf[java.lang.Integer]
++        case 5 => scala.Predef.classOf[java.lang.Float]
++        case 6 => scala.Predef.classOf[scala.scalanative.unsigned.UByte]
++        case 7 => scala.Predef.classOf[scala.scalanative.unsigned.UShort]
++        case 8 => scala.Predef.classOf[scala.scalanative.unsigned.UInt]
++        case 9 => scala.Predef.classOf[java.lang.Long]
++        case other =>
++          throw new IllegalStateException(
++            s"Unknown SMI discriminant $other in tagged pointer"
++          )
++      }
++      else {
++        // Ptr (kind 1) or a tagged reference class (kinds 2-7, e.g. Some):
++        // the classes in use are only known at link time.
++        val kind = (castRawPtrToLong(obj) & 0x7L).toInt
++        val rtti = PtrTagRtti.of(kind)
++        if (castRawPtrToLong(rtti) == 0L)
++          throw new IllegalStateException(s"Unknown pointer tag $kind")
++        castRawPtrToObject(rtti)
++      }
++    cls.asInstanceOf[_Class[_]]
++  }
++}
++
++/** The class of each PtrTag kind, generated by `codegen.Generate`. */
++@scala.scalanative.unsafe.extern
++private[runtime] object PtrTagRtti {
++  @scala.scalanative.unsafe.name("scalanative_ptrtag_rtti_of")
++  def of(kind: Int): RawPtr = scala.scalanative.unsafe.extern
++}
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/BasicMonitor.scala b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/BasicMonitor.scala
-index 2a3621286..1d37f54ca 100644
+index 93d1c22f3..0dcdffefa 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/BasicMonitor.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/BasicMonitor.scala
-@@ -4,7 +4,10 @@ package monitor
- import scala.annotation.tailrec
+@@ -2,6 +2,7 @@ package scala.scalanative.runtime
+ package monitor
  
- import scala.scalanative.annotation.alwaysinline
--import scala.scalanative.meta.LinktimeInfo.{is32BitPlatform => is32bit}
-+import scala.scalanative.meta.LinktimeInfo.{
-+  is32BitPlatform => is32bit,
-+  isCompactHeaders
-+}
+ import scala.scalanative.annotation.{alwaysinline, nospecialize}
++import scala.scalanative.meta.LinktimeInfo.isTinyObjectHeadersEnabled
  import scala.scalanative.runtime.Intrinsics._
- import scala.scalanative.runtime.VirtualThread
- import scala.scalanative.runtime.ffi._
-@@ -17,6 +20,9 @@ import LockWord._
- /** Lightweight monitor used for single-threaded execution, upon detection of
-  *  access from multiple threads is inflated in ObjectMonitor
-  *
-+ *  With compact object headers it delegates to CompactMonitor, then
-+ *  `lockWordRef` is the object itself.
-+ *
-  *  @param lockWordRef
-  *    Pointer to LockWord, internal field of every object header
-  */
-@@ -26,7 +32,10 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
-   import BasicMonitor._
-   type ThreadId = RawPtr
+ import scala.scalanative.runtime.ffi.stdatomic._
+ import scala.scalanative.runtime.ffi.stdatomic.memory_order._
+@@ -122,13 +123,22 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
+   @alwaysinline private def stateHint: Int =
+     loadInt(lockWordRef) & StateMask
  
-+  @alwaysinline private def compact = new CompactMonitor(lockWordRef)
-+
-   @alwaysinline def _notify(): Unit = {
-+    if (isCompactHeaders) return compact._notify()
-     val current = lockWord
-     if (current.isInflated) current.getObjectMonitor._notify()
-     else {
-@@ -36,6 +45,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
-   }
- 
-   @alwaysinline def _notifyAll(): Unit = {
-+    if (isCompactHeaders) return compact._notifyAll()
-     val current = lockWord
-     if (current.isInflated) current.getObjectMonitor._notifyAll()
-     else {
-@@ -45,15 +55,19 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
-   }
- 
-   @alwaysinline def _wait(): Unit =
--    getObjectMonitorForWait(Thread.currentThread())._wait()
-+    if (isCompactHeaders) compact._wait()
-+    else getObjectMonitorForWait(Thread.currentThread())._wait()
- 
-   @alwaysinline def _wait(timeout: Long): Unit =
--    getObjectMonitorForWait(Thread.currentThread())._wait(timeout)
-+    if (isCompactHeaders) compact._wait(timeout)
-+    else getObjectMonitorForWait(Thread.currentThread())._wait(timeout)
- 
-   @alwaysinline def _wait(timeout: Long, nanos: Int): Unit =
--    getObjectMonitorForWait(Thread.currentThread())._wait(timeout, nanos)
-+    if (isCompactHeaders) compact._wait(timeout, nanos)
-+    else getObjectMonitorForWait(Thread.currentThread())._wait(timeout, nanos)
- 
-   @inline def enter(obj: Object): Unit = {
-+    if (isCompactHeaders) return compact.enter()
-     val thread = Thread.currentThread()
-     if (thread == null) return // Not yet initialized
- 
-@@ -83,6 +97,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
-   }
- 
-   @inline def exit(obj: Object): Unit = {
-+    if (isCompactHeaders) return compact.exit()
-     val thread = Thread.currentThread()
-     if (thread == null) return // Not yet initialized
- 
-@@ -124,6 +139,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
-     } else storeRawPtr(lockWordRef, current.withDecresedRecursion)
- 
-   @alwaysinline def isLockedBy(thread: Thread): Boolean = {
-+    if (isCompactHeaders) return compact.isLockedBy(thread)
-     val current = lockWord
-     if (current.isInflated) current.getObjectMonitor.isLockedBy(thread)
-     else current.threadId == getThreadId(thread)
-@@ -281,7 +297,8 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
-   }
- 
-   def show: String =
--    if (lockWord.isInflated)
-+    if (isCompactHeaders) compact.show
-+    else if (lockWord.isInflated)
-       lockWord.getObjectMonitor.toString
-     else {
-       val lock = lockWord
-diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/CompactMonitor.scala b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/CompactMonitor.scala
-new file mode 100644
-index 000000000..e854247dc
---- /dev/null
-+++ b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/CompactMonitor.scala
-@@ -0,0 +1,275 @@
-+package scala.scalanative.runtime
-+package monitor
-+
-+import scala.annotation.tailrec
-+
-+import scala.scalanative.annotation.alwaysinline
-+import scala.scalanative.runtime.Intrinsics._
-+import scala.scalanative.runtime.VirtualThread
-+import scala.scalanative.runtime.ffi.stdatomic._
-+import scala.scalanative.runtime.ffi.stdatomic.memory_order._
-+import scala.scalanative.unsafe.{stackalloc => _, _}
-+
-+/** Lightweight locking, used with compact object headers.
-+ *
-+ *  The header has no room for a lock word: the lock state takes its 2 lowest
-+ *  bits (the offset of an RTTI is always aligned):
-+ *
-+ *    - 00 unlocked
-+ *    - 01 fast-locked, the owner has the object on its lock stack
-+ *    - 11 fast-locked, another thread waits for it: the owner inflates the lock
-+ *      when exiting it, the waiter then queues on the ObjectMonitor
-+ *    - 10 inflated, the ObjectMonitor is found in the MonitorTable
-+ *
-+ *  As in HotSpot's lightweight locking, the owner of a fast lock isn't stored in
-+ *  the object: a thread owns it iff the object is on its lock stack, which also
-+ *  holds one entry per recursive entry. A full lock stack, wait/notify and
-+ *  virtual threads (their carrier's lock stack isn't theirs) inflate the lock.
-+ *
-+ *  @param obj
-+ *    the locked object, its header is the first word
-+ */
-+private[runtime] final class CompactMonitor(val obj: RawPtr) extends AnyVal {
-+
-+  // The header is a 32 bit word: the offset of the RTTI in the RTTI space,
-+  // with the lock state in its 2 lowest bits
-+  @alwaysinline private def Unlocked = 0
-+  @alwaysinline private def FastLocked = 1
-+  @alwaysinline private def Inflated = 2
-+  @alwaysinline private def InflationRequested = 3
-+  @alwaysinline private def StateMask = 3
-+
-+  @alwaysinline private def loadHeader(): Int =
-+    atomic_load_int(obj, memory_order_acquire)
-+
-+  // Fast paths only: a stale value makes the CAS that follows fail
-+  @alwaysinline private def peekHeader(): Int = loadInt(obj)
-+
-+  @alwaysinline private def state(header: Int): Int = header & StateMask
-+
-+  @alwaysinline private def isFastLocked(header: Int): Boolean =
-+    (header & FastLocked) != 0
-+
-+  @alwaysinline private def withState(header: Int, state: Int): Int =
-+    (header & ~StateMask) | state
-+
-+  @alwaysinline private def compareAndSetHeader(
-+      expected: Int,
-+      value: Int
-+  ): Boolean = {
-+    val expectedPtr = stackalloc[Int]()
-+    storeInt(expectedPtr, expected)
-+    atomic_compare_exchange_int(obj, expectedPtr, value)
-+  }
-+
-+  // Not for virtual threads, see LockStack.current
-+  @alwaysinline private def lockStack = new LockStackRef(LockStack.current())
-+
-+  @alwaysinline private def monitor: ObjectMonitor = MonitorTable.get(obj)
-+
-+  @alwaysinline private def isVirtual(thread: Thread): Boolean =
-+    thread.isInstanceOf[VirtualThread]
-+
-+  /** Does the current platform thread hold the fast lock? */
-+  @alwaysinline private def ownsFastLock(thread: Thread, header: Int) =
-+    isFastLocked(header) && !isVirtual(thread) && lockStack.contains(obj)
-+
-+  @inline def enter(): Unit = {
-+    val ptr = LockStack.current()
-+    if (castRawPtrToLong(ptr) != 0L) {
-+      val stack = new LockStackRef(ptr)
-+      if (!stack.isFull) {
-+        val header = peekHeader()
-+        val s = state(header)
-+        if (s == Unlocked) {
-+          if (compareAndSetHeader(header, header | FastLocked)) {
-+            stack.push(obj)
-+            return
-+          }
-+        } else if (s != Inflated && stack.contains(obj)) {
-+          // Recursive entry, nobody else can change the owner
-+          stack.push(obj)
-+          return
-+        }
-+      }
-+    }
-+    enterSlowPath()
-+  }
-+
-+  @noinline private def enterSlowPath(): Unit = {
-+    val thread = Thread.currentThread()
-+    if (thread == null) return // Not yet initialized
-+    val header = loadHeader()
-+    if (state(header) == Inflated) monitor.enter(thread)
-+    else if (ownsFastLock(thread, header))
-+      // Recursive entry with a full lock stack
-+      inflate(thread).enter(thread)
-+    else waitingOnMonitorEnter(lockAndInflate(thread))
-+  }
-+
-+  @inline def exit(): Unit = {
-+    val ptr = LockStack.current()
-+    if (castRawPtrToLong(ptr) != 0L) {
-+      val stack = new LockStackRef(ptr)
-+      if (stack.isTop(obj)) {
-+        val header = peekHeader()
-+        if (state(header) == FastLocked) {
-+          stack.size = stack.size - 1
-+          if (stack.contains(obj)) return // recursive exit
-+          if (compareAndSetHeader(header, withState(header, Unlocked))) return
-+          // A waiter asked to inflate meanwhile
-+          stack.push(obj)
-+        }
-+      }
-+    }
-+    exitSlowPath()
-+  }
-+
-+  // Kept out of line so every synchronized exit site only carries the fast path.
-+  @noinline private def exitSlowPath(): Unit = {
-+    val thread = Thread.currentThread()
-+    if (thread == null) return // Not yet initialized
-+    val header = loadHeader()
-+    state(header) match {
-+      case 2 /* Inflated */ => monitor.exit(thread)
-+      case 0 /* Unlocked */ => () // can happen only on the main thread
-+      case _ =>
-+        if (!ownsFastLock(thread, header))
-+          throw new IllegalMonitorStateException(
-+            "Thread is not an owner of this object"
-+          )
-+        val stack = lockStack
-+        if (stack.count(obj) > 1) stack.removeLast(obj)
-+        else {
-+          // The last entry with a waiter, or a lock not on top of the stack
-+          val m = inflate(thread)
-+          m.exit(thread)
-+        }
-+    }
-+  }
-+
-+  @alwaysinline def isLockedBy(thread: Thread): Boolean = {
-+    val header = loadHeader()
-+    if (state(header) == Inflated) monitor.isLockedBy(thread)
-+    else (thread eq Thread.currentThread()) && ownsFastLock(thread, header)
-+  }
-+
-+  @alwaysinline def _notify(): Unit = {
-+    val header = loadHeader()
-+    if (state(header) == Inflated) monitor._notify()
-+    else ensureOwnsFastLock(header)
-+    // A fast lock has no wait queue, notify is a no-op once ownership is verified
-+  }
-+
-+  @alwaysinline def _notifyAll(): Unit = {
-+    val header = loadHeader()
-+    if (state(header) == Inflated) monitor._notifyAll()
-+    else ensureOwnsFastLock(header)
-+  }
-+
-+  @alwaysinline def _wait(): Unit = monitorForWait()._wait()
-+
-+  @alwaysinline def _wait(timeout: Long): Unit =
-+    monitorForWait()._wait(timeout)
-+
-+  @alwaysinline def _wait(timeout: Long, nanos: Int): Unit =
-+    monitorForWait()._wait(timeout, nanos)
-+
-+  @noinline private def ensureOwnsFastLock(header: Int): Unit = {
-+    val thread = Thread.currentThread()
-+    if (thread != null && !ownsFastLock(thread, header))
-+      throw new IllegalMonitorStateException(
-+        "Thread is not an owner of this object"
-+      )
-+  }
-+
-+  @noinline private def monitorForWait(): ObjectMonitor = {
-+    val header = loadHeader()
-+    if (state(header) == Inflated) monitor
-+    else {
-+      ensureOwnsFastLock(header)
-+      inflate(Thread.currentThread())
-+    }
-+  }
-+
-+  // Ask the owner of the fast lock to inflate it on exit
-+  @alwaysinline private def requestInflation(): Unit = {
-+    val header = loadHeader()
-+    if (state(header) == FastLocked)
-+      compareAndSetHeader(header, withState(header, InflationRequested))
-+  }
-+
-+  /** Takes the lock of an object owned by another thread (or by nobody, for a
-+   *  virtual thread) and inflates it, or enters its inflated monitor.
++  /** scalino's 32-bit header (LinktimeInfo.isTinyObjectHeadersEnabled) holds
++   *  the class reference above the lock state: every write of the state
++   *  keeps those bits, which never change while the object is alive.
 +   */
-+  @inline private def lockAndInflate(thread: Thread): Unit = {
-+    // Fetched once, see BasicMonitor.lockAndInflate
-+    lazy val nativeThread = NativeThread.currentNativeThread
++  @alwaysinline private def classBits: Int =
++    if (isTinyObjectHeadersEnabled) loadInt(lockWordRef) & ~StateMask
++    else 0
 +
-+    // Takes the fast lock for inflating it, the object is never pushed on the
-+    // lock stack. false once inflated by its owner.
-+    @tailrec def acquire(yields: Int, backoffNanos: Int): Boolean = {
-+      def MaxSleepNanos = 128000
-+      val header = loadHeader()
-+      val s = state(header)
-+      if (s == Inflated) false
-+      else if (s == Unlocked &&
-+          compareAndSetHeader(header, withState(header, FastLocked))) true
-+      else if (yields > 8) {
-+        requestInflation()
-+        thread match {
-+          case _: VirtualThread =>
-+            // Avoid pinning a carrier while contending on a fast lock
-+            Thread.`yield`()
-+            acquire(yields, backoffNanos)
-+          case _ =>
-+            val native = nativeThread
-+            if (native != null) native.sleepNanos(backoffNanos)
-+            else Thread.`yield`()
-+            acquire(yields, (backoffNanos * 3 / 2).min(MaxSleepNanos))
-+        }
-+      } else {
-+        NativeThread.onSpinWait()
-+        acquire(yields + 1, backoffNanos)
-+      }
-+    }
+   @alwaysinline private def storeState(state: Int): Unit =
+-    atomic_store_int(lockWordRef, state, memory_order_release)
++    atomic_store_int(lockWordRef, classBits | state, memory_order_release)
+ 
+   @alwaysinline private def casState(expected: Int, state: Int): Boolean = {
++    val bits = classBits
+     val expectedPtr = stackalloc[Int]()
+-    storeInt(expectedPtr, expected)
+-    atomic_compare_exchange_int(lockWordRef, expectedPtr, state)
++    storeInt(expectedPtr, bits | expected)
++    atomic_compare_exchange_int(lockWordRef, expectedPtr, bits | state)
+   }
+ 
+   @nospecialize @noinline private def enterSlowPath(
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/ObjectMonitor.scala b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/ObjectMonitor.scala
+index 15b49e7a1..c6f9d0063 100644
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/ObjectMonitor.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/ObjectMonitor.scala
+@@ -31,6 +31,10 @@ private[monitor] class ObjectMonitor(obj: Object)
+     extends WeakReference[Object](ObjectMonitor.weakReferent(obj)) {
+   import ObjectMonitor._
+ 
++  // MonitorTable finds the monitor by the address of the object (see
++  // LockStack.hashOf): an evacuating collection must not move it.
++  GC.noteIdentityHash(Intrinsics.castObjectToRawPtr(obj))
 +
-+    if (acquire(yields = 0, backoffNanos = 1000)) inflate(thread)
-+    else monitor.enter(thread)
-+  }
-+
-+  /** Inflates the fast lock owned by `thread`: its entries move from the lock
-+   *  stack to a new ObjectMonitor, owned by `thread`.
-+   */
-+  private def inflate(thread: Thread): ObjectMonitor = {
-+    val entries =
-+      if (isVirtual(thread)) 1
-+      else {
-+        val stack = lockStack
-+        val n = stack.count(obj)
-+        stack.removeAll(obj)
-+        n.max(1)
-+      }
-+    val objectMonitor = new ObjectMonitor()
-+    objectMonitor.enter(thread)
-+    objectMonitor.recursion += entries - 1
-+    MonitorTable.register(obj, objectMonitor)
-+
-+    // Only the state changes, a waiter may still turn 01 into 11 meanwhile
-+    var done = false
-+    while (!done) {
-+      val header = loadHeader()
-+      done = compareAndSetHeader(header, withState(header, Inflated))
-+    }
-+    atomic_thread_fence(memory_order_seq_cst)
-+    objectMonitor
-+  }
-+
-+  def show: String = {
-+    val header = loadHeader()
-+    state(header) match {
-+      case 2 => monitor.toString
-+      case s  => s"CompactMonitor(state=$s)"
-+    }
-+  }
-+}
-diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/LockStack.scala b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/LockStack.scala
-new file mode 100644
-index 000000000..8817080f0
---- /dev/null
-+++ b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/LockStack.scala
-@@ -0,0 +1,93 @@
-+package scala.scalanative.runtime
-+package monitor
-+
-+import scala.scalanative.annotation.alwaysinline
-+import scala.scalanative.runtime.Intrinsics._
-+import scala.scalanative.unsafe._
-+
-+/** The objects fast-locked by the current thread, see lock_stack.c. Extern, so
-+ *  the lock path never needs a module to be loaded.
-+ */
-+@extern
-+private[runtime] object LockStack {
-+  /** null while a virtual thread is mounted, its carrier owns the stack */
-+  @name("scalanative_monitor_lock_stack")
-+  def current(): RawPtr = extern
-+
-+  @name("scalanative_monitor_set_virtual_mounted")
-+  def setVirtualMounted(mounted: Boolean): Unit = extern
-+}
-+
-+/** Operations on the lock stack of the current thread, layout:
-+ *  `{ intptr_t size; void *objects[Capacity]; }`.
-+ */
-+private[monitor] final class LockStackRef(val ptr: RawPtr) extends AnyVal {
-+  @alwaysinline def size: Int = loadLong(ptr).toInt
-+  @alwaysinline def size_=(value: Int): Unit = storeLong(ptr, value.toLong)
-+
-+  @alwaysinline private def slot(index: Int): RawPtr =
-+    elemRawPtr(ptr, castIntToRawSize((index + 1) * 8))
-+
-+  @alwaysinline def apply(index: Int): RawPtr = loadRawPtr(slot(index))
-+
-+  // Must match LOCK_STACK_CAPACITY in lock_stack.c
-+  @alwaysinline def isFull: Boolean = size == 8
-+
-+  @alwaysinline private def same(a: RawPtr, b: RawPtr): Boolean =
-+    castRawPtrToLong(a) == castRawPtrToLong(b)
-+
-+  /** Needs `!isFull` */
-+  @alwaysinline def push(obj: RawPtr): Unit = {
-+    val n = size
-+    storeRawPtr(slot(n), obj)
-+    size = n + 1
-+  }
-+
-+  @alwaysinline def isTop(obj: RawPtr): Boolean = {
-+    val n = size
-+    n > 0 && same(apply(n - 1), obj)
-+  }
-+
-+  /** Occurrences of `obj`, how many times the current thread entered it */
-+  def count(obj: RawPtr): Int = {
-+    var n = 0
-+    var i = size - 1
-+    while (i >= 0) {
-+      if (same(apply(i), obj)) n += 1
-+      i -= 1
-+    }
-+    n
-+  }
-+
-+  @alwaysinline def contains(obj: RawPtr): Boolean = {
-+    var i = size - 1
-+    while (i >= 0 && !same(apply(i), obj)) i -= 1
-+    i >= 0
-+  }
-+
-+  /** Removes the most recent occurrence of `obj` */
-+  def removeLast(obj: RawPtr): Unit = {
-+    var i = size - 1
-+    while (i >= 0 && !same(apply(i), obj)) i -= 1
-+    if (i >= 0) removeAt(i)
-+  }
-+
-+  /** Removes every occurrence of `obj` */
-+  def removeAll(obj: RawPtr): Unit = {
-+    var i = size - 1
-+    while (i >= 0) {
-+      if (same(apply(i), obj)) removeAt(i)
-+      i -= 1
-+    }
-+  }
-+
-+  private def removeAt(index: Int): Unit = {
-+    val n = size
-+    var i = index
-+    while (i < n - 1) {
-+      storeRawPtr(slot(i), apply(i + 1))
-+      i += 1
-+    }
-+    size = n - 1
-+  }
-+}
-diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/MonitorTable.scala b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/MonitorTable.scala
-new file mode 100644
-index 000000000..ba5bdfd54
---- /dev/null
-+++ b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/MonitorTable.scala
-@@ -0,0 +1,156 @@
-+package scala.scalanative.runtime
-+package monitor
-+
-+import java.lang.ref.WeakReference
-+
-+import scala.scalanative.annotation.alwaysinline
-+import scala.scalanative.meta.LinktimeInfo.{
-+  isCompactHeaders,
-+  isMultithreadingEnabled
-+}
-+import scala.scalanative.runtime.Intrinsics._
-+import scala.scalanative.runtime.ffi.stdatomic._
-+import scala.scalanative.runtime.ffi.stdatomic.memory_order._
-+import scala.scalanative.unsafe.{stackalloc => _, _}
-+
-+/** Inflated monitors by object, used only with compact object headers.
-+ *
-+ *  The header of an object keeps only the state of its lock (see
-+ *  CompactMonitor), so an inflated monitor is found by the address of its
-+ *  object. The object's block is pinned when the monitor is registered, a
-+ *  moving collector never changes that address. The table keeps the monitors
-+ *  alive, objects are referenced only weakly: the entry of a collected object
-+ *  is reused by a later object at the same address, or dropped when the table
-+ *  is rebuilt. Monitors are never deflated.
-+ *
-+ *  Lookups don't lock: an object's entry is complete before its header says
-+ *  that it is inflated, and lookups only happen after reading that header.
-+ */
-+private[runtime] object MonitorTable {
-+  private final class Table(val capacity: Int) {
-+    // Object addresses, 0 for an empty slot
-+    val keys = new scala.Array[Long](capacity)
-+    val owners = new scala.Array[WeakReference[AnyRef]](capacity)
-+    val monitors = new scala.Array[ObjectMonitor](capacity)
-+    var used = 0
-+    // Bumped by every update, see register
-+    var version = 0
-+  }
-+
-+  @alwaysinline private def InitialCapacity = 1024
-+
-+  @volatile private var table: Table = _
-+  // Spin lock guarding the updates, stored off-heap
-+  private var lockCell: RawPtr = _
-+
-+  /** Needs to be called before any monitor is inflated, from the single
-+   *  threaded part of the runtime initialization.
-+   */
-+  private[runtime] def init(): Unit =
-+    if (isCompactHeaders && isMultithreadingEnabled) {
-+      if (table == null) {
-+        lockCell = ffi.malloc(castIntToRawSize(4))
-+        storeInt(lockCell, 0)
-+        table = new Table(InitialCapacity)
-+      }
-+    }
-+
-+  @alwaysinline private def indexOf(addr: Long, capacity: Int): Int = {
-+    // Fibonacci hashing of the address without its always-zero low bits
-+    val h = (addr >>> 3) * 0x9e3779b97f4a7c15L
-+    (h >>> 32).toInt & (capacity - 1)
-+  }
-+
-+  /** The monitor of an object whose header says it is inflated */
-+  def get(obj: RawPtr): ObjectMonitor = {
-+    val addr = castRawPtrToLong(obj)
-+    val t = table
-+    val mask = t.capacity - 1
-+    var i = indexOf(addr, t.capacity)
-+    while (true) {
-+      val key = t.keys(i)
-+      if (key == addr) return t.monitors(i)
-+      if (key == 0L)
-+        throw new IllegalStateException("Inflated monitor not found")
-+      i = (i + 1) & mask
-+    }
-+    null
-+  }
-+
-+  /** Registers the monitor of `obj`, before its header is marked inflated */
-+  private[monitor] def register(obj: RawPtr, monitor: ObjectMonitor): Unit = {
-+    // The address is the key, the object must never move
-+    GC.noteIdentityHash(obj)
-+    // Allocate outside of the lock, GC can't suspend threads waiting for it
-+    val ref = new WeakReference[AnyRef](castRawPtrToObject(obj))
-+    val addr = castRawPtrToLong(obj)
-+    while (true) {
-+      lock()
-+      val t = table
-+      val version = t.version
-+      val fits = (t.used + 1) * 2 <= t.capacity
-+      if (fits) {
-+        val mask = t.capacity - 1
-+        var i = indexOf(addr, t.capacity)
-+        while (t.keys(i) != 0L && t.keys(i) != addr) i = (i + 1) & mask
-+        // A used slot with this address belongs to a collected object
-+        t.monitors(i) = monitor
-+        t.owners(i) = ref
-+        if (t.keys(i) == 0L) {
-+          t.keys(i) = addr
-+          t.used += 1
-+        }
-+        t.version += 1
-+      }
-+      unlock()
-+      if (fits) return
-+      // Built without the lock, it allocates: installed only if nothing
-+      // changed meanwhile, else retried
-+      val bigger = rebuild(t)
-+      lock()
-+      if ((table eq t) && t.version == version) table = bigger
-+      unlock()
-+    }
-+  }
-+
-+  /** A table with the entries of live objects, twice as big as they need */
-+  private def rebuild(old: Table): Table = {
-+    var live = 0
-+    var i = 0
-+    while (i < old.capacity) {
-+      if (old.keys(i) != 0L && old.owners(i).get() != null) live += 1
-+      i += 1
-+    }
-+    var capacity = InitialCapacity
-+    while (capacity < (live + 1) * 4) capacity *= 2
-+    val t = new Table(capacity)
-+    val mask = capacity - 1
-+    i = 0
-+    while (i < old.capacity) {
-+      val addr = old.keys(i)
-+      if (addr != 0L && old.owners(i).get() != null) {
-+        var j = indexOf(addr, capacity)
-+        while (t.keys(j) != 0L) j = (j + 1) & mask
-+        t.monitors(j) = old.monitors(i)
-+        t.owners(j) = old.owners(i)
-+        t.keys(j) = addr
-+        t.used += 1
-+      }
-+      i += 1
-+    }
-+    t
-+  }
-+
-+  private def lock(): Unit = {
-+    val expected = stackalloc[Int]()
-+    var acquired = false
-+    while (!acquired) {
-+      storeInt(expected, 0)
-+      acquired = atomic_compare_exchange_int(lockCell, expected, 1)
-+      if (!acquired) NativeThread.onSpinWait()
-+    }
-+  }
-+
-+  private def unlock(): Unit =
-+    atomic_store_int(lockCell, 0, memory_order_release)
-+}
+   /* The monitor is itself the weak reference to its object, which it must not
+    * keep alive. Objects in static storage are never collected, and no
+    * collector is asked to watch them.
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/package.scala b/nativelib/src/main/scala/scala/scalanative/runtime/package.scala
-index 18ae5b55d..dbb092c5d 100644
+index c94c1024f..81c6f04da 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/package.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/package.scala
-@@ -5,7 +5,10 @@ import java.{lang => jl}
- 
- import scala.annotation.nowarn
- 
--import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
-+import scala.scalanative.meta.LinktimeInfo.{
-+  isCompactHeaders,
-+  isMultithreadingEnabled
-+}
- import scalanative.annotation.alwaysinline
- import scalanative.runtime.Intrinsics._
- import scalanative.runtime.ffi.stdatomic.{atomic_thread_fence, memory_order}
-@@ -38,17 +41,40 @@ package object runtime {
-       getMonitor(obj).exit(obj)
-     }
- 
-+  /** Is `obj`'s bit pattern a tagged immediate (bit 0 set) rather than a
-+   *  real, aligned heap pointer? Safe to call unconditionally on every
-+   *  platform/object: real pointers are always aligned (bit 0 clear, see
-+   *  `nir.Type.Smi`'s alignment audit), so this is trivially `false` for
-+   *  every ordinary object and on 32-bit (where tagging never happens).
-+   */
-+  @alwaysinline
-+  private def isSmiTagged(obj: _Object): Boolean =
-+    (castRawPtrToLong(castObjectToRawPtr(obj)) & 1L) != 0L
-+
+@@ -41,7 +41,18 @@ package object runtime {
    /** Get monitor for given object. */
    @alwaysinline
    def getMonitor(obj: _Object) = {
 -    if (isMultithreadingEnabled)
-+    if (isSmiTagged(obj))
-+      // A tagged immediate (Boolean/Byte/Short/Char/Int/Float/UByte/UShort/
-+      // UInt boxed via tagged-pointer boxing, see nir.Type.Smi) has no
-+      // header and no lock word of its own - `synchronized(taggedValue)` /
-+      // `.wait()`/`.notify()` on one is unsupported, not silently
-+      // coarsened onto a shared sentinel monitor.
++    if (TaggedRef.isTagged(castObjectToRawPtr(obj)))
++      // A tagged immediate (a primitive box, see nir.Type.Smi, or a Ptr box,
++      // see nir.Type.PtrTag) has no header and no lock word of its own -
++      // `synchronized(taggedValue)` / `.wait()`/`.notify()` on one is
++      // unsupported, not silently coarsened onto a shared sentinel monitor.
++      // For a Ptr box the word points into the pointee: taking the lock
++      // would write lock bits into whatever memory that is.
 +      throw new RuntimeException(
 +        "Monitor operations (synchronized/wait/notify) are not supported " +
-+          "on SMI-tagged boxed primitives"
++          "on tagged boxed values (primitives and Ptr)"
 +      )
-+    else if (isMultithreadingEnabled && isCompactHeaders) {
-+      // The lock is stored in the header word itself
-+      new BasicMonitor(castObjectToRawPtr(obj))
-+    } else if (isMultithreadingEnabled) {
-       new BasicMonitor(
-         elemRawPtr(
-           castObjectToRawPtr(obj),
-           castIntToRawSize(MemoryLayout.Object.LockWordOffset)
-         )
-       )
--    else
-+    } else
++    else if (isMultithreadingEnabled)
+       new BasicMonitor(LockWord.ref(obj))
+     else
        throw new IllegalStateException(
-         "Monitors unavilable in single threaded mode"
-       )
-@@ -77,6 +103,7 @@ package object runtime {
-       stackSize = 0 /* detect */
-     )
-     StackOverflowGuards.setup(isMainThread = true)
-+    monitor.MonitorTable.init()
- 
-     OutOfMemory.preallocateFallback()
- 
-@@ -155,8 +182,18 @@ package object runtime {
+@@ -151,8 +162,18 @@ package object runtime {
      catch {
        case ex: jl.Throwable =>
          val threadName = "\"" + thread.getName() + "\""
@@ -1295,73 +662,6 @@ index 18ae5b55d..dbb092c5d 100644
          )
      }
    }
-@@ -294,6 +331,18 @@ package object runtime {
-     else
-       waitForModuleInitializationSingleThreaded(moduleSlot, cls)
- 
-+  /** Does the module slot value hold an object of class `cls`? The class (or
-+   *  its id with compact headers) is the first field of the object header.
-+   */
-+  @alwaysinline private def moduleHasClass(
-+      moduleRef: RawPtr,
-+      cls: Class[_]
-+  ): Boolean =
-+    if (isCompactHeaders)
-+      castRawPtrToLong(loadHeaderRtti(moduleRef)) ==
-+        castRawPtrToLong(castObjectToRawPtr(cls))
-+    else Intrinsics.loadObject(moduleRef) eq cls
-+
-   private def waitForModuleInitializationMultithreaded(
-       moduleSlot: unsafe.Ptr[AnyRef],
-       cls: Class[_]
-@@ -328,11 +377,10 @@ package object runtime {
-             awaitNotification()
-           } else {
-             // Assumes Class[?] is always 1st filed in the object header
--            val rtti = Intrinsics.loadObject(moduleRef)
--            if (rtti eq cls)
-+            if (moduleHasClass(moduleRef, cls))
-               return Intrinsics.castRawPtrToObject(moduleRef) // happy-path
- 
--            if (rtti eq classOf[ExceptionInInitializerError]) {
-+            if (moduleHasClass(moduleRef, classOf[ExceptionInInitializerError])) {
-               val ex: ExceptionInInitializerError = Intrinsics
-                 .castRawPtrToObject(moduleRef)
-                 .asInstanceOf[ExceptionInInitializerError]
-@@ -367,9 +415,9 @@ package object runtime {
-         moduleSlot.rawptr,
-         ffi.stdatomic.memory_order.memory_order_acquire
-       )
--      val rtti = Intrinsics.loadObject(moduleRef)
--      if (rtti eq cls) return Intrinsics.castRawPtrToObject(moduleRef)
--      if (rtti eq classOf[ExceptionInInitializerError]) {
-+      if (moduleHasClass(moduleRef, cls))
-+        return Intrinsics.castRawPtrToObject(moduleRef)
-+      if (moduleHasClass(moduleRef, classOf[ExceptionInInitializerError])) {
-         val ex = Intrinsics
-           .castRawPtrToObject(moduleRef)
-           .asInstanceOf[ExceptionInInitializerError]
-@@ -383,6 +431,20 @@ package object runtime {
-     ???
-   }
- 
-+  /** Reads the class of a real (non-tagged, non-null) object, whatever its header encoding is */
-+  @alwaysinline private[runtime] def loadHeaderRtti(obj: RawPtr): RawPtr =
-+    if (meta.LinktimeInfo.isCompactHeaders) {
-+      // The offset of the RTTI in the RTTI space, see codegen.RttiSpace
-+      val offset = loadInt(obj) & MemoryLayout.CompactHeaderRttiMask
-+      elemRawPtr(RttiSpace.base, castIntToRawSizeUnsigned(offset))
-+    } else loadRawPtr(obj)
-+
-+  /** Start of the RTTI space with compact object headers, see rtti_space.c */
-+  @extern private[runtime] object RttiSpace {
-+    @name("scalanative_rtti_space_base")
-+    var base: RawPtr = extern
-+  }
-+
-   @extern private[runtime] object StackOverflowGuards {
-     @name("scalanative_StackOverflowGuards_size")
-     def size: Int = extern
 diff --git a/nativelib/src/main/scala/scala/scalanative/unsafe/Ptr.scala b/nativelib/src/main/scala/scala/scalanative/unsafe/Ptr.scala
 index e77bb9aef..4910e50fb 100644
 --- a/nativelib/src/main/scala/scala/scalanative/unsafe/Ptr.scala

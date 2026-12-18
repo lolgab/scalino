@@ -12,13 +12,15 @@ The patches are split by area, with disjoint file sets, so they are independent 
 
 | patch | contents |
 | --- | --- |
+| `0000-upstream-*` | open upstream PRs carried until they are merged (now #5707 lightweight locking and #5751 compact object headers); not written by the regen script |
 | `selfhost` | the few `nscplugin` hunks that only compile against scalino's self-hosted dotc; `01a` reverts it while sbt runs |
 | `nscplugin-tagging` | SMI / pointer tagging, enum-with-explicit-nulls |
 | `javalib` | zip file system provider, provider-generic `Files`, SMI boxes, ... |
-| `nir-util`, `interflow`, `codegen`, `linker`, `build-tools` | the `tools`/`nir`/`util` modules: escape analysis, direct LLVM codegen, incremental builds, link-time pruning, PGO |
-| `runtime-scala` | `nativelib` Scala code: monitors, `SmiBox`, thread slots |
-| `gc-immix-commix` | Immix/Commix: evacuation, compact headers, shared recycle pool, release to OS |
-| `gc-shared-and-runtime-c` | trampoline (aarch64 resume via sigreturn), stack overflow poll count, compact headers (RTTI space, lock stack) |
+| `nir-util`, `interflow`, `codegen`, `linker`, `build-tools` | the `tools`/`nir`/`util` modules: escape analysis, SMI/pointer tagging, lower cache, incremental builds, link-time pruning, PGO |
+| `runtime-scala` | `nativelib` Scala code: `SmiBox`, tagged references |
+| `gc-immix-commix` | Immix/Commix: evacuation, parallel stop-the-world phases, generational minors, shared recycle pool, release to OS |
+| `clib-posixlib-windowslib` | Cosmopolitan libc bindings, write barriers on C atomics |
+| `gc-shared-and-runtime-c` | trampoline (aarch64 resume via sigreturn), PtrTag RTTI table, Cosmopolitan runtime |
 | `docs` | `gc-safepoint-trampoline.md` |
 
 ## Bumping `SCALA_NATIVE_REF`
@@ -27,13 +29,16 @@ Replaying 80-odd stacked patches one by one re-resolves the same conflicts every
 do one merge instead:
 
 1. Clone Scala Native (full history). Make a branch `base` at the old upstream commit and apply the series
-   to it, one commit; make `new-base` at the new upstream commit.
+   to it, one commit, leaving out the patches upstream has merged since; make `new-base` at the new
+   upstream commit, plus a merge of any open upstream PR we carry (`git fetch origin pull/N/head`).
 2. `git checkout -b merged new-base && git merge --no-commit <patched branch>`, resolve the conflicts once.
    Where upstream moved code (it moved Immix/Commix shared code to `gc/immix_commix/` once), port the
    patched behaviour to the new place instead of keeping the old file.
 3. Build with `sbt` (revert the `selfhost` patch first, as `01a` does) and fix what 3.x/Scala Native changed.
 4. `build/tools/regen-scala-native-patches.py <clone> new-base merged patches` rewrites the series and checks
-   that applying it to `new-base` gives exactly `merged`.
+   that applying it to `new-base` gives exactly `merged`. It deletes every `scala-native-*.patch` first: write
+   the carried upstream PRs again with `git diff --binary --no-renames <new upstream commit> new-base >
+   patches/scala-native-0000-upstream-<prs>.patch`.
 5. Bump `SCALA_NATIVE_REF`/`SCALA_NATIVE_VERSION` (`project/ScalaNativeBuildInfo.scala`'s `baseVersion`) in
    `versions.env`, and the values in `build/selfhost/ScalaNativeBuildInfo.scala`.
 
@@ -42,13 +47,11 @@ Check each patched area against upstream before keeping it. Upstream has already
 `Files` probes, interior-pointer conservative marking, the shared yieldpoint trap page, the inline module-load
 fast path, the connect `SO_ERROR` check, the `\e` regex escape, ...).
 
-Compact headers keep upstream's RTTI, which depends only on a type and its ancestors; no whole-program class ids.
-Codegen lays every RTTI out in one global, the RTTI space (`codegen/RttiSpace.scala`), and each RTTI symbol becomes
-an alias of its place there. The object header is then a 32-bit word, the RTTI's offset in that space, with the
-lock state in its 2 lowest bits (like HotSpot's compressed class pointers). Locking is lightweight locking as in
-HotSpot (`runtime/monitor/CompactMonitor.scala`): a per-thread lock stack in C (`lock_stack.c`) for fast locks,
-inflated monitors found by object address in `MonitorTable`. Arrays keep a 16-byte header (upstream's stride
-field, padded); byte arrays keep their elements at offset 24 for jsoniter-scala.
+Object headers and locking are upstream's (class references relative to `__scalanative_class_base`, #5689;
+lightweight locking, #5707; one 64-bit header word, #5751). Scalino adds only what its own features need:
+evacuation marks a moved object with the low header bits `0b11` (`Object_IsForwarded`), objects whose address
+is their identity (hash codes, inflated monitors) are pinned with `GC.noteIdentityHash`, and the instances of
+captureless lambdas are in the class base, since they are allocated statically.
 
 ## Binary compatibility with libraries built for released Scala Native
 

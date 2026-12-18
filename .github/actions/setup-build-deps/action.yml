@@ -33,12 +33,6 @@ runs:
       shell: bash
       run: |
         sudo apt-get update -y
-        # libzstd-dev provides libzstd.a (llvm-config's static libs omit it although LLVM_ENABLE_ZSTD
-        # needs it) and pkg-config lets the build script find that .a instead of the neighbouring
-        # libzstd.so. libtinfo-dev provides the libtinfo.so symlink for -ltinfo: libLLVMSupport.a calls
-        # set_curterm/setupterm/tigetnum/del_curterm, which llvm-config --system-libs omits; the runner
-        # only has the runtime libtinfo.so.6.
-        #
         # Not the distro's clang/llvm-dev (Ubuntu 24.04: LLVM 18): apt.llvm.org gives a current LLVM,
         # matching macOS's `brew install llvm`. This matters since scalino-linkdriver links in
         # release-fast (docs/findings.md): its aggressive passes can trip version-specific AArch64
@@ -47,27 +41,25 @@ runs:
         # commit didn't reproduce in 15/15 runs.
         wget -O /tmp/llvm.sh https://apt.llvm.org/llvm.sh
         chmod +x /tmp/llvm.sh
-        # `all` also installs llvm-20-dev, which carries the per-component libLLVM*.a static archives.
+        # `all` also installs the LLVM tools, llvm-config and llvm-profdata (build/pgo).
         sudo /tmp/llvm.sh 20 all
-        sudo apt-get install -y libzstd-dev libtinfo-dev pkg-config
+        sudo apt-get install -y pkg-config
         # /usr/lib/llvm-20/bin has the unversioned clang/clang++/llvm-config symlinks; put it ahead of
         # /usr/bin so `command -v clang` doesn't pick the distro clang.
         echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
 
-    - name: Install llvm-config/libLLVM (macOS arm64)
+    - name: Install LLVM (macOS arm64)
       if: runner.os == 'macOS' && runner.arch == 'ARM64'
       shell: bash
       run: |
-        # Xcode CLT ships clang/clang++ but not llvm-config/libLLVM. The direct LLVM-C codegen backend
-        # (build/04-build-scalino-linkdriver.sh) links scalino-linkdriver statically against libLLVM
-        # (+ zstd, a dependency of the llvm formula) so the released binary needs no LLVM at runtime.
-        # pkg-config, used to find zstd's static .a, is preinstalled on the runners.
+        # Xcode CLT ships clang/clang++ but not the LLVM tools: llvm-config/llvm-profdata for build/pgo,
+        # and a clang as current as the Linux runners'.
         brew install llvm
         echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
 
     # Homebrew builds no bottles for Intel Macs since September 2026: `brew install llvm` compiled LLVM
     # and ten dependencies from source there, 5 hours and more, and the jobs timed out. conda-forge
-    # still publishes osx-64 LLVM, with the per-component static archives (~1 min, cached after).
+    # still publishes osx-64 LLVM (~1 min, cached after), for llvm-config/llvm-profdata (build/pgo).
     # Same LLVM as the arm64 Macs get from Homebrew; bump the pin with the formula.
     - name: Install LLVM from conda-forge (macOS x86_64)
       if: runner.os == 'macOS' && runner.arch == 'X64'

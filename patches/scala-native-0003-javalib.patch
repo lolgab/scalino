@@ -1,3 +1,94 @@
+diff --git a/javalib/src/main/resources/scala-native/ifaddrs.c b/javalib/src/main/resources/scala-native/ifaddrs.c
+index 760941f1b..7081f3fac 100644
+--- a/javalib/src/main/resources/scala-native/ifaddrs.c
++++ b/javalib/src/main/resources/scala-native/ifaddrs.c
+@@ -40,7 +40,13 @@ struct scalanative_ifaddrs {
+     unsigned int ifa_flags;       /* Flags from SIOCGIFFLAGS */
+     struct sockaddr *ifa_addr;    /* Address of interface */
+     struct sockaddr *ifa_netmask; /* Netmask of interface */
+-#ifndef __linux__
++#if defined(__COSMOPOLITAN__)
++    // Cosmopolitan libc: an anonymous union, no #define
++    union {
++        struct sockaddr *ifa_broadaddr;
++        struct sockaddr *ifa_dstaddr;
++    };
++#elif !defined(__linux__)
+     struct sockaddr *ifa_dstaddr; // macOS/BSD #define's ifa_broadcast to this.
+ #else
+     union {
+diff --git a/javalib/src/main/resources/scala-native/net/if_dl.c b/javalib/src/main/resources/scala-native/net/if_dl.c
+index a61fb3a56..2eb457eae 100644
+--- a/javalib/src/main/resources/scala-native/net/if_dl.c
++++ b/javalib/src/main/resources/scala-native/net/if_dl.c
+@@ -2,8 +2,8 @@
+     defined(__SCALANATIVE_JAVALIB_NET_IF_DL)
+ #ifdef _WIN32
+ // NO Windows support
+-#elif defined(__linux__) || defined(__NetBSD__)
+-// Does not exist on Linux, so no check
++#elif defined(__linux__) || defined(__NetBSD__) || defined(__COSMOPOLITAN__)
++// Does not exist on Linux nor Cosmopolitan libc, so no check
+ // Does exist on NetBSD but it has defines:
+ //   #define sdl_type        sdl_addr.dl_type
+ //   #define sdl_nlen        sdl_addr.dl_nlen
+diff --git a/javalib/src/main/resources/scala-native/time_nano.c b/javalib/src/main/resources/scala-native/time_nano.c
+index d8800bd30..f5654741d 100644
+--- a/javalib/src/main/resources/scala-native/time_nano.c
++++ b/javalib/src/main/resources/scala-native/time_nano.c
+@@ -40,6 +40,10 @@ long long scalanative_nano_time() {
+     int clock = CLOCK_MONOTONIC_PRECISE; // OS has no CLOCK_MONOTONIC_RAW
+ #elif defined(__OpenBSD__) || defined(__NetBSD__)
+     int clock = CLOCK_MONOTONIC; // OpenBSD has only CLOCK_MONOTONIC
++#elif defined(__COSMOPOLITAN__)
++    // Cosmopolitan rejects CLOCK_MONOTONIC_RAW on x86_64 macOS (EINVAL, so
++    // this returned 0 every time) and on OpenBSD
++    int clock = CLOCK_MONOTONIC;
+ #else  // Linux, macOS
+     int clock = CLOCK_MONOTONIC_RAW;
+ #endif // !FreeBSD || !OpenBSD
+diff --git a/javalib/src/main/resources/scala-native/z.c b/javalib/src/main/resources/scala-native/z.c
+index 6538f6cc7..7ce5143c5 100644
+--- a/javalib/src/main/resources/scala-native/z.c
++++ b/javalib/src/main/resources/scala-native/z.c
+@@ -2,6 +2,21 @@
+ 
+ #include <zlib.h>
+ 
++#if defined(__COSMOPOLITAN__)
++// Cosmopolitan libc's zlib (part of libcosmo, every name prefixed with _Cz_)
++// has no z_off_t, its gzgetc macro falls back to a __gzgetc it doesn't rename,
++// and it declares inflateBackInit as a function: what stock zlib's macros
++// expand to, gzgetc_ and inflateBackInit_, is what libcosmo has.
++typedef z_off64_t z_off_t;
++#undef gzgetc
++#define gzgetc gzgetc_
++int inflateBackInit_(z_streamp strm, int windowBits, unsigned char *window,
++                     const char *version, int stream_size);
++#define inflateBackInit(strm, windowBits, window)                              \
++    inflateBackInit_((strm), (windowBits), (window), ZLIB_VERSION,             \
++                     (int)sizeof(z_stream))
++#endif
++
+ int scalanative_z_no_flush() { return Z_NO_FLUSH; }
+ 
+ int scalanative_z_partial_flush() { return Z_PARTIAL_FLUSH; }
+diff --git a/javalib/src/main/scala/java/io/File.scala b/javalib/src/main/scala/java/io/File.scala
+index bd9eac596..4af5e3e32 100644
+--- a/javalib/src/main/scala/java/io/File.scala
++++ b/javalib/src/main/scala/java/io/File.scala
+@@ -437,7 +437,10 @@ class File(_path: String) extends Serializable with Comparable[File] {
+         import scala.scalanative.posix.sys.statOps.statOps
+         val buf = alloc[stat.stat]()
+         if (stat.stat(toCString(path), buf) == 0) {
+-          buf.st_mtime * 1000L
++          // Milliseconds, as on the JVM: whole seconds made a file rewritten
++          // within the second look no newer than its previous output
++          val mtim = buf.st_mtim
++          mtim._1.toLong * 1000L + mtim._2.toLong / 1000000L
+         } else {
+           0L
+         }
 diff --git a/javalib/src/main/scala/java/lang/Boolean.scala b/javalib/src/main/scala/java/lang/Boolean.scala
 index d4bc1000c..84e654c17 100644
 --- a/javalib/src/main/scala/java/lang/Boolean.scala
@@ -57,7 +148,7 @@ index d4bc1000c..84e654c17 100644
    @inline def compare(x: scala.Boolean, y: scala.Boolean): scala.Int =
      if (x == y) 0 else if (x) 1 else -1
 diff --git a/javalib/src/main/scala/java/lang/Byte.scala b/javalib/src/main/scala/java/lang/Byte.scala
-index 2db7340e8..d361f40b5 100644
+index ab5956de4..7dfba7767 100644
 --- a/javalib/src/main/scala/java/lang/Byte.scala
 +++ b/javalib/src/main/scala/java/lang/Byte.scala
 @@ -3,14 +3,24 @@ package java.lang
@@ -101,7 +192,7 @@ index 2db7340e8..d361f40b5 100644
  
    @inline override def hashCode(): Int =
      _value
-@@ -224,14 +234,22 @@ object Byte {
+@@ -228,14 +238,22 @@ object Byte {
    import ByteCache.cache
  
    @inline def valueOf(byteValue: scala.Byte): Byte = {
@@ -132,7 +223,7 @@ index 2db7340e8..d361f40b5 100644
    }
  
 diff --git a/javalib/src/main/scala/java/lang/Character.scala b/javalib/src/main/scala/java/lang/Character.scala
-index b66b2a6ba..bd06bd427 100644
+index 23728c0ee..6c71dc466 100644
 --- a/javalib/src/main/scala/java/lang/Character.scala
 +++ b/javalib/src/main/scala/java/lang/Character.scala
 @@ -4,21 +4,32 @@ import java.lang.constant.Constable
@@ -171,7 +262,7 @@ index b66b2a6ba..bd06bd427 100644
  
    @inline override def compareTo(that: Character): Int =
      Character.compare(_value, that._value)
-@@ -453,18 +464,26 @@ object Character {
+@@ -446,18 +457,26 @@ object Character {
    import CharacterCache.cache
  
    def valueOf(charValue: scala.Char): Character = {
@@ -256,7 +347,7 @@ index 275365648..0ca833f10 100644
    @inline override def hashCode(): Int =
      Float.hashCode(_value)
 diff --git a/javalib/src/main/scala/java/lang/Integer.scala b/javalib/src/main/scala/java/lang/Integer.scala
-index 231e8eac2..2d473bf79 100644
+index 136e8c3d5..810838480 100644
 --- a/javalib/src/main/scala/java/lang/Integer.scala
 +++ b/javalib/src/main/scala/java/lang/Integer.scala
 @@ -5,8 +5,9 @@ import java.{util => ju}
@@ -301,7 +392,7 @@ index 231e8eac2..2d473bf79 100644
  
    @inline override def hashCode(): scala.Int =
      _value
-@@ -508,18 +518,26 @@ object Integer {
+@@ -518,18 +528,26 @@ object Integer {
    import IntegerCache.cache
  
    @inline def valueOf(intValue: scala.Int): Integer = {
@@ -338,8 +429,77 @@ index 231e8eac2..2d473bf79 100644
      }
    }
  
+diff --git a/javalib/src/main/scala/java/lang/Long.scala b/javalib/src/main/scala/java/lang/Long.scala
+index dc268f9da..cab13c178 100644
+--- a/javalib/src/main/scala/java/lang/Long.scala
++++ b/javalib/src/main/scala/java/lang/Long.scala
+@@ -5,8 +5,9 @@ import java.{util => ju}
+ 
+ import scalanative.runtime.Intrinsics.{divULong, remULong}
+ import scalanative.runtime.LLVMIntrinsics
++import scala.scalanative.meta.LinktimeInfo
+ 
+-final class Long(val _value: scala.Long)
++final class Long(_rawValue: scala.Long)
+     extends Number
+     with Comparable[Long]
+     with Constable
+@@ -14,6 +15,15 @@ final class Long(val _value: scala.Long)
+   @inline def this(s: String) =
+     this(Long.parseLong(s))
+ 
++  /** See `java.lang.Boolean._value` for why this can't just be a `val`:
++   *  `this` may be a SMI-tagged immediate reached via static dispatch. */
++  @inline def _value: scala.Long = {
++    val self = scala.scalanative.runtime.Intrinsics.castObjectToRawPtr(this)
++    if (scala.scalanative.runtime.SmiBox.isTagged(self))
++      scala.scalanative.runtime.SmiBox.decodeLong(self)
++    else _rawValue
++  }
++
+   @inline override def byteValue(): scala.Byte =
+     _value.toByte
+ 
+@@ -487,18 +497,27 @@ object Long {
+   import LongCache.cache
+ 
+   @inline def valueOf(longValue: scala.Long): Long = {
+-    if (longValue.toByte.toLong != longValue) {
+-      new Long(longValue)
+-    } else {
+-      val idx = (longValue + 128).toInt
+-      val cached = cache(idx)
+-      if (cached != null) {
+-        cached
++    // On 64-bit, a value that fits the tagged payload (58 bits) is a tagged
++    // immediate, `eq`-consistent with implicit autoboxing of the same value
++    // (see java.lang.Integer.valueOf); a bigger one is a new object.
++    if (LinktimeInfo.is32BitPlatform) {
++      if (longValue.toByte.toLong != longValue) {
++        new Long(longValue)
+       } else {
+-        val newlong = new Long(longValue)
+-        cache(idx) = newlong
+-        newlong
++        val idx = (longValue + 128).toInt
++        val cached = cache(idx)
++        if (cached != null) {
++          cached
++        } else {
++          val newlong = new Long(longValue)
++          cache(idx) = newlong
++          newlong
++        }
+       }
++    } else if (scala.scalanative.runtime.SmiBox.fitsLong(longValue)) {
++      scala.scalanative.runtime.SmiBox.encodeLong(longValue).asInstanceOf[Long]
++    } else {
++      new Long(longValue)
+     }
+   }
+ 
 diff --git a/javalib/src/main/scala/java/lang/Short.scala b/javalib/src/main/scala/java/lang/Short.scala
-index 92c83ed6d..3c29720ef 100644
+index bbba90376..9ab72f01e 100644
 --- a/javalib/src/main/scala/java/lang/Short.scala
 +++ b/javalib/src/main/scala/java/lang/Short.scala
 @@ -4,14 +4,24 @@ import java.lang.constant.Constable
@@ -421,7 +581,7 @@ index 92c83ed6d..3c29720ef 100644
    }
  
 diff --git a/javalib/src/main/scala/java/lang/System.scala b/javalib/src/main/scala/java/lang/System.scala
-index cab64f357..fbe0f5bbf 100644
+index 73fbdb74d..6ab1b7f3b 100644
 --- a/javalib/src/main/scala/java/lang/System.scala
 +++ b/javalib/src/main/scala/java/lang/System.scala
 @@ -39,8 +39,11 @@ object System {
@@ -439,10 +599,44 @@ index cab64f357..fbe0f5bbf 100644
    def lineSeparator(): String = {
      if (isWindows) "\r\n"
 diff --git a/javalib/src/main/scala/java/lang/impl/PosixThread.scala b/javalib/src/main/scala/java/lang/impl/PosixThread.scala
-index 1596da16f..7490847d9 100644
+index be79467f5..3ac4f48d8 100644
 --- a/javalib/src/main/scala/java/lang/impl/PosixThread.scala
 +++ b/javalib/src/main/scala/java/lang/impl/PosixThread.scala
-@@ -532,10 +532,16 @@ private[lang] object PosixThread extends NativeThread.Companion {
+@@ -133,8 +133,11 @@ private[java] class PosixThread(
+     val schedParam = stackalloc[sched_param]()
+     val policy = stackalloc[CInt]()
+     if (0 == pthread_getschedparam(handle, policy, schedParam)) {
+-      schedParam.priority = priorityMapping(priority, !policy)
+-      pthread_setschedparam(handle, !policy, schedParam)
++      val mapped = priorityMapping(priority, !policy)
++      if (mapped != NoPriorityRange) {
++        schedParam.priority = mapped
++        pthread_setschedparam(handle, !policy, schedParam)
++      }
+     }
+   }
+ 
+@@ -362,6 +365,8 @@ private[java] class PosixThread(
+     fromRawPtr(classFieldRawPtr(this, "unparkGuard"))
+   )
+ 
++  private final val NoPriorityRange = Int.MinValue
++
+   @inline private def priorityMapping(
+       threadPriority: Int,
+       schedulerPolicy: CInt
+@@ -378,7 +383,9 @@ private[java] class PosixThread(
+     errno = 0
+     val minPriority = sched_get_priority_min(schedulerPolicy)
+     val maxPriority = sched_get_priority_max(schedulerPolicy)
+-    assert(errno == 0, "Failed to resolve priority range")
++    // No range to map to (Cosmopolitan libc on macOS has none): the thread
++    // keeps the priority it has.
++    if (errno != 0) return NoPriorityRange
+ 
+     val priorityRange = maxPriority - minPriority
+     val javaPriorityRange = Thread.MAX_PRIORITY - Thread.MIN_PRIORITY
+@@ -534,10 +541,18 @@ private[lang] object PosixThread extends NativeThread.Companion {
        pthread_attr_init(attrs)
        val stackSize = stackalloc[CSize]()
        pthread_attr_getstacksize(attrs, stackSize)
@@ -451,7 +645,9 @@ index 1596da16f..7490847d9 100644
 +      // musl's default thread stack is 128K, glibc's 8M. Programs written for
 +      // glibc (deep recursion on pool threads, GC marking) overflow the former,
 +      // so a binary linked against an unmodified musl gets glibc's size.
-+      if (isLinux) Math.max(osDefault, LinuxMinDefaultStackSize) else osDefault
++      // Cosmopolitan libc's default is small too (and is Linux's floor on every OS).
++      if (isLinux || isCosmopolitan) Math.max(osDefault, LinuxMinDefaultStackSize)
++      else osDefault
      }
    }
  
@@ -487,10 +683,10 @@ index ebaa7b452..55355c86c 100644
  
    /* Porcelain Support methods
 diff --git a/javalib/src/main/scala/java/nio/file/Files.scala b/javalib/src/main/scala/java/nio/file/Files.scala
-index b815a3363..b4a245e1c 100644
+index 828c5a369..8d0c7ede3 100644
 --- a/javalib/src/main/scala/java/nio/file/Files.scala
 +++ b/javalib/src/main/scala/java/nio/file/Files.scala
-@@ -343,11 +343,21 @@ object Files {
+@@ -345,11 +345,21 @@ object Files {
  
    def copy(source: Path, target: Path, options: Array[CopyOption]): Path = {
      val linkOpts = Array(LinkOption.NOFOLLOW_LINKS)
@@ -517,7 +713,7 @@ index b815a3363..b4a245e1c 100644
      val targetExists = exists(target, linkOpts)
      if (targetExists && !options.contains(REPLACE_EXISTING))
        throw new FileAlreadyExistsException(target.toString)
-@@ -370,14 +380,40 @@ object Files {
+@@ -372,14 +382,40 @@ object Files {
            throw new DirectoryNotEmptyException(target.toString)
        } else createDirectory(target, Array.empty)
      } else if (!isWindows) {
@@ -566,7 +762,7 @@ index b815a3363..b4a245e1c 100644
      } else { // Windows
        val in = newInputStream(source, Array.empty)
        try copy(in, target, options.filter(_ == REPLACE_EXISTING))
-@@ -1162,13 +1198,23 @@ object Files {
+@@ -1115,13 +1151,23 @@ object Files {
       * "./".
       */
  
@@ -596,7 +792,7 @@ index b815a3363..b4a245e1c 100644
    }
  
    private def mismatchCore(is1: InputStream, is2: InputStream): Long = {
-@@ -1410,7 +1456,25 @@ object Files {
+@@ -1363,7 +1409,25 @@ object Files {
        throw new OutOfMemoryError("Required array size too large")
      }
  
@@ -624,10 +820,10 @@ index b815a3363..b4a245e1c 100644
        val pathCString = toCString(path.toString)
        val fd = fcntl.open(pathCString, fcntl.O_RDONLY, 0.toUInt)
 diff --git a/javalib/src/main/scala/java/nio/file/PathMatcherImpl.scala b/javalib/src/main/scala/java/nio/file/PathMatcherImpl.scala
-index 0d520f78f..05c8cdb1c 100644
+index 8d170ba40..7b7a102b8 100644
 --- a/javalib/src/main/scala/java/nio/file/PathMatcherImpl.scala
 +++ b/javalib/src/main/scala/java/nio/file/PathMatcherImpl.scala
-@@ -25,7 +25,21 @@ private class RegexPathMatcher(pattern: Pattern) extends PathMatcher {
+@@ -29,7 +29,21 @@ private class RegexPathMatcher(pattern: Pattern) extends PathMatcher {
  }
  
  private class GlobPathMatcher(pattern: String) extends PathMatcher {
@@ -652,10 +848,10 @@ index 0d520f78f..05c8cdb1c 100644
 +      .matches()
  }
 diff --git a/javalib/src/main/scala/java/nio/file/spi/FileSystemProvider.scala b/javalib/src/main/scala/java/nio/file/spi/FileSystemProvider.scala
-index fed7d4cbd..060f1cacd 100644
+index 6ee2056e9..2fad81fce 100644
 --- a/javalib/src/main/scala/java/nio/file/spi/FileSystemProvider.scala
 +++ b/javalib/src/main/scala/java/nio/file/spi/FileSystemProvider.scala
-@@ -15,6 +15,7 @@ import java.util.{LinkedList, List, Map, ServiceLoader, Set}
+@@ -16,6 +16,7 @@ import java.util.{LinkedList, List, Map, ServiceLoader, Set}
  import scala.scalanative.meta.LinktimeInfo.isWindows
  import scala.scalanative.nio.fs.unix.UnixFileSystemProvider
  import scala.scalanative.nio.fs.windows.WindowsFileSystemProvider
@@ -663,7 +859,7 @@ index fed7d4cbd..060f1cacd 100644
  
  abstract class FileSystemProvider protected () {
  
-@@ -147,6 +148,7 @@ object FileSystemProvider {
+@@ -152,6 +153,7 @@ object FileSystemProvider {
        else new UnixFileSystemProvider()
  
      list.add(defaultProvider)
@@ -890,7 +1086,7 @@ index 065aadf36..376703e51 100644
  
      if (err != zlib.Z_OK) {
 diff --git a/javalib/src/main/scala/java/util/zip/ZipFile.scala b/javalib/src/main/scala/java/util/zip/ZipFile.scala
-index d715b487f..0075792f7 100644
+index b0a399e26..03cff5543 100644
 --- a/javalib/src/main/scala/java/util/zip/ZipFile.scala
 +++ b/javalib/src/main/scala/java/util/zip/ZipFile.scala
 @@ -69,7 +69,19 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
@@ -1098,10 +1294,10 @@ index 000000000..1587013dd
 +}
 diff --git a/javalib/src/main/scala/scala/scalanative/nio/fs/zip/ZipFileSystemProvider.scala b/javalib/src/main/scala/scala/scalanative/nio/fs/zip/ZipFileSystemProvider.scala
 new file mode 100644
-index 000000000..b4404057d
+index 000000000..2ea309a64
 --- /dev/null
 +++ b/javalib/src/main/scala/scala/scalanative/nio/fs/zip/ZipFileSystemProvider.scala
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,396 @@
 +package scala.scalanative.nio.fs.zip
 +
 +import java.io.File
@@ -1134,6 +1330,10 @@ index 000000000..b4404057d
 +  import ZipFileSystemProvider._
 +
 +  override def getScheme(): String = "jar"
++
++  // Read-only and not backed by a volume of its own
++  override def getFileStore(path: Path): java.nio.file.FileStore =
++    throw new UnsupportedOperationException("getFileStore of a jar file system")
 +
 +  override def newFileSystem(uri: URI, env: JMap[String, _]): FileSystem = {
 +    // Deliberately does NOT enforce real zipfs's usual "one filesystem per
@@ -1773,48 +1973,3 @@ index 000000000..2fb46bcee
 +      }
 +    }
 +}
-diff --git a/javalib/src/main/scala/java/lang/process/WindowsProcessFactory.scala b/javalib/src/main/scala/java/lang/process/WindowsProcessFactory.scala
-index 2c6d7e63c..d91b018b5 100644
---- a/javalib/src/main/scala/java/lang/process/WindowsProcessFactory.scala
-+++ b/javalib/src/main/scala/java/lang/process/WindowsProcessFactory.scala
-@@ -84,13 +84,22 @@ private[process] object WindowsProcessFactory {
-       processInformation = processInfo
-     )
- 
-+    // The child's ends of the pipes, now its own. With redirectErrorStream,
-+    // errWrite is outWrite: closing it twice would close whatever another
-+    // thread got that handle value in the meantime (a pipe it is about to
-+    // pass to CreateProcess fails it with ERROR_INVALID_HANDLE; a pipe end of
-+    // a running child leaves that child blocked on an unread pipe).
-+    def closeChildEnds(): Unit = {
-+      CloseHandle(inRead)
-+      CloseHandle(outWrite)
-+      if (errWrite != outWrite) CloseHandle(errWrite)
-+    }
-+
-     if (created) {
-       def toFileDescriptor(handle: Handle, readOnly: Boolean) =
-         new FileDescriptor(handle, readOnly = readOnly)
- 
--      CloseHandle(inRead)
--      CloseHandle(outWrite)
--      CloseHandle(errWrite)
-+      closeChildEnds()
-       CloseHandle(processInfo.thread)
- 
-       val handle = new WindowsProcessHandle(
-@@ -107,7 +116,13 @@ private[process] object WindowsProcessFactory {
-           toFileDescriptor(errRead, readOnly = true)
-       }
-     } else {
--      throw WindowsException(s"Failed to create process for command: $cmd")
-+      // GetLastError before CloseHandle can overwrite it
-+      val error = WindowsException(s"Failed to create process for command: $cmd")
-+      closeChildEnds()
-+      CloseHandle(inWrite)
-+      CloseHandle(outRead)
-+      if (errRead != INVALID_HANDLE_VALUE) CloseHandle(errRead)
-+      throw error
-     }
-   }
- 
