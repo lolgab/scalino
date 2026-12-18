@@ -12,6 +12,20 @@ index 468dc3a50..2d21732ed 100644
  #define RELEASE_PAGES MADV_DONTNEED
  #else
  #define RELEASE_PAGES MADV_FREE
+diff --git a/nativelib/src/main/resources/scala-native/framePointerWalk.c b/nativelib/src/main/resources/scala-native/framePointerWalk.c
+index a07144712..15f2e8a88 100644
+--- a/nativelib/src/main/resources/scala-native/framePointerWalk.c
++++ b/nativelib/src/main/resources/scala-native/framePointerWalk.c
+@@ -77,6 +77,9 @@ static struct {
+ 
+ static int findOwnText(struct dl_phdr_info *info, size_t size, void *data) {
+     uintptr_t self = (uintptr_t)&scalanative_frame_pointer_walk;
++    // Cosmopolitan libc reports a static executable without program headers
++    if (info->dlpi_phdr == NULL)
++        return 0;
+     for (int i = 0; i < info->dlpi_phnum; i++) {
+         const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+         uintptr_t start = info->dlpi_addr + ph->p_vaddr;
 diff --git a/nativelib/src/main/resources/scala-native/gc/shared/MemoryMap.c b/nativelib/src/main/resources/scala-native/gc/shared/MemoryMap.c
 index 4317dc82b..d46863b15 100644
 --- a/nativelib/src/main/resources/scala-native/gc/shared/MemoryMap.c
