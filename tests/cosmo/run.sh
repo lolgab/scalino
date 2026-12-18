@@ -9,6 +9,7 @@
 # Usage: tests/cosmo/run.sh [path/to/scalino] [out dir]     RUN=0: build only
 #        tests/cosmo/run.sh --run [out dir]                 run binaries built earlier
 # ROSETTA=1 (Apple silicon): run the x86_64 halves under Rosetta 2 instead of the arm64 ones. TIMEOUT: seconds per binary
+# STRESS_RUNS: how many times to run stress-release-fast (default 1); whether a safepoint trap races is a matter of timing
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -70,13 +71,18 @@ expect() { # <name> <output> <expected substring>
   [[ "$2" == *"$3"* ]] || { echo "FAILED: $1 printed no '$3'"; exit 1; }
 }
 for b in "${apes[@]}"; do
-  output="$(run "$b" 2>&1)" || { echo "$output"; echo "FAILED: $b"; exit 1; }
-  case "$b" in
-    stress|stress-release-fast) expect "$b" "$output" "stress ok" ;;
-    zipRoundTrip) expect "$b" "$output" "zip ok" ;;
-    net) expect "$b" "$output" "net ok" ;;
-    runtime) expect "$b" "$output" "runtime ok" ;;
-  esac
+  runs=1
+  [[ "$b" == stress-release-fast ]] && runs="${STRESS_RUNS:-1}"
+  for ((i = 1; i <= runs; i++)); do
+    (( runs == 1 )) || echo "$b: run $i of $runs"
+    output="$(run "$b" 2>&1)" || { echo "$output"; echo "FAILED: $b"; exit 1; }
+    case "$b" in
+      stress|stress-release-fast) expect "$b" "$output" "stress ok" ;;
+      zipRoundTrip) expect "$b" "$output" "zip ok" ;;
+      net) expect "$b" "$output" "net ok" ;;
+      runtime) expect "$b" "$output" "runtime ok" ;;
+    esac
+  done
 done
 
 if [[ -n "$scalino" && "${ROSETTA:-0}" != 1 ]]; then
