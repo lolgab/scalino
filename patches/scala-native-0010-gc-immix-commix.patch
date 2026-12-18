@@ -1,8 +1,8 @@
 diff --git a/nativelib/src/main/resources/scala-native/gc/boehm/gc.c b/nativelib/src/main/resources/scala-native/gc/boehm/gc.c
-index e01ab38a4..db7be146b 100644
+index 3ba2af3eb..2d14c73c3 100644
 --- a/nativelib/src/main/resources/scala-native/gc/boehm/gc.c
 +++ b/nativelib/src/main/resources/scala-native/gc/boehm/gc.c
-@@ -269,6 +269,7 @@ size_t scalanative_GC_stats_collection_duration_total() {
+@@ -303,6 +303,7 @@ size_t scalanative_GC_stats_collection_duration_total() {
  }
  
  void scalanative_GC_collect() { GC_gcollect(); }
@@ -11,16 +11,10 @@ index e01ab38a4..db7be146b 100644
  void scalanative_GC_set_weak_references_collected_callback(
      WeakReferencesCollectedCallback callback) {
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/CommixGC.c b/nativelib/src/main/resources/scala-native/gc/commix/CommixGC.c
-index e77bb219c..9527e687d 100644
+index fffc73d84..e7ad93783 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/CommixGC.c
 +++ b/nativelib/src/main/resources/scala-native/gc/commix/CommixGC.c
-@@ -62,10 +62,11 @@ INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
-     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
- 
-     Object *alloc = (Object *)Allocator_Alloc(&heap, size);
--    alloc->rtti = info;
-+    Object_SetRtti(alloc, info);
-     return (void *)alloc;
+@@ -67,5 +67,6 @@ INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
  }
  
  INLINE void scalanative_GC_collect() { Heap_Collect(&heap, false, false); }
@@ -41,10 +35,10 @@ index efb071bb4..9d7c14864 100644
  
  #ifndef LAZY_SWEEP_MIN_BATCH
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/Heap.c b/nativelib/src/main/resources/scala-native/gc/commix/Heap.c
-index 38a1126a0..14876f872 100644
+index 1c601761e..7e01dcb3c 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/Heap.c
 +++ b/nativelib/src/main/resources/scala-native/gc/commix/Heap.c
-@@ -289,6 +289,18 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
+@@ -290,6 +290,18 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
                        heap->mark.currentEnd_ns);
      Phase_Nullify(heap, stats);
      Phase_StartSweep(heap);
@@ -64,19 +58,10 @@ index 38a1126a0..14876f872 100644
      Synchronizer_release();
  #else
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/Marker.c b/nativelib/src/main/resources/scala-native/gc/commix/Marker.c
-index 67295e10d..b1bf9f948 100644
+index f2bd13a7e..411f896b6 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/Marker.c
 +++ b/nativelib/src/main/resources/scala-native/gc/commix/Marker.c
-@@ -171,7 +171,7 @@ void Marker_markObject(Heap *heap, Stats *stats, GreyPacket **outHolder,
-                        Object *object, ObjectMeta *objectMeta) {
-     assert(ObjectMeta_IsAllocated(objectMeta) ||
-            ObjectMeta_IsMarked(objectMeta));
--    assert(object->rtti != NULL);
-+    assert(Object_Rtti(object) != NULL);
-     assert(Object_Size(object) != 0);
- 
-     Marker_markLockWords(heap, stats, outHolder, outWeakRefHolder, object);
-@@ -207,10 +207,51 @@ void Marker_markObject(Heap *heap, Stats *stats, GreyPacket **outHolder,
+@@ -202,10 +202,51 @@ void Marker_markObject(Heap *heap, Stats *stats, GreyPacket **outHolder,
      }
  }
  
@@ -128,35 +113,8 @@ index 67295e10d..b1bf9f948 100644
      if (Heap_IsWordInHeap(heap, field)) {
          ObjectMeta *fieldMeta = Bytemap_Get(heap->bytemap, field);
          if (ObjectMeta_IsAllocated(fieldMeta)) {
-@@ -231,7 +272,7 @@ static inline void Marker_markLockWords(Heap *heap, Stats *stats,
-                                         Object *object) {
- #ifdef USES_LOCKWORD
-     if (object != NULL) {
--        Field_t rttiLock = object->rtti->rt.lockWord;
-+        Field_t rttiLock = Object_Rtti(object)->rt.lockWord;
-         if (Field_isInflatedLock(rttiLock)) {
-             Field_t field = Field_allignedLockRef(rttiLock);
-             Marker_markField(heap, stats, outHolder, outWeakRefHolder, field);
-@@ -377,7 +418,7 @@ static int Marker_markObjectArray(Heap *heap, Stats *stats, Object *object,
-                                   GreyPacket **outWeakRefHolder) {
-     ArrayHeader *arrayHeader = (ArrayHeader *)object;
-     size_t length = arrayHeader->length;
--    word_t **fields = (word_t **)(arrayHeader + 1);
-+    word_t **fields = (word_t **)Array_Values(arrayHeader);
-     int objectsTraced;
-     if (length <= ARRAY_SPLIT_THRESHOLD) {
-         objectsTraced =
-@@ -398,7 +439,7 @@ static int Marker_markBlobArray(Heap *heap, Stats *stats, Object *object,
-     ArrayHeader *arrayHeader = (ArrayHeader *)object;
-     size_t bytesLength = BlobArray_ScannableLimit(arrayHeader);
-     size_t objectsLength = (bytesLength + sizeof(word_t) - 1) / sizeof(word_t);
--    word_t **blobStart = (word_t **)(arrayHeader + 1);
-+    word_t **blobStart = (word_t **)Array_Values(arrayHeader);
-     int objectsTraced;
-     // From that point we can treat it similary as object array
-     if (objectsLength <= ARRAY_SPLIT_THRESHOLD) {
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Allocator.c b/nativelib/src/main/resources/scala-native/gc/immix/Allocator.c
-index c66d8f56f..302ed8649 100644
+index 8eacc1e6a..7eef42fdb 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Allocator.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Allocator.c
 @@ -7,6 +7,40 @@
@@ -288,12 +246,12 @@ index c66d8f56f..302ed8649 100644
  
      if (block != NULL) {
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Allocator.h b/nativelib/src/main/resources/scala-native/gc/immix/Allocator.h
-index 1e60e4661..b89940d38 100644
+index 300ac70c6..b0c4f1964 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Allocator.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Allocator.h
-@@ -43,6 +43,15 @@ typedef struct {
-     uint32_t blocksTaken;
- } Allocator;
+@@ -48,6 +48,15 @@ typedef struct {
+ 
+ #include "immix_commix/AllocatedBytes.h"
  
 +// Recycled blocks live in one shared pool instead of being dealt round-robin
 +// to every mutator thread: with many (mostly parked) threads, a busy thread
@@ -308,16 +266,17 @@ index 1e60e4661..b89940d38 100644
                      Bytemap *bytemap, word_t *blockMetaStart,
                      word_t *heapStart);
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Block.c b/nativelib/src/main/resources/scala-native/gc/immix/Block.c
-index d6113b3d8..79c51c5ad 100644
+index a35f06c80..0a2306c47 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Block.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Block.c
-@@ -3,105 +3,116 @@
+@@ -3,110 +3,127 @@
  #include <stdio.h>
  #include <memory.h>
  #include "Block.h"
 +#include "State.h"
  #include "immix_commix/metadata/ObjectMeta.h"
  #include "Allocator.h"
+ #include "immix_commix/MemoryPools.h"
  
 -INLINE void Block_recycleUnmarkedBlock(Allocator *allocator,
 -                                       BlockMeta *blockMeta,
@@ -363,14 +322,16 @@ index d6113b3d8..79c51c5ad 100644
 -    } else {
 -        // If the block is marked, we need to recycle line by line
 -        assert(BlockMeta_IsMarked(blockMeta));
--        BlockMeta_Unmark(blockMeta);
--        Bytemap *bytemap = allocator->bytemap;
 +        Block_freeUnmarkedBlock(blockMeta, blockStart);
 +        return true;
 +    }
 +    // If the block is marked, we need to recycle line by line
 +    assert(BlockMeta_IsMarked(blockMeta));
-+    BlockMeta_Unmark(blockMeta);
++    // Generational mode keeps the marks of survivors (old), see Heap.c
++    bool sticky = Heap_stickyMarks;
++    if (!sticky)
+         BlockMeta_Unmark(blockMeta);
+-        Bytemap *bytemap = allocator->bytemap;
 +    Bytemap *bytemap = heap.bytemap;
  
 -        // start at line zero, keep separate pointers into all affected data
@@ -378,12 +339,14 @@ index d6113b3d8..79c51c5ad 100644
 -        int lineIndex = 0;
 -        LineMeta *lineMeta = lineMetas;
 -        word_t *lineStart = blockStart;
+-        uint32_t freeLines = 0;
 -        ObjectMeta *bytemapCursor = Bytemap_Get(bytemap, lineStart);
 +    // start at line zero, keep separate pointers into all affected data
 +    // structures
 +    int lineIndex = 0;
 +    LineMeta *lineMeta = lineMetas;
 +    word_t *lineStart = blockStart;
++    uint32_t blockFreeLines = 0;
 +    ObjectMeta *bytemapCursor = Bytemap_Get(bytemap, lineStart);
  
 -        FreeLineMeta *lastRecyclable = NULL;
@@ -391,15 +354,16 @@ index d6113b3d8..79c51c5ad 100644
 -            // If the line is marked, we need to unmark all objects in the line
 -            if (Line_IsMarked(lineMeta)) {
 -                // Unmark line
--                Line_Unmark(lineMeta);
--                ObjectMeta_SweepLineAt(bytemapCursor);
 +    FreeLineMeta *lastRecyclable = NULL;
 +    while (lineIndex < LINE_COUNT) {
 +        // If the line is marked, we need to unmark all objects in the line
 +        if (Line_IsMarked(lineMeta)) {
-+            // Unmark line
-+            Line_Unmark(lineMeta);
-+            ObjectMeta_SweepLineAt(bytemapCursor);
++            if (sticky) {
++                ObjectMeta_SweepLineAtSticky(bytemapCursor);
++            } else {
+                 Line_Unmark(lineMeta);
+                 ObjectMeta_SweepLineAt(bytemapCursor);
++            }
  
 -                // next line
 -                lineIndex++;
@@ -470,16 +434,22 @@ index d6113b3d8..79c51c5ad 100644
 -                    bytemapCursor = Bytemap_NextLine(bytemapCursor);
 -                }
 -                lastRecyclable->size = size;
--                Block_recycledFreeLines += size;
+-                freeLines += size;
              }
 +            lastRecyclable->size = size;
-+            *freeLines += size;
++            blockFreeLines += size;
          }
+-        Block_recycledFreeLines += freeLines;
+-        MemoryPools_countLive(&MemoryPools_liveSmallLines,
+-                              LINE_COUNT - freeLines);
 -        // If there is no recyclable line, the block is unavailable
 -        if (lastRecyclable != NULL) {
 -            lastRecyclable->next = LAST_HOLE;
 -            BlockList_AddLast(&allocator->recycledBlocks, blockMeta);
 +    }
++    *freeLines += blockFreeLines;
++    MemoryPools_countLive(&MemoryPools_liveSmallLines,
++                          LINE_COUNT - blockFreeLines);
 +    // If there is no recyclable line, the block is unavailable
 +    if (lastRecyclable != NULL) {
 +        lastRecyclable->next = LAST_HOLE;
@@ -943,7 +913,7 @@ index 000000000..ea048381c
 +
 +#endif // IMMIX_GCWORKERS_H
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Heap.c b/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
-index 8f3b8c99f..06f2ac6f3 100644
+index 5fd4b2b74..37707cb36 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
 @@ -8,6 +8,7 @@
@@ -954,7 +924,112 @@ index 8f3b8c99f..06f2ac6f3 100644
  #include "State.h"
  #include "StackTrace.h"
  #include "immix_commix/Settings.h"
-@@ -93,6 +94,9 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
+@@ -17,6 +18,9 @@
+ #include "shared/jmx.h"
+ #include <time.h>
+ #include "WeakReferences.h"
++#include "shared/WriteBarrier.h"
++#include "immix_commix/metadata/LineMeta.h"
++#include "immix_commix/ObjectTracer.h"
+ #include "immix_commix/References.h"
+ #include "shared/MemoryPools.h"
+ #include "immix_commix/Synchronizer.h"
+@@ -24,6 +28,94 @@
+ /**
+  * Allocates the heap struct and initializes it
+  */
++/* Generational mode: sticky mark bits (MMTk's StickyImmix), see
++ * docs/ideas/04-generational-gc.md in scalino. A collection's survivors keep
++ * their mark, which then means old. A minor collection marks only young
++ * (unmarked) objects, from the roots and from the old objects on the cards
++ * dirtied by the write barrier since the last collection; tracing stops at
++ * marked objects already. Its sweep frees unmarked objects and keeps every
++ * mark. A major collection clears all marks first, then runs as before.
++ *
++ * Needs the code generator's write barriers (SCALANATIVE_GC_GENERATIONAL=1 at
++ * link time, which sets scalanative_gc_barriers); SCALANATIVE_GC_GENERATIONAL=0
++ * at run time turns it off. Evacuation runs in major collections only. Minor
++ * collections stop once continuations are used: what a suspended stack
++ * references is only found through its owner, which a minor collection skips
++ * when old. */
++bool Heap_stickyMarks = false;
++// Minor collections before a full heap may trigger a major one
++#define GENERATIONAL_MINORS_PER_MAJOR 4
++bool Heap_minorCollection = false;
++extern int scalanative_gc_barriers; // gc/shared/WriteBarrier.c
++
++static void Heap_initGenerational(Heap *heap) {
++    const char *env = getenv("SCALANATIVE_GC_GENERATIONAL");
++    bool off = env != NULL && env[0] == '0';
++    Heap_stickyMarks = scalanative_gc_barriers != 0 && !off &&
++                       scalanative_gc_cards != NULL;
++    heap->nextMajor = false;
++    heap->minorsSinceMajor = 0;
++    if (Heap_stickyMarks)
++        GC_LOG_INFO("Generational collection (write barriers present)");
++}
++
++// Major collection in generational mode: every object, line and block back to
++// unmarked, the state a non-sticky sweep leaves. In parallel, by runs of
++// blocks: one byte of bytemap per 16 bytes of heap is a lot to walk.
++#define CLEAR_MARKS_BLOCKS 256
++static _Alignas(64) atomic_uint clearMarksCursor;
++
++static void Heap_clearMarksTask(int id, int count, void *arg) {
++    (void)id;
++    (void)count;
++    Heap *heap = (Heap *)arg;
++    uint32_t blockCount = heap->blockCount;
++    for (;;) {
++        uint32_t first = atomic_fetch_add_explicit(
++            &clearMarksCursor, CLEAR_MARKS_BLOCKS, memory_order_relaxed);
++        if (first >= blockCount)
++            return;
++        uint32_t last = first + CLEAR_MARKS_BLOCKS < blockCount
++                            ? first + CLEAR_MARKS_BLOCKS
++                            : blockCount;
++        ObjectMeta *meta = Bytemap_Get(
++            heap->bytemap, heap->heapStart + (size_t)first * WORDS_IN_BLOCK);
++        ObjectMeta *metaEnd = Bytemap_Get(
++            heap->bytemap, heap->heapStart + (size_t)last * WORDS_IN_BLOCK);
++        for (; meta < metaEnd; meta++)
++            if (ObjectMeta_IsMarked(meta))
++                ObjectMeta_SetAllocated(meta);
++        LineMeta *line =
++            (LineMeta *)heap->lineMetaStart + (size_t)first * LINE_COUNT;
++        LineMeta *lineEnd =
++            (LineMeta *)heap->lineMetaStart + (size_t)last * LINE_COUNT;
++        for (; line < lineEnd; line++)
++            if (Line_IsMarked(line))
++                Line_Unmark(line);
++        for (uint32_t i = first; i < last; i++) {
++            BlockMeta *block = BlockMeta_GetFromIndex(heap->blockMetaStart, i);
++            if (BlockMeta_IsMarked(block))
++                BlockMeta_Unmark(block);
++        }
++    }
++}
++
++static void Heap_clearMarks(Heap *heap) {
++    int workers = (int)(heap->blockCount / (4 * CLEAR_MARKS_BLOCKS)) + 1;
++    if (workers > GCWorkers_MaxCount())
++        workers = GCWorkers_MaxCount();
++    workers = GCWorkers_Prepare(workers);
++    atomic_store_explicit(&clearMarksCursor, 0, memory_order_relaxed);
++    GCWorkers_Run(workers, Heap_clearMarksTask, heap);
++}
++
++static void Heap_clearCards(Heap *heap) {
++    size_t used = (size_t)((uint8_t *)heap->heapEnd -
++                           (uint8_t *)heap->heapStart) >>
++                  WRITE_BARRIER_CARD_SHIFT;
++    memset(scalanative_gc_cards, 0, used);
++}
++
+ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
+     heap->maxGcTimeRatio =
+         Settings_Ratio("GC_TIME_RATIO", SCALANATIVE_GC_CONFIG_TIME_RATIO);
+@@ -94,6 +186,9 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
          (Bytemap *)Heap_mapAndAlign(bytemapSpaceSize, ALLOCATION_ALIGNMENT);
      heap->bytemap = bytemap;
  
@@ -964,7 +1039,23 @@ index 8f3b8c99f..06f2ac6f3 100644
      // Init heap for small objects
      word_t *heapStart = Heap_mapAndAlign(maxHeapSize, BLOCK_TOTAL_SIZE);
      if (!heapStart) {
-@@ -114,6 +118,8 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
+@@ -107,6 +202,15 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
+     }
+     heap->heapSize = initialBlockCount * SPACE_USED_PER_BLOCK;
+     heap->heapStart = heapStart;
++    // The card table of the write barrier covers the whole reservation, see
++    // shared/WriteBarrier.h. Untouched pages cost nothing.
++    size_t cardsSize = maxHeapSize >> WRITE_BARRIER_CARD_SHIFT;
++    uint8_t *cards = (uint8_t *)Heap_mapAndAlign(cardsSize, WORD_SIZE);
++    if (cards != NULL && memoryCommit(cards, cardsSize)) {
++        scalanative_gc_cards = cards;
++        scalanative_gc_cards_heap_start = (uintptr_t)heapStart;
++        scalanative_gc_cards_heap_size = maxHeapSize;
++    }
+     heap->heapEnd = heapStart + initialBlockCount * WORDS_IN_BLOCK;
+ 
+ #ifdef _WIN32
+@@ -115,6 +219,8 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
          memoryCommit(blockMetaStart, blockMetaSpaceSize) &&
          memoryCommit(lineMetaStart, lineMetaSpaceSize) &&
          memoryCommit(bytemap, bytemapSpaceSize) &&
@@ -973,10 +1064,13 @@ index 8f3b8c99f..06f2ac6f3 100644
          // Due to lack of over-committing on Windows on Heap init reserve memory
          // chunk equal to maximal size of heap, but commit only minimal needed
          // chunk of memory. Additional chunks of heap should be committed on
-@@ -138,6 +144,16 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
+@@ -137,6 +243,17 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
+         }
+     }
      mutex_init(&heap->lock);
- }
- 
++    Heap_initGenerational(heap);
++}
++
 +void Heap_NoteIdentityHash(Heap *heap, word_t *object) {
 +    if (Heap_IsWordInHeap(heap, object) && heap->hashedBlocks != NULL) {
 +        size_t block = ((size_t)((uint8_t *)object - (uint8_t *)heap->heapStart)) /
@@ -985,12 +1079,46 @@ index 8f3b8c99f..06f2ac6f3 100644
 +        // while they are stopped.
 +        heap->hashedBlocks[block] = 1;
 +    }
-+}
-+
+ }
+ 
  bool Heap_BeginEmergencyAllocation(Heap *heap) {
-     bool expected = false;
-     if (heap->emergencyBlockStart == NULL ||
-@@ -257,6 +273,15 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
+@@ -247,17 +364,51 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
+ #endif
+     uint64_t start_ns, nullify_start_ns, sweep_start_ns, end_ns;
+     Stats *stats = heap->stats;
+-    GC_LOG_INFO("GC collection started");
++    // Minor unless asked for a full collection (System.gc, a failed minor
++    // recovery, a heap that minor ones no longer keep from growing)
++    Heap_minorCollection =
++        Heap_stickyMarks && allocationSize != 0 && !heap->nextMajor &&
++        !clearSoftReferences &&
++        atomic_load_explicit(&ObjectTracer_trace, memory_order_relaxed) ==
++            NULL;
++    GC_LOG_INFO(Heap_minorCollection ? "GC collection started (minor)"
++                                     : "GC collection started");
+     start_ns = Time_current_nanos();
+     MemoryPools_beforeCollection();
++    if (Heap_stickyMarks && !Heap_minorCollection) {
++        Heap_clearMarks(heap);
++        Heap_clearCards(heap);
++    }
+     References_StartCollection(clearSoftReferences);
+-    GCHooks_markStarted();
++    // The mark cycle counts only full markings: continuations free the stacks
++    // that the last completed one did not trace (delimcc_oneshot.c)
++    if (!Heap_minorCollection)
++        GCHooks_markStarted();
+     Marker_MarkRoots(heap, stack);
+-    GCHooks_markCompleted();
++    if (!Heap_minorCollection)
++        GCHooks_markCompleted();
++    if (Heap_minorCollection) {
++        if (Marker_VerifyRemsetEnabled())
++            Marker_VerifyRemset(heap);
++        // Every old-to-young reference now points to an old object
++        Heap_clearCards(heap);
++    }
+     if (stats != NULL) {
          nullify_start_ns = Time_current_nanos();
      }
      WeakReferences_Nullify();
@@ -1002,11 +1130,27 @@ index 8f3b8c99f..06f2ac6f3 100644
 +    // sweep (so evacuated blocks -- unmarked by Marker_Evacuate -- get
 +    // reclaimed by the existing Block_Recycle path below, no new free-list
 +    // code needed).
-+    Marker_Evacuate(heap, stack);
++    // Major collections only: a copy is marked (old) like every survivor, so
++    // no card is needed for the objects that now point to it
++    if (!Heap_minorCollection)
++        Marker_Evacuate(heap, stack);
      if (stats != NULL) {
          sweep_start_ns = Time_current_nanos();
      }
-@@ -341,6 +366,7 @@ bool Heap_shouldGrow(Heap *heap) {
+@@ -278,7 +429,11 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
+         // low-yield.
+         bool lowYield = Heap_lowYield(heap);
+         available = Heap_reserveAllocation(allocationSize);
+-        if (!available) {
++        if (!available && Heap_minorCollection) {
++            // Old garbage: collect it all before growing
++            heap->nextMajor = true;
++            available = true;
++        } else if (!available) {
+             uint32_t blocks =
+                 (allocationSize + BLOCK_TOTAL_SIZE - 1ULL) / BLOCK_TOTAL_SIZE;
+             GC_LOG_DEBUG(
+@@ -343,6 +498,7 @@ bool Heap_shouldGrow(Heap *heap) {
      MutatorThreads_foreach(mutatorThreads, node) {
          recycledBlockCount += node->value->allocator.recycledBlockCount;
      }
@@ -1014,9 +1158,29 @@ index 8f3b8c99f..06f2ac6f3 100644
      uint32_t unavailableBlockCount =
          blockCount - (freeBlockCount + recycledBlockCount);
  
-@@ -365,6 +391,75 @@ bool Heap_shouldGrow(Heap *heap) {
+@@ -359,14 +515,94 @@ bool Heap_shouldGrow(Heap *heap) {
+     // growing makes them rarer. A heap that stays mostly free grows for this
+     // only while small, or a program keeping many small objects alive would
+     // grow it without bound (#2436). System.gc() does not count (#5052).
++    // The share of the heap that is free: with evacuation on, the mark tally
++    // gives the live bytes, so free space counts the free lines of recycled
++    // blocks too. Whole free blocks alone undercount it badly in a
++    // fragmented heap: an ape link had 7% of its blocks free with only 20% of
++    // the heap live, so collections grew the heap by 10% every time.
++    uint64_t markedLiveBytes = Marker_LiveBytes(heap);
++    uint64_t heapBytesNow = (uint64_t)blockCount * BLOCK_TOTAL_SIZE;
++    double freeRatio =
++        markedLiveBytes != 0 && markedLiveBytes < heapBytesNow
++            ? 1.0 - (double)markedLiveBytes / (double)heapBytesNow
++            : (double)freeBlockCount / (double)blockCount;
+     uint64_t now = Time_current_nanos();
+     bool gcTooFrequent =
+         !heap->explicitCollection && heap->lastCollectionEndNs != 0 &&
+         now - heap->collectionRequestNs >=
+             heap->maxGcTimeRatio * (now - heap->lastCollectionEndNs) &&
          (heap->heapSize < EARLY_GROWTH_THRESHOLD ||
-          freeBlockCount < heap->maxFreeRatio * blockCount);
+-         freeBlockCount < heap->maxFreeRatio * blockCount);
++         freeRatio < heap->maxFreeRatio);
  
 +    if (GC_Log_GetLevel() <= GC_LOG_LEVEL_DEBUG) {
 +        // Large-object footprint and free-run fragmentation (they never move).
@@ -1090,7 +1254,7 @@ index 8f3b8c99f..06f2ac6f3 100644
      return gcTooFrequent || freeBlockCount * 2 < blockCount ||
             (4 * unavailableBlockCount > blockCount &&
              20 * freeBlockCount < 13 * blockCount);
-@@ -418,6 +513,213 @@ static size_t Heap_collectRecycleTargets(void) {
+@@ -420,6 +656,213 @@ static size_t Heap_collectRecycleTargets(void) {
  }
  #endif
  
@@ -1304,7 +1468,7 @@ index 8f3b8c99f..06f2ac6f3 100644
  void Heap_Recycle(Heap *heap) {
      Block_recycledFreeLines = 0;
      LargeAllocator_sweptFreeBytes = 0;
-@@ -427,11 +729,7 @@ void Heap_Recycle(Heap *heap) {
+@@ -429,11 +872,7 @@ void Heap_Recycle(Heap *heap) {
          LargeAllocator_Clear(&thread->largeAllocator);
      }
      BlockAllocator_Clear(&blockAllocator);
@@ -1317,7 +1481,7 @@ index 8f3b8c99f..06f2ac6f3 100644
  
  #ifdef SCALANATIVE_MULTITHREADING_ENABLED
      size_t targetCount = Heap_collectRecycleTargets();
-@@ -444,31 +742,64 @@ void Heap_Recycle(Heap *heap) {
+@@ -446,31 +885,64 @@ void Heap_Recycle(Heap *heap) {
  #define NextMutatorThread() mainThread
  #endif
  
@@ -1375,9 +1539,13 @@ index 8f3b8c99f..06f2ac6f3 100644
 +            atomic_fetch_add_explicit(&shared->recycledBlockCount,
 +                                      batch->recycledCount,
 +                                      memory_order_relaxed);
-+        }
+         }
+-        assert(size > 0);
+-        current += size;
+-        currentBlockStart += WORDS_IN_BLOCK * size;
+-        lineMetas += LINE_COUNT * size;
 +        Block_recycledFreeLines += batch->freeLines;
-+    }
+     }
 +    // The free chunks go to the allocating threads round-robin, one chunk at a
 +    // time as the sequential sweep handed out superblocks; merging a worker's
 +    // lists whole would give everything to the collecting thread when one
@@ -1393,19 +1561,42 @@ index 8f3b8c99f..06f2ac6f3 100644
 +                                        chunk->size);
 +                chunk = next;
 +            }
-         }
--        assert(size > 0);
--        current += size;
--        currentBlockStart += WORDS_IN_BLOCK * size;
--        lineMetas += LINE_COUNT * size;
++        }
 +        LargeAllocator_Clear(&sw->large);
-     }
++    }
 +    GC_LOG_DEBUG("Swept %u blocks in %u batches on %d threads", blockCount,
 +                 sweep.batchCount, workers);
  
      // A new cycle: who allocates in it decides the next distribution.
      MutatorThreads_foreach(mutatorThreads, node) {
-@@ -496,6 +827,7 @@ void Heap_Recycle(Heap *heap) {
+@@ -481,7 +953,25 @@ void Heap_Recycle(Heap *heap) {
+ #ifdef SCALANATIVE_MULTITHREADING_ENABLED
+     atomic_thread_fence(memory_order_seq_cst);
+ #endif
+-    if (Heap_shouldGrow(heap)) {
++    bool grow;
++    if (Heap_minorCollection) {
++        heap->minorsSinceMajor++;
++        // Old garbage accumulates until a major collection: when the heap
++        // would need to grow, collect everything first and decide then. A few
++        // minor collections in a row first, each still frees the young
++        // garbage: one major after every minor costs almost what no
++        // generations do. An allocation that still fails asks for a major
++        // collection right away (Heap_collect).
++        if (heap->minorsSinceMajor >= GENERATIONAL_MINORS_PER_MAJOR &&
++            Heap_shouldGrow(heap))
++            heap->nextMajor = true;
++        grow = false;
++    } else {
++        heap->nextMajor = false;
++        heap->minorsSinceMajor = 0;
++        grow = Heap_shouldGrow(heap);
++    }
++    if (grow) {
+         double growth;
+         if (heap->heapSize < EARLY_GROWTH_THRESHOLD) {
+             growth = EARLY_GROWTH_RATE;
+@@ -498,6 +988,7 @@ void Heap_Recycle(Heap *heap) {
              }
          }
      }
@@ -1414,7 +1605,7 @@ index 8f3b8c99f..06f2ac6f3 100644
      Heap_RefillEmergencyBlock(heap);
  #ifdef SCALANATIVE_MULTITHREADING_ENABLED
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Heap.h b/nativelib/src/main/resources/scala-native/gc/immix/Heap.h
-index baa7d2077..ab9db3480 100644
+index baa7d2077..e227def06 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Heap.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Heap.h
 @@ -26,6 +26,10 @@ typedef struct {
@@ -1428,26 +1619,34 @@ index baa7d2077..ab9db3480 100644
      Stats *stats;
      mutex_t lock;
      // For the GC overhead limit: when the last collection ended, and how many
-@@ -43,6 +47,7 @@ typedef struct {
+@@ -38,11 +42,22 @@ typedef struct {
+     bool explicitCollection;
+     double maxGcTimeRatio;
+     double maxFreeRatio;
++    // Generational mode (Heap_stickyMarks): the next collection must be a
++    // major one, and how many minor ones ran since the last major.
++    bool nextMajor;
++    uint32_t minorsSinceMajor;
+ } Heap;
+ 
  #include "immix_commix/HeapCommon.h"
  
  void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize);
 +void Heap_NoteIdentityHash(Heap *heap, word_t *object);
++
++/* Generational mode, see Heap.c: sweeps keep marks (old objects), and the
++ * current collection may be a minor one (only young objects are traced, from
++ * the roots and the dirty cards of the write barrier). */
++extern bool Heap_stickyMarks;
++extern bool Heap_minorCollection;
  
  void Heap_Collect(Heap *heap, Stack *stack, bool clearSoftReferences);
  // False when the allocation should fail with an OutOfMemoryError
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/ImmixGC.c b/nativelib/src/main/resources/scala-native/gc/immix/ImmixGC.c
-index 10262ff8a..d31754521 100644
+index 3028a7577..096c1fc53 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/ImmixGC.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/ImmixGC.c
-@@ -50,10 +50,14 @@ INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
- 
-     Object *alloc = (Object *)Allocator_AllocInline(
-         &currentMutatorThread->allocator, &heap, size);
--    alloc->rtti = info;
-+    Object_SetRtti(alloc, info);
-     return (void *)alloc;
- }
+@@ -56,4 +56,8 @@ INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
  
  INLINE void scalanative_GC_collect() { Heap_Collect(&heap, &stack, false); }
  
@@ -1457,18 +1656,18 @@ index 10262ff8a..d31754521 100644
 +
  #endif
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c b/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c
-index f3505d828..03c0ed78d 100644
+index 71cbb514b..d23555b77 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c
-@@ -7,6 +7,7 @@
+@@ -8,6 +8,7 @@
  #include "immix_commix/utils/MathUtils.h"
  #include "immix_commix/Object.h"
  #include "immix/State.h"
 +#include "immix/Block.h"
- #include "immix_commix/headers/ObjectHeader.h"
+ #include "immix_commix/ObjectSize.h"
  #include "immix_commix/References.h"
  
-@@ -199,7 +200,8 @@ void LargeAllocator_Clear(LargeAllocator *allocator) {
+@@ -200,7 +201,8 @@ void LargeAllocator_Clear(LargeAllocator *allocator) {
  }
  
  void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
@@ -1478,46 +1677,68 @@ index f3505d828..03c0ed78d 100644
      // Objects that are larger than a block
      // are always allocated at the begining the smallest possible superblock.
      // Any gaps at the end can be filled with large objects, that are smaller
-@@ -215,8 +217,7 @@ void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
+@@ -217,8 +219,7 @@ void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
      BlockMeta *lastBlock = blockMeta + superblockSize - 1;
      if (superblockSize > 1 && !ObjectMeta_IsMarked(firstObjectMeta)) {
          // release free superblock starting from the first object
 -        BlockAllocator_AddFreeBlocks(&blockAllocator, blockMeta,
 -                                     superblockSize - 1);
 +        FreeRuns_Add(freeRuns, blockMeta, superblockSize - 1);
+         freed += (size_t)(superblockSize - 1) * BLOCK_TOTAL_SIZE;
  
          BlockMeta_SetFlag(lastBlock, block_superblock_start);
-         BlockMeta_SetSuperblockSize(lastBlock, 1);
-@@ -244,7 +245,7 @@ void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
+@@ -232,7 +233,10 @@ void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
+     if (!ObjectMeta_IsMarked(firstObjectMeta)) {
+         chunkStart = lastBlockStart;
+     }
+-    ObjectMeta_Sweep(firstObjectMeta);
++    if (Heap_stickyMarks)
++        ObjectMeta_SweepSticky(firstObjectMeta);
++    else
++        ObjectMeta_Sweep(firstObjectMeta);
+ 
+     word_t *current = lastBlockStart + (MIN_BLOCK_SIZE / WORD_SIZE);
+     ObjectMeta *currentMeta = Bytemap_Get(heap.bytemap, current);
+@@ -247,12 +251,15 @@ void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
                  size_t currentSize = (current - chunkStart) * WORD_SIZE;
                  LargeAllocator_AddChunk(allocator, (Chunk *)chunkStart,
                                          currentSize);
 -                LargeAllocator_sweptFreeBytes += currentSize;
 +                *sweptFreeBytes += currentSize;
+                 freed += currentSize;
                  chunkStart = NULL;
              }
          }
-@@ -256,11 +257,11 @@ void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
+-        ObjectMeta_Sweep(currentMeta);
++        if (Heap_stickyMarks)
++            ObjectMeta_SweepSticky(currentMeta);
++        else
++            ObjectMeta_Sweep(currentMeta);
+ 
+         current += MIN_BLOCK_SIZE / WORD_SIZE;
+         currentMeta += MIN_BLOCK_SIZE / ALLOCATION_ALIGNMENT;
+@@ -260,12 +267,12 @@ void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
      if (chunkStart == lastBlockStart) {
          // free chunk covers the entire last block, released it to the block
          // allocator
 -        BlockAllocator_AddFreeBlocks(&blockAllocator, lastBlock, 1);
 +        FreeRuns_Add(freeRuns, lastBlock, 1);
+         freed += BLOCK_TOTAL_SIZE;
      } else if (chunkStart != NULL) {
          size_t currentSize = (current - chunkStart) * WORD_SIZE;
          LargeAllocator_AddChunk(allocator, (Chunk *)chunkStart, currentSize);
 -        LargeAllocator_sweptFreeBytes += currentSize;
 +        *sweptFreeBytes += currentSize;
+         freed += currentSize;
      }
- }
- 
+     MemoryPools_countLive(&MemoryPools_liveLargeBytes,
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.h b/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.h
-index 6cc554ad2..d6713c321 100644
+index a0230db60..d454a4d5e 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.h
 @@ -5,6 +5,7 @@
  #include "shared/GCTypes.h"
- #include "immix_commix/headers/ObjectHeader.h"
+ #include "immix_commix/ObjectSize.h"
  #include "BlockAllocator.h"
 +#include "datastructures/BlockList.h"
  #include "Heap.h"
@@ -1538,10 +1759,10 @@ index 6cc554ad2..d6713c321 100644
  
  #endif // IMMIX_LARGEALLOCATOR_H
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Marker.c b/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
-index 413018652..95ab925b0 100644
+index 3d44703ea..f27be22c9 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
-@@ -2,148 +2,2433 @@
+@@ -2,125 +2,2412 @@
  #include "immix_commix/ObjectTracer.h"
  #include <stdint.h>
  #include <stdio.h>
@@ -1552,7 +1773,7 @@ index 413018652..95ab925b0 100644
  #include "immix_commix/Object.h"
  #include "State.h"
  #include "immix_commix/datastructures/Stack.h"
- #include "immix_commix/headers/ObjectHeader.h"
+ #include "immix_commix/ObjectSize.h"
  #include "immix_commix/References.h"
  #include "Block.h"
 +#include "immix_commix/metadata/BlockMeta.h"
@@ -1565,6 +1786,7 @@ index 413018652..95ab925b0 100644
 +#include <string.h>
 +#include <wchar.h>
 +#include "shared/Time.h"
++#include "shared/WriteBarrier.h"
 +#if !defined(_WIN32)
 +#include <sys/resource.h>
 +#define HISTOGRAM_HAS_GETRUSAGE 1
@@ -1586,23 +1808,18 @@ index 413018652..95ab925b0 100644
 +// Shared by the stage-1 measurement code below and the real Stage 2
 +// evacuation phase further down: the forwarding address a moved object
 +// leaves behind is written right where the object's own fields start --
-+// NOT a hardcoded header size. `Object` conditionally includes a
-+// `lockWord` between `rtti` and `fields` under USES_LOCKWORD (real when
-+// multithreading is enabled for a given linked binary -- a per-binary
-+// compile-time choice, not something this GC code can assume either way).
-+// Getting this offset wrong would silently read/write the wrong bytes on
-+// any build where USES_LOCKWORD is active -- exactly the kind of bug that
-+// produces confusing, seemingly-unrelated corruption far from the real
-+// cause. offsetof() always matches the real, currently-compiled layout.
++// NOT a hardcoded header size. The size of ObjectHeader depends on the
++// build (compact class reference, compact object header, separate lock word
++// with multithreading, see objectHeader.h). offsetof() always matches the
++// real, currently-compiled layout.
 +#define EVAC_FORWARD_OFFSET offsetof(Object, fields)
 +
 +// An object must have at least one word of space at EVAC_FORWARD_OFFSET to
 +// safely hold a forwarding address without writing past its own allocation
-+// (matters specifically for a zero-field object under USES_LOCKWORD, where
-+// the header alone already fills a full 16-byte alignment slot with no
-+// trailing padding -- not a concern without USES_LOCKWORD, where the 8-byte
-+// header always leaves >=8 padding bytes, but this must not assume that
-+// either way). Objects that fail this check are excluded from evacuation
++// (matters specifically for a zero-field object with a separate lock word,
++// where the header alone already fills a full 16-byte alignment slot with no
++// trailing padding -- not a concern with a one-word header, which always
++// leaves >=8 padding bytes, but this must not assume that either way). Objects that fail this check are excluded from evacuation
 +// candidacy entirely, via the same per-block pinning mechanism used for
 +// conservative-root pins (see EvacPin_record) -- checked once, right where
 +// the live-byte tally already computes each object's size during marking.
@@ -1650,11 +1867,63 @@ index 413018652..95ab925b0 100644
 +    return histogramFilePath != NULL;
 +}
 +
++// String census counters, see Census_record
++static uint64_t census_charArrays, census_charArrayBytes, census_latin1Arrays,
++    census_latin1Bytes, census_latin1Saving, census_strings, census_stringBytes,
++    census_stringSlackChars, census_stringChars;
++
 +static void Histogram_reset(void) {
 +    memset(histogramTable, 0, sizeof(histogramTable));
++    census_charArrays = census_charArrayBytes = census_latin1Arrays = 0;
++    census_latin1Bytes = census_latin1Saving = census_strings = 0;
++    census_stringBytes = census_stringSlackChars = census_stringChars = 0;
++}
++
++/* String census, part of the histogram: how much of the live heap is
++ * char arrays, how many of them hold only Latin-1 chars (one byte per char
++ * would do), and how many chars strings keep beyond their own length
++ * (a buffer shared with a StringBuilder, or a substring of a longer one).
++ * The classes are found through the name of the object's class, which is
++ * a String whose value is a CharArray. */
++
++static inline void Census_record(Object *object, const Rtti *rtti,
++                                 uint64_t size) {
++    const StringObject *name = rtti->rt.name;
++    if (name == NULL || name->value == NULL)
++        return;
++    const Rtti *stringRtti = Object_Rtti((Object *)name);
++    const Rtti *charArrayRtti = Object_Rtti((Object *)name->value);
++    if (rtti == charArrayRtti) {
++        CharArray *chars = (CharArray *)object;
++        int32_t len = chars->header.length;
++        census_charArrays++;
++        census_charArrayBytes += size;
++        bool latin1 = true;
++        for (int32_t i = 0; i < len; i++)
++            if (chars->values[i] > 0xff) {
++                latin1 = false;
++                break;
++            }
++        if (latin1) {
++            census_latin1Arrays++;
++            census_latin1Bytes += size;
++            uint64_t compact =
++                (sizeof(ArrayHeader) + (uint64_t)len + 15) & ~(uint64_t)15;
++            census_latin1Saving += size - compact;
++        }
++    } else if (rtti == stringRtti) {
++        StringObject *str = (StringObject *)object;
++        census_strings++;
++        census_stringBytes += size;
++        census_stringChars += (uint64_t)str->count;
++        if (str->value != NULL && str->value->header.length > str->count)
++            census_stringSlackChars +=
++                (uint64_t)(str->value->header.length - str->count);
++    }
 +}
 +
 +static void Histogram_record(Object *object) {
++    Census_record(object, Object_Rtti(object), (uint64_t)Object_Size(object));
 +    // Keyed by the bits of the class rtti address, never 0
 +    int32_t id = (int32_t)(((uintptr_t)Object_Rtti(object) >> 3) | 1);
 +    uint64_t size = (uint64_t)Object_Size(object);
@@ -1752,6 +2021,19 @@ index 413018652..95ab925b0 100644
 +            (unsigned long long)totalObjects,
 +            (unsigned long long)totalBytes,
 +            (unsigned long long)gcHeapUsedBytes, processPeakRssBytes);
++    fprintf(f,
++            "census char_arrays=%llu char_array_bytes=%llu latin1_arrays=%llu "
++            "latin1_bytes=%llu latin1_saving=%llu strings=%llu "
++            "string_bytes=%llu string_chars=%llu string_slack_chars=%llu\n",
++            (unsigned long long)census_charArrays,
++            (unsigned long long)census_charArrayBytes,
++            (unsigned long long)census_latin1Arrays,
++            (unsigned long long)census_latin1Bytes,
++            (unsigned long long)census_latin1Saving,
++            (unsigned long long)census_strings,
++            (unsigned long long)census_stringBytes,
++            (unsigned long long)census_stringChars,
++            (unsigned long long)census_stringSlackChars);
 +    fprintf(f, "id,count,bytes,name\n");
 +    for (int i = 0; i < HISTOGRAM_CAPACITY; i++) {
 +        HistogramSlot *slot = &sorted[i];
@@ -2154,7 +2436,9 @@ index 413018652..95ab925b0 100644
 + * the evacuation's root fixup): one per mutator stack, the custom roots (which
 + * include the module slots) and the roots of shared/GCHooks.h.
 + */
-+typedef enum { root_stack, root_custom, root_dynamic } RootTaskKind;
++// root_cards (minor collections): a range [from, to) of cards of the write
++// barrier, whose old objects are roots
++typedef enum { root_stack, root_custom, root_dynamic, root_cards } RootTaskKind;
 +typedef struct {
 +    RootTaskKind kind;
 +    void *from;
@@ -2191,8 +2475,19 @@ index 413018652..95ab925b0 100644
 +    }
 +    RootTasks_add(root_custom, customRoots, NULL);
 +    RootTasks_add(root_dynamic, NULL, NULL);
++    if (Heap_minorCollection) {
++        // 4096 cards = 1MB of heap per task
++        uintptr_t cards = (uintptr_t)((uint8_t *)heap.heapEnd -
++                                      (uint8_t *)heap.heapStart) >>
++                          WRITE_BARRIER_CARD_SHIFT;
++        for (uintptr_t from = 0; from < cards; from += 4096) {
++            uintptr_t to = from + 4096 < cards ? from + 4096 : cards;
++            RootTasks_add(root_cards, (void *)from, (void *)to);
++        }
++    }
 +    atomic_store_explicit(&rootCursor, 0, memory_order_relaxed);
 +}
++
 +
 +
 +/* ---- Stage 2: real opportunistic evacuation (MOVES OBJECTS) --------------
@@ -2223,39 +2518,27 @@ index 413018652..95ab925b0 100644
 + * reference object (it is not in the reference map), since skipping it here
 + * would leave it silently pointing at stale memory.
 + */
-+#ifdef SCALANATIVE_COMPACT_HEADERS
-+// A header no object has: an RTTI offset past any RTTI space, unlocked. The
-+// header can't hold the address of a sentinel outside the RTTI space.
-+#define EVAC_FORWARDED_HEADER (~(uint32_t)3)
-+
++// MERGE-NOTE: the forwarding marker lives in the object header, written and
++// recognized only through objectHeader.h (Object_SetForwarded,
++// Object_IsForwarded): the lowest 2 bits of the first header word are 0b11,
++// the lock tag that lightweight locking never uses (see runtime.monitor
++// LockWord.Tag) and never the low bits of an aligned RTTI pointer. It replaces
++// scalino's own compact-header marker (0xFFFFFFFC) and sentinel RTTI. Never
++// read the class of a forwarded object: its header is not a class anymore.
 +static inline bool Evac_IsForwarded(Object *object) {
-+    return *(uint32_t *)object == EVAC_FORWARDED_HEADER;
++    return Object_IsForwarded(object);
 +}
-+
-+static inline void Evac_SetForwardedHeader(Object *object) {
-+    *(uint32_t *)object = EVAC_FORWARDED_HEADER;
-+}
-+#else
-+static Rtti EvacForwardedRtti; // sentinel; address compared, never dereferenced
-+
-+static inline bool Evac_IsForwarded(Object *object) {
-+    return Object_Rtti(object) == &EvacForwardedRtti;
-+}
-+
-+static inline void Evac_SetForwardedHeader(Object *object) {
-+    Object_SetRtti(object, &EvacForwardedRtti);
-+}
-+#endif
 +
 +static inline word_t *Evac_ForwardedAddress(Object *object) {
 +    return *(word_t **)((uint8_t *)object + EVAC_FORWARD_OFFSET);
 +}
 +
 +static inline void Evac_SetForwarded(Object *object, word_t *newAddr) {
-+    Evac_SetForwardedHeader(object);
++    Object_SetForwarded(object);
 +    *(word_t **)((uint8_t *)object + EVAC_FORWARD_OFFSET) = newAddr;
 +}
-+
+ 
+-static void Marker_markRange(Heap *heap, Stack *stack, word_t **from,
 +static int evacEnabledChecked = 0;
 +static int evacEnabledValue = 0;
 +
@@ -2426,42 +2709,6 @@ index 413018652..95ab925b0 100644
 +    }
 +}
 +
-+// An inflated lock word is a tagged pointer (low bit set, see
-+// Field_isInflatedLock/Field_allignedLockRef in ObjectHeader.h), not a plain
-+// pointer slot -- Evac_FixupSlot can't be reused directly on it. Handled
-+// entirely separately from Evac_FixupHeapObjects' refFieldOffsets walk below
-+// because it isn't one of an object's typed fields at all: every object
-+// (and every Rtti) carries its own lockWord header slot unconditionally
-+// under USES_LOCKWORD, invisible to refFieldOffsets, and the real pointer
-+// inside it (when inflated) is exactly as real a reference to a live heap
-+// object (a Monitor) as any typed field -- just as subject to being moved
-+// by evacuation, and just as silently left stale if nothing rewrites it.
-+// Missing this was a real, reproduced bug: a contended `synchronized`
-+// (e.g. PrintStream.println's monitor, inflated once threads actually
-+// contend on it) crashed on the next enterMonitor after the Monitor object
-+// it pointed at got evacuated out from under it.
-+#ifdef USES_LOCKWORD
-+static inline void Evac_FixupLockWord(Heap *heap, word_t **lockWordSlot) {
-+    word_t *value = *lockWordSlot;
-+    if (!Field_isInflatedLock((Field_t)value))
-+        return;
-+    word_t *monitor = (word_t *)Field_allignedLockRef((Field_t)value);
-+    if (monitor == NULL || !Heap_IsWordInHeap(heap, monitor) ||
-+        !Evac_PointsIntoCandidateBlock(heap, monitor) ||
-+        !Bytemap_isPtrAligned(monitor))
-+        return;
-+    ObjectMeta *meta = Bytemap_Get(heap->bytemap, monitor);
-+    if (ObjectMeta_IsFree(meta) || ObjectMeta_IsPlaceholder(meta))
-+        return;
-+    Object *object = (Object *)monitor;
-+    if (Evac_IsForwarded(object)) {
-+        word_t *newMonitor = Evac_ForwardedAddress(object);
-+        *lockWordSlot =
-+            (word_t *)((word_t)newMonitor | MONITOR_INFLATION_MARK_MASK);
-+    }
-+}
-+#endif
-+
 +static void Evac_FixupRange(Heap *heap, word_t **from, word_t **to,
 +                            size_t stride) {
 +    if (from > to) {
@@ -2596,17 +2843,11 @@ index 413018652..95ab925b0 100644
 +
 +static inline void Evac_FixupOneObject(Heap *heap, Object *object) {
 +    const Rtti *rtti = Object_Rtti(object);
-+#ifdef USES_LOCKWORD
-+    // Every object (array or not) carries its own lockWord slot
-+    // unconditionally -- see the big comment on Evac_FixupLockWord for why
-+    // this needs separate handling from the refFieldOffsets walk below.
-+    Evac_FixupLockWord(heap, &object->lockWord);
-+#endif
 +    if (Object_IsArray(object)) {
 +        ArrayHeader *arrayHeader = (ArrayHeader *)object;
 +        if (Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_REFERENCES) {
 +            const size_t length = arrayHeader->length;
-+            word_t **fields = (word_t **)Array_Values(arrayHeader);
++            word_t **fields = (word_t **)(arrayHeader + 1);
 +            for (size_t k = 0; k < length; k++) {
 +                Evac_FixupSlot(heap, &fields[k]);
 +            }
@@ -2666,8 +2907,7 @@ index 413018652..95ab925b0 100644
 +static inline EvacWorker *Evac_worker(int id) {
 +    return (EvacWorker *)(evacWorkersBase + (size_t)id * EVAC_WORKER_STRIDE);
 +}
- 
--static inline void Marker_markLockWords(Heap *heap, Stack *stack,
++
 +static void Evac_prepareWorkers(int count) {
 +    if (count > evacWorkerCapacity) {
 +        size_t bytes = (size_t)count * EVAC_WORKER_STRIDE + EVAC_WORKER_STRIDE;
@@ -2973,6 +3213,8 @@ index 413018652..95ab925b0 100644
 +            case root_dynamic:
 +                // Scanned conservatively: what they reach was pinned
 +                break;
++            case root_cards:
++                break; // minor collections only, which never evacuate
 +            }
 +        }
 +    }
@@ -3095,7 +3337,7 @@ index 413018652..95ab925b0 100644
 +        if (Rtti_ArrayScan(Object_Rtti(object)) != RTTI_ARRAY_SCAN_REFERENCES)
 +            return;
 +        ArrayHeader *ah = (ArrayHeader *)object;
-+        word_t **fields = (word_t **)Array_Values(ah);
++        word_t **fields = (word_t **)(ah + 1);
 +        for (size_t k = 0; k < (size_t)ah->length; k++) {
 +            word_t *v = fields[k];
 +            if (v != NULL && Heap_IsWordInHeap(heap, v) &&
@@ -3585,9 +3827,6 @@ index 413018652..95ab925b0 100644
 +    return cur->items[size];
 +}
 +
-+static inline void Marker_markLockWords(MarkWorker *w, Heap *heap,
-                                         Object *object);
--static void Marker_markRange(Heap *heap, Stack *stack, word_t **from,
 +static void Marker_markRange(MarkWorker *w, Heap *heap, word_t **from,
                               word_t **to, const size_t stride);
 +static void Marker_markConservative(MarkWorker *w, Heap *heap,
@@ -3609,33 +3848,16 @@ index 413018652..95ab925b0 100644
 -void Marker_markObject(Heap *heap, Stack *stack, Bytemap *bytemap,
 -                       Object *object, ObjectMeta *objectMeta) {
 -    assert(ObjectMeta_IsAllocated(objectMeta));
--    assert(object->rtti != NULL);
 +static inline void Marker_markObject(MarkWorker *w, Heap *heap,
 +                                     Object *object, ObjectMeta *objectMeta) {
 +    // Another worker may have marked it since the caller looked
 +    assert(ObjectMeta_IsAllocated(objectMeta) ||
 +           ObjectMeta_IsMarked(objectMeta));
-+    assert(Object_Rtti(object) != NULL);
+     assert(Object_Rtti(object) != NULL);
  
--    Marker_markLockWords(heap, stack, object);
-+    if (graphDumpFile != NULL) {
-+        // The lock-word scan below can itself discover further objects (a
-+        // monitor object) whose edges must be attributed to THIS object, not
-+        // to whoever discovered `object` -- save/restore around it so the
-+        // caller's own field-iteration context is unchanged on return (see
-+        // "Debug-only live-heap object graph dump" comment above). Note: the
-+        // edge/root itself is recorded by the caller (Marker_markField /
-+        // Marker_markConservative), not here -- this function only runs on
-+        // an object's FIRST discovery per cycle (mark-once), but a graph edge
-+        // must be recorded on EVERY discovery, including from an already-
-+        // marked object, to correctly capture sharing.
-+        Object *graphDumpSavedParent = graphDumpCurrentParent;
-+        graphDumpCurrentParent = object;
-+        Marker_markLockWords(w, heap, object);
-+        graphDumpCurrentParent = graphDumpSavedParent;
-+    } else {
-+        Marker_markLockWords(w, heap, object);
-+    }
++    // Lock words hold only lock state: monitors are found in the
++    // MonitorTable, which refers to them like any other object
+     Object_AssertLockWords(object);
      // Cleared after marking unless something else marks the referent
      if (UNLIKELY(References_deferReferent(Object_ReferenceKind(object))))
 -        Stack_Push(&weakRefStack, object);
@@ -3710,7 +3932,7 @@ index 413018652..95ab925b0 100644
 +            // now: no queue
 +            Marker_markEdge(w, heap, field);
 +            return;
-         }
++        }
 +        // Looking at the target costs two cache misses for a heap bigger
 +        // than the cache: its mark byte and its header (Object_Mark needs
 +        // the size). Done at once, the misses of consecutive references
@@ -3741,39 +3963,9 @@ index 413018652..95ab925b0 100644
 +        w->edges[pos] = NULL;
 +        w->edgeCount--;
 +        Marker_markEdge(w, heap, field);
-     }
- }
- 
- /* If compiling with enabled lock words check if object monitor is inflated and
-  * can be marked. Otherwise, in singlethreaded mode this funciton is no-op
-  */
--static inline void Marker_markLockWords(Heap *heap, Stack *stack,
-+static inline void Marker_markLockWords(MarkWorker *w, Heap *heap,
-                                         Object *object) {
- #ifdef USES_LOCKWORD
-     if (object != NULL) {
--        Field_t rttiLock = object->rtti->rt.lockWord;
-+        Field_t rttiLock = Object_Rtti(object)->rt.lockWord;
-         if (Field_isInflatedLock(rttiLock)) {
--            Marker_markField(heap, stack, Field_allignedLockRef(rttiLock));
-+            Marker_markField(w, heap, Field_allignedLockRef(rttiLock));
-         }
- 
-         Field_t objectLock = object->lockWord;
-         if (Field_isInflatedLock(objectLock)) {
-             Field_t field = Field_allignedLockRef(objectLock);
--            Marker_markField(heap, stack, field);
-+            Marker_markField(w, heap, field);
-         }
-     }
-+#else
-+    (void)w;
-+    (void)heap;
-+    (void)object;
- #endif
- }
- 
--void Marker_markConservative(Heap *heap, Stack *stack, word_t *address) {
++    }
++}
++
 +// Pins the block of whatever object `address` points into, if anything.
 +// Deliberately NOT gated on Bytemap_isPtrAligned the way marking is: marking
 +// can afford to ignore an unaligned word (the object is kept alive by its
@@ -3832,10 +4024,11 @@ index 413018652..95ab925b0 100644
 +                        (void *)address);
 +                fclose(f);
 +            }
-+        }
-+    }
-+}
-+
+         }
+     }
+ }
+ 
+-void Marker_markConservative(Heap *heap, Stack *stack, word_t *address) {
 +static void Marker_markConservative(MarkWorker *w, Heap *heap,
 +                                    word_t *address) {
      assert(Heap_IsWordInHeap(heap, address));
@@ -3891,7 +4084,7 @@ index 413018652..95ab925b0 100644
 -    Bytemap *bytemap = heap->bytemap;
 -    while (!Stack_IsEmpty(stack)) {
 -        Object *object = Stack_Pop(stack);
--        const Rtti *rtti = object->rtti;
+-        const Rtti *rtti = Object_Rtti(object);
 -        if (Object_IsArray(object)) {
 -            ArrayHeader *arrayHeader = (ArrayHeader *)object;
 -            if (Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_REFERENCES) {
@@ -3925,7 +4118,7 @@ index 413018652..95ab925b0 100644
 +        ArrayHeader *arrayHeader = (ArrayHeader *)object;
 +        if (Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_REFERENCES) {
 +            const size_t length = (size_t)arrayHeader->length;
-+            word_t **fields = (word_t **)Array_Values(arrayHeader);
++            word_t **fields = (word_t **)(arrayHeader + 1);
 +            if (markWorkerCount > 1 && length >= 2 * MARK_RANGE_WORDS) {
 +                // Scan the first window and the tail here, queue the full
 +                // windows in between for any worker
@@ -3939,7 +4132,7 @@ index 413018652..95ab925b0 100644
 +                Marker_scanRefs(w, heap, fields, length);
 +            }
 +        } else if (Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_CONSERVATIVE) {
-+            word_t **words = (word_t **)Array_Values(arrayHeader);
++            word_t **words = (word_t **)(arrayHeader + 1);
 +            size_t bytesLength = BlobArray_ScannableLimit(arrayHeader);
 +            size_t wordsLength =
 +                (bytesLength + sizeof(word_t) - 1) / sizeof(word_t);
@@ -3959,7 +4152,7 @@ index 413018652..95ab925b0 100644
              }
 -            // non-object arrays do not contain pointers
 -        } else {
--            int32_t *refFieldOffsets = object->rtti->refFieldOffsets;
+-            int32_t *refFieldOffsets = Object_Rtti(object)->refFieldOffsets;
 -            int i = 0;
 -            for (; refFieldOffsets[i] != LAST_FIELD_OFFSET; i++) {
 -                size_t fieldOffset = (size_t)refFieldOffsets[i];
@@ -4008,12 +4201,11 @@ index 413018652..95ab925b0 100644
 +            if (trace != NULL) {
 +                ScanContext context = {w, heap};
 +                trace((void **)object->fields, Marker_scanRange, &context);
-             }
-         }
-     }
- }
- 
--NO_SANITIZE static void Marker_markRange(Heap *heap, Stack *stack,
++            }
++        }
++    }
++}
++
 +// Marks until this worker has no entry left anywhere it can reach: its
 +// stack, then its edge queue, then the shared list
 +static void Marker_drain(MarkWorker *w, Heap *heap) {
@@ -4023,7 +4215,7 @@ index 413018652..95ab925b0 100644
 +            if (w->edgeCount > 0) {
 +                Marker_flushEdges(w, heap);
 +                continue;
-+            }
+             }
 +            if (MarkWorker_takeShared(w))
 +                continue;
 +            return;
@@ -4038,15 +4230,16 @@ index 413018652..95ab925b0 100644
 +            else
 +                Marker_markRange(w, heap, window, window + MARK_RANGE_WORDS,
 +                                 sizeof(word_t));
-+        }
-+    }
-+}
-+
+         }
+     }
+ }
+ 
+-NO_SANITIZE static void Marker_markRange(Heap *heap, Stack *stack,
 +NO_SANITIZE static void Marker_markRange(MarkWorker *w, Heap *heap,
                                           word_t **from, word_t **to,
                                           const size_t stride) {
      assert(from != NULL);
-@@ -163,14 +2448,25 @@ NO_SANITIZE static void Marker_markRange(Heap *heap, Stack *stack,
+@@ -140,14 +2427,25 @@ NO_SANITIZE static void Marker_markRange(Heap *heap, Stack *stack,
      for (ubyte_t *current = alignedFrom; current < alignedTo;
           current += stride) {
          word_t *addr = *(word_t **)current;
@@ -4075,7 +4268,7 @@ index 413018652..95ab925b0 100644
      if (atomic_load_explicit(&thread->inHost, memory_order_acquire))
          return;
      word_t **stackBottom = thread->stackBottom;
-@@ -181,6 +2477,14 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
+@@ -158,6 +2456,14 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
      } while (stackTop == NULL);
      stackBottom = (word_t **)threadStackScanBottom(thread->threadInfo, stackTop,
                                                     stackBottom);
@@ -4090,7 +4283,7 @@ index 413018652..95ab925b0 100644
  #ifdef SCALANATIVE_THREAD_ALT_STACK
      // Keep the captured SP until stack bounds are known.
      if (thread->threadInfo != NULL && thread->threadInfo->stackTop != NULL &&
-@@ -197,7 +2501,7 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
+@@ -174,7 +2480,7 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
              word_t **signalHandlerStack =
                  (word_t **)thread->threadInfo->signalHandlerStack;
              Marker_markRange(
@@ -4099,7 +4292,7 @@ index 413018652..95ab925b0 100644
                  (word_t **)((char *)signalHandlerStack +
                              thread->threadInfo->signalHandlerStackSize),
                  sizeof(word_t));
-@@ -208,7 +2512,7 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
+@@ -185,7 +2491,7 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
      int nRanges = threadStackScanableRanges(stackTop, stackBottom,
                                              thread->threadInfo, ranges);
      for (int i = 0; i < nRanges; i++)
@@ -4108,7 +4301,7 @@ index 413018652..95ab925b0 100644
                           (word_t **)ranges[i].to, sizeof(word_t));
  
      // Mark registers buffer
-@@ -219,32 +2523,235 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
+@@ -196,32 +2502,384 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
  #else
          sizeof(word_t);
  #endif
@@ -4229,6 +4422,51 @@ index 413018652..95ab925b0 100644
 +        GCWorkers_IdleWake(true);
 +}
 +
++/* An old object found on a dirty card: scanned again, its fields by the
++ * worker it is pushed to. Lock words never refer to a monitor: monitors are in
++ * the MonitorTable, whose stores go through the write barrier. */
++static inline void Marker_rescanOld(MarkWorker *w, Heap *heap, Object *object) {
++    (void)heap;
++    MarkWorker_push(w, (word_t *)object);
++}
++
++/* The old objects on the dirty cards [first, last): every reference stored
++ * into an old object since the last collection is in one of them. Pushed to
++ * be scanned (they are marked already), each one once per run of cards. */
++static void Marker_scanCards(MarkWorker *w, Heap *heap, uintptr_t first,
++                             uintptr_t last) {
++    uint8_t *cards = scalanative_gc_cards;
++    Object *previous = NULL;
++    for (uintptr_t c = first; c < last; c++) {
++        if (cards[c] == 0)
++            continue;
++        word_t *line = heap->heapStart + c * WORDS_IN_LINE;
++        if (line >= heap->heapEnd)
++            break;
++        // The object the line starts inside of, begun in an earlier line
++        Object *spanning = Object_GetConservativeObjectForPin(heap, line);
++        if (spanning != NULL && spanning != previous &&
++            ObjectMeta_IsMarked(
++                Bytemap_Get(heap->bytemap, (word_t *)spanning))) {
++            Marker_rescanOld(w, heap, spanning);
++            previous = spanning;
++        }
++        // The objects that start in the line
++        ObjectMeta *meta = Bytemap_Get(heap->bytemap, line);
++        for (size_t g = 0; g < WORDS_IN_LINE / ALLOCATION_ALIGNMENT_WORDS;
++             g++) {
++            if (ObjectMeta_IsMarked(&meta[g])) {
++                Object *object =
++                    (Object *)(line + g * ALLOCATION_ALIGNMENT_WORDS);
++                if (object != previous) {
++                    Marker_rescanOld(w, heap, object);
++                    previous = object;
++                }
++            }
++        }
++    }
++}
++
 +static void Marker_task(int id, int count, void *arg) {
 +    (void)count;
 +    Heap *heap = (Heap *)arg;
@@ -4250,6 +4488,10 @@ index 413018652..95ab925b0 100644
 +            GCHooks_scanDynamicRoots(Marker_scanRange, &context);
 +            break;
 +        }
++        case root_cards:
++            Marker_scanCards(w, heap, (uintptr_t)task->from,
++                             (uintptr_t)task->to);
++            break;
 +        }
 +    }
 +    for (;;) {
@@ -4323,7 +4565,10 @@ index 413018652..95ab925b0 100644
 +    // silently miss every conservative root -- exactly the case that
 +    // produced a real, reproduced memory-corruption bug (see "PINNING" in
 +    // the Stage 2 section above).
-+    g_evacTrackingOn = EvacLog_enabled() || Evac_enabled();
++    // Not in minor collections: they mark only young objects, so the live
++    // bytes and pins of a block would be wrong (generational mode, Heap.c)
++    g_evacTrackingOn =
++        !Heap_minorCollection && (EvacLog_enabled() || Evac_enabled());
 +    if (g_evacTrackingOn) {
 +        EvacLog_reset(heap->blockCount);
 +        EvacPin_reset(heap->blockCount);
@@ -4347,6 +4592,103 @@ index 413018652..95ab925b0 100644
 +        static uint64_t evacLogCycle = 0;
 +        EvacLog_dump(heap, evacLogCycle);
 +        evacLogCycle++;
++    }
++}
++
++
++/* ---- Generational mode: remembered set verification ---------------------
++ * GC_VERIFY_REMSET=1: after the mark of a minor collection, every reference
++ * from an old (marked) object must point to a marked object. One to an
++ * unmarked object is a store the write barrier missed: that object is about
++ * to be freed while still referenced. Walks the whole heap, debug only. */
++static int verifyRemsetChecked = 0;
++static bool verifyRemsetValue = false;
++
++bool Marker_VerifyRemsetEnabled(void) {
++    if (!verifyRemsetChecked) {
++        const char *env = getenv("GC_VERIFY_REMSET");
++        verifyRemsetValue = env != NULL && env[0] != '0';
++        verifyRemsetChecked = 1;
++    }
++    return verifyRemsetValue;
++}
++
++static void Marker_verifyClassName(Object *object, char *out, size_t size) {
++    wchar_t *name = Object_nameWString(object);
++    size_t i = 0;
++    if (name != NULL) {
++        for (; i + 1 < size && name[i] != 0; i++)
++            out[i] = (name[i] >= 32 && name[i] < 127) ? (char)name[i] : '?';
++        free(name);
++    }
++    out[i] = 0;
++}
++
++static uint64_t verifyRemsetErrors = 0;
++
++static void Marker_verifyReference(Heap *heap, Object *owner, size_t offset,
++                                   word_t word) {
++    if ((word & SMI_TAG_MASK) != 0)
++        return; // a boxed primitive, not a pointer
++    if ((word & PTR_TAG_MASK) != 0) {
++        if ((word & PTR_TAG_MASK) == 1)
++            return; // a boxed Ptr, raw memory
++        word &= ~PTR_TAG_MASK; // a tagged reference (Some, ...), see PtrTag
++    }
++    word_t *target = (word_t *)word;
++    if (!Heap_IsWordInHeap(heap, target))
++        return;
++    ObjectMeta *meta = Bytemap_Get(heap->bytemap, target);
++    if (!ObjectMeta_IsAllocated(meta))
++        return;
++    if (verifyRemsetErrors++ < 20) {
++        char ownerName[128], targetName[128];
++        Marker_verifyClassName(owner, ownerName, sizeof(ownerName));
++        Marker_verifyClassName((Object *)target, targetName, sizeof(targetName));
++        fprintf(stderr,
++                "GC_VERIFY_REMSET: old %s@%p at offset %zu references "
++                "unmarked young %s@%p (missed write barrier)\n",
++                ownerName, (void *)owner, offset, targetName, (void *)target);
++    }
++}
++
++void Marker_VerifyRemset(Heap *heap) {
++    verifyRemsetErrors = 0;
++    ObjectMeta *meta = Bytemap_Get(heap->bytemap, heap->heapStart);
++    ObjectMeta *metaEnd = Bytemap_Get(heap->bytemap, heap->heapEnd);
++    for (; meta < metaEnd; meta++) {
++        if (!ObjectMeta_IsMarked(meta))
++            continue;
++        word_t *start = heap->heapStart +
++                        (size_t)(meta - Bytemap_Get(heap->bytemap,
++                                                    heap->heapStart)) *
++                            ALLOCATION_ALIGNMENT_WORDS;
++        Object *object = (Object *)start;
++        const Rtti *rtti = Object_Rtti(object);
++        if (Object_IsArray(object)) {
++            if (Rtti_ArrayScan(rtti) != RTTI_ARRAY_SCAN_REFERENCES)
++                continue;
++            ArrayHeader *header = (ArrayHeader *)object;
++            word_t **values = (word_t **)(header + 1);
++            for (int32_t i = 0; i < header->length; i++)
++                Marker_verifyReference(heap, object,
++                                       (size_t)((int8_t *)&values[i] -
++                                                (int8_t *)object),
++                                       (word_t)values[i]);
++        } else {
++            int32_t *offsets = rtti->refFieldOffsets;
++            for (int i = 0; offsets[i] != LAST_FIELD_OFFSET; i++) {
++                word_t value = *(word_t *)((int8_t *)object + offsets[i]);
++                Marker_verifyReference(heap, object, (size_t)offsets[i], value);
++            }
++        }
++    }
++    if (verifyRemsetErrors > 0) {
++        fprintf(stderr,
++                "GC_VERIFY_REMSET: %" PRIu64
++                " reference(s) from old to unmarked young objects\n",
++                verifyRemsetErrors);
++        abort();
      }
 -    Marker_markCustomRoots(heap, stack, customRoots);
 -    ScanContext context = {heap, stack};
@@ -4356,10 +4698,10 @@ index 413018652..95ab925b0 100644
  
  #endif
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Marker.h b/nativelib/src/main/resources/scala-native/gc/immix/Marker.h
-index 7f2c4645d..8f59ee9a9 100644
+index 7f2c4645d..ed72e85c4 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Marker.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Marker.h
-@@ -5,6 +5,8 @@
+@@ -5,6 +5,12 @@
  #include "immix_commix/datastructures/Stack.h"
  
  void Marker_MarkRoots(Heap *heap, Stack *stack);
@@ -4367,8 +4709,45 @@ index 7f2c4645d..8f59ee9a9 100644
 +void Marker_Evacuate(Heap *heap, Stack *stack);
 +uint64_t Marker_LiveBytes(Heap *heap);
 +int Marker_EvacEnabled(void);
++// Generational mode (Heap.c): GC_VERIFY_REMSET=1 checks after each minor mark
++// that no old object references an unmarked young one (a missed barrier).
++bool Marker_VerifyRemsetEnabled(void);
++void Marker_VerifyRemset(Heap *heap);
  
  #endif // IMMIX_MARKER_H
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/MutatorThread.c b/nativelib/src/main/resources/scala-native/gc/immix/MutatorThread.c
+index 7c099d83c..0670d81ed 100644
+--- a/nativelib/src/main/resources/scala-native/gc/immix/MutatorThread.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/MutatorThread.c
+@@ -38,6 +38,28 @@ void MutatorThread_admit(MutatorThread *self) {
+     if (atomic_load_explicit(&self->state, memory_order_acquire) ==
+         GC_MutatorThreadState_Managed)
+         return;
++#ifdef SCALANATIVE_MULTITHREADING_ENABLED
++    /* Without the lock when no collection is stopping the threads: every
++     * return from a blocking extern call (read, write, kevent) comes here, and
++     * taking the lock each time made the worker threads of an http4s server
++     * queue on it (~10% of its CPU). Announce the admission, then check for a
++     * stop request. The collector sets Synchronizer_stopThreads, then reads
++     * `admitting` (MutatorThread_isAtSafepoint), with a seq_cst fence between
++     * the store and the load on both sides: either it sees `admitting` and
++     * waits for this thread's next safepoint, or this thread sees the request
++     * and takes the lock like before. The published snapshot (stackTop) stays
++     * until the admission commits, so it is always intact for a collector that
++     * counted this thread as stopped. */
++    atomic_store_explicit(&self->admitting, true, memory_order_relaxed);
++    atomic_thread_fence(memory_order_seq_cst);
++    if (!atomic_load_explicit(&Synchronizer_stopThreads,
++                              memory_order_relaxed)) {
++        MutatorThread_switchState(self, GC_MutatorThreadState_Managed);
++        atomic_store_explicit(&self->admitting, false, memory_order_release);
++        return;
++    }
++    atomic_store_explicit(&self->admitting, false, memory_order_release);
++#endif
+     /* GC holds this lifecycle lock while it stops and scans mutators. Wait
+      * while still unmanaged, then publish admission before unlocking. */
+     MutatorThreads_lock();
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/CommonConstants.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/CommonConstants.h
 index dbcefb258..eefdd1b17 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/CommonConstants.h
@@ -4421,8 +4800,69 @@ index dbcefb258..eefdd1b17 100644
  
  #endif // IMMIX_COMMON_CONSTANTS_H
 \ No newline at end of file
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c
+index 3d1ba7775..f4a9361a4 100644
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c
+@@ -3,6 +3,9 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <stdatomic.h>
++#if !defined(_WIN32)
++#include <sys/resource.h>
++#endif
+ #include "immix_commix/CollectorState.h"
+ #include "immix_commix/Constants.h"
+ #include "shared/Log.h"
+@@ -36,6 +39,16 @@ size_t Heap_getMemoryLimit() {
+     // The heap is reserved upfront, it needs to fit in 32-bit address space
+     if (sizeof(void *) == 4 && limit > MAX_HEAP_SIZE_32BIT)
+         limit = MAX_HEAP_SIZE_32BIT;
++#if !defined(_WIN32)
++    // The reservation counts against the data size limit (OpenBSD's default
++    // login classes cap it below the RAM; Linux too since 4.7, though it is
++    // usually unlimited there). Half of it leaves room for the bytemap, the
++    // block and line metadata and malloc.
++    struct rlimit data;
++    if (getrlimit(RLIMIT_DATA, &data) == 0 && data.rlim_cur != RLIM_INFINITY &&
++        limit > (uint64_t)data.rlim_cur / 2)
++        limit = (uint64_t)data.rlim_cur / 2;
++#endif
+     return (size_t)limit;
+ }
+ 
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c
+index c08502114..59ce16869 100644
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c
+@@ -229,7 +229,10 @@ word_t **MutatorThread_getStackTop(MutatorThread *thread, bool allowEstimated) {
+ bool MutatorThread_isAtSafepoint(MutatorThread *thread) {
+     // A thread is at safepoint when stackTop is non-NULL
+     // This means it has switched to Unmanaged state and saved its
+-    // stack/registers
++    // stack/registers. One being admitted is about to run managed code (see
++    // MutatorThread_admit): read after the caller's fence, like stackTop.
++    if (atomic_load_explicit(&thread->admitting, memory_order_acquire))
++        return false;
+     return atomic_load_explicit(&thread->stackTop, memory_order_acquire) != 0;
+ }
+ 
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.h
+index 4c6eda292..218d6f999 100644
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.h
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.h
+@@ -28,6 +28,9 @@ typedef struct {
+     _Atomic(GC_MutatorThreadState) state;
+     atomic_intptr_t stackTop;
+     atomic_bool isWaiting;
++    // Set while MutatorThread_admit (immix) turns the thread Managed without
++    // the thread list lock: the collector must not count it as stopped
++    atomic_bool admitting;
+     // Unmanaged external thread in host code, its stack is not scanned
+     atomic_bool inHost;
+     RegistersBuffer registersBuffer;
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.c
-index 78b6da018..d9c520d66 100644
+index 967c30ef6..61b26c12e 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.c
 @@ -12,8 +12,12 @@ word_t *Object_LastWord(Object *object) {
@@ -4437,11 +4877,11 @@ index 78b6da018..d9c520d66 100644
 +static Object *Object_getInnerPointer(Heap *heap, BlockMeta *blockMeta,
 +                                      word_t *word, ObjectMeta *wordMeta,
 +                                      bool acceptMarked) {
-     int stride;
-     word_t *blockStart;
+     word_t *current = word;
+     ObjectMeta *currentMeta = wordMeta;
      if (BlockMeta_ContainsLargeObjects(blockMeta)) {
-@@ -34,7 +38,8 @@ Object *Object_getInnerPointer(Heap *heap, BlockMeta *blockMeta, word_t *word,
-         currentMeta -= stride;
+@@ -44,7 +48,8 @@ Object *Object_getInnerPointer(Heap *heap, BlockMeta *blockMeta, word_t *word,
+         }
      }
      Object *object = (Object *)current;
 -    if (ObjectMeta_IsAllocated(currentMeta) &&
@@ -4450,7 +4890,7 @@ index 78b6da018..d9c520d66 100644
          (ubyte_t *)word < (ubyte_t *)current + Object_Size(object)) {
          return object;
      } else {
-@@ -42,7 +47,8 @@ Object *Object_getInnerPointer(Heap *heap, BlockMeta *blockMeta, word_t *word,
+@@ -52,7 +57,8 @@ Object *Object_getInnerPointer(Heap *heap, BlockMeta *blockMeta, word_t *word,
      }
  }
  
@@ -4460,7 +4900,7 @@ index 78b6da018..d9c520d66 100644
      BlockMeta *blockMeta =
          Block_GetBlockMeta(heap->blockMetaStart, heap->heapStart, word);
  
-@@ -53,15 +59,26 @@ Object *Object_GetUnmarkedObject(Heap *heap, word_t *word) {
+@@ -63,15 +69,26 @@ Object *Object_GetUnmarkedObject(Heap *heap, word_t *word) {
      }
  
      ObjectMeta *wordMeta = Bytemap_Get(heap->bytemap, word);
@@ -4490,7 +4930,7 @@ index 78b6da018..d9c520d66 100644
      // Mark the object itself
      ObjectMeta_SetMarked(objectMeta);
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.h
-index 2a8a200b1..ba663d725 100644
+index 25db30438..d028c4934 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.h
 @@ -7,6 +7,14 @@
@@ -4508,24 +4948,34 @@ index 2a8a200b1..ba663d725 100644
  void Object_Mark(Heap *heap, Object *object, ObjectMeta *objectMeta);
  
  #endif // IMMIX_COMMIX_OBJECT_H
-diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/ObjectTracer.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/ObjectTracer.c
-index b0260d059..c1c7dd54c 100644
---- a/nativelib/src/main/resources/scala-native/gc/immix_commix/ObjectTracer.c
-+++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/ObjectTracer.c
-@@ -16,7 +16,7 @@ void **scalanative_GC_trace_owned(void *owner, GC_ObjectTracerFn *ownerTracer,
-     (void)anchorTracer;
-     // The markers recognize traced objects by a flag of their class, set by
-     // the toolchain.
--    if (!Rtti_HasFlag(((Object *)owner)->rtti, RTTI_FLAG_HAS_OBJECT_TRACER)) {
-+    if (!Rtti_HasFlag(Object_Rtti(owner), RTTI_FLAG_HAS_OBJECT_TRACER)) {
-         fprintf(stderr, "The class of the owner is not traced by the GC\n");
-         abort();
-     }
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/ObjectSize.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/ObjectSize.h
+index f89b14ac2..ff16ead1f 100644
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/ObjectSize.h
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/ObjectSize.h
+@@ -19,7 +19,9 @@ struct Chunk {
+ static inline size_t Object_Size(const Object *object) {
+     if (Object_IsArray(object)) {
+         ArrayHeader *arrayHeader = (ArrayHeader *)object;
+-        size_t size = sizeof(ArrayHeader) +
++        // The header size of the array class, as in scalanative_GC_alloc_array:
++        // ByteArray's is larger, see codegen.CommonMemoryLayouts.byteLayout
++        size_t size = (size_t)Object_Rtti(object)->size +
+                       (size_t)arrayHeader->length * Array_Stride(arrayHeader);
+         return MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
+     } else {
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/RegistersCapture.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/RegistersCapture.h
-index 8f2c57aac..8aa50baf7 100644
+index 8f2c57aac..b618d5edc 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/RegistersCapture.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/RegistersCapture.h
-@@ -12,7 +12,7 @@ typedef struct {
+@@ -6,13 +6,14 @@
+ #include <windows.h>
+ #endif
+ 
+-#if defined(__i386__) || defined(__x86__)
++// x86_64 first: Cosmopolitan libc defines __x86__ on x86_64 too.
++#if (defined(__i386__) || defined(__x86__)) && !defined(__x86_64__)
+ #define CAPTURE_X86
+ typedef struct {
      void *ebx;
      void *edi;
      void *esi;
@@ -4534,7 +4984,7 @@ index 8f2c57aac..8aa50baf7 100644
  
  #elif defined(__x86_64__)
  #define CAPTURE_X86_64
-@@ -25,7 +25,48 @@ typedef struct {
+@@ -25,7 +26,48 @@ typedef struct {
      void *r14;
      void *r15;
      void *xmm[16 * 2];
@@ -4584,7 +5034,7 @@ index 8f2c57aac..8aa50baf7 100644
  
  #elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
  // Not setjmp: Android's bionic stores x19-x29 XOR-ed with a cookie.
-@@ -54,7 +95,29 @@ typedef jmp_buf RegistersBuffer;
+@@ -54,7 +96,29 @@ typedef jmp_buf RegistersBuffer;
  #ifdef CAPTURE_SETJMP
  #define RegistersCapture(out) (void)setjmp(out);
  #else
@@ -4615,7 +5065,7 @@ index 8f2c57aac..8aa50baf7 100644
  #ifdef CAPTURE_X86
      void *regEsi;
      void *regEdi;
-@@ -129,6 +192,41 @@ INLINE static void RegistersCapture(RegistersBuffer out) {
+@@ -129,6 +193,41 @@ INLINE static void RegistersCapture(RegistersBuffer out) {
      out->r15 = reg15;
  #endif // GNU_C
  
@@ -4657,218 +5107,113 @@ index 8f2c57aac..8aa50baf7 100644
  #else
  #error "Unable to capture registers state"
  #endif // CaptureRegisters
-diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/ScalaNativeGC.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/ScalaNativeGC.c
-index d2f792f51..e6fd76dc2 100644
---- a/nativelib/src/main/resources/scala-native/gc/immix_commix/ScalaNativeGC.c
-+++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/ScalaNativeGC.c
-@@ -40,7 +40,7 @@ INLINE void *scalanative_GC_alloc(Rtti *info, size_t size) {
-     } else {
-         alloc = (Object *)Allocator_Alloc(&heap, size);
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
+index e5dd216b0..bd9253a3e 100644
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
+@@ -153,8 +153,14 @@ static LONG WINAPI UnhandledAccessViolationFilter(EXCEPTION_POINTERS *ex) {
+     return EXCEPTION_CONTINUE_SEARCH;
+ }
+ #else
++// macOS reports a fault on the PROT_NONE yieldpoint trap as SIGBUS, Linux as
++// SIGSEGV. A Cosmopolitan libc binary runs on both (and isn't compiled as
++// __APPLE__), so it handles SIGBUS too.
++#if defined(__APPLE__) || defined(__COSMOPOLITAN__)
++#define SN_TRAP_SIGBUS 1
++#endif
+ static struct sigaction previousSigsegvHandler = {};
+-#ifdef __APPLE__
++#ifdef SN_TRAP_SIGBUS
+ static struct sigaction previousSigbusHandler = {};
+ static sigset_t trapSignals;
+ 
+@@ -165,7 +171,7 @@ static void YieldPointTrap_unblockSignals(void) {
+ #endif
+ 
+ static bool isSafepointTrapSignal(int signal) {
+-#ifdef __APPLE__
++#ifdef SN_TRAP_SIGBUS
+     return signal == SIGBUS || signal == SIGSEGV;
+ #else
+     return signal == SIGSEGV;
+@@ -175,7 +181,7 @@ static bool isSafepointTrapSignal(int signal) {
+ static struct sigaction *previousSignalHandlerFor(int signal) {
+     if (signal == SIGSEGV)
+         return &previousSigsegvHandler;
+-#ifdef __APPLE__
++#ifdef SN_TRAP_SIGBUS
+     if (signal == SIGBUS)
+         return &previousSigbusHandler;
+ #endif
+@@ -222,8 +228,9 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
      }
--    alloc->rtti = info;
-+    Object_SetRtti(alloc, info);
-     return (void *)alloc;
+ 
+     GC_LOG_ERROR("%s Unhandled signal %d triggered when accessing "
+-                 "memory address %p, code=%d",
+-                 SN_ERROR_PREFIX, signal, siginfo->si_addr, siginfo->si_code);
++                 "memory address %p, code=%d (yieldpoint trap %p, mutator %p)",
++                 SN_ERROR_PREFIX, signal, siginfo->si_addr, siginfo->si_code,
++                 (void *)scalanative_GC_yieldpoint_trap, (void *)self);
+     StackTrace_PrintStackTrace();
+     abort();
  }
- 
-@@ -48,7 +48,7 @@ INLINE void *scalanative_GC_alloc_large(Rtti *info, size_t size) {
-     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
- 
-     Object *alloc = (Object *)LargeAllocator_Alloc(&heap, size);
--    alloc->rtti = info;
-+    Object_SetRtti(alloc, info);
-     return (void *)alloc;
- }
- 
-diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/headers/ObjectHeader.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/headers/ObjectHeader.h
-index 304bf268b..4acba54a3 100644
---- a/nativelib/src/main/resources/scala-native/gc/immix_commix/headers/ObjectHeader.h
-+++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/headers/ObjectHeader.h
-@@ -45,7 +45,10 @@
-  * codegen.CommonMemoryLayouts.LineageSize */
- #define SCALANATIVE_RTTI_LINEAGE_SIZE 8
- 
--#ifdef SCALANATIVE_MULTITHREADING_ENABLED
-+/* With compact headers the lock state is stored in the 2 lowest bits of the
-+ * RTTI word, see Object_Rtti */
-+#if defined(SCALANATIVE_MULTITHREADING_ENABLED) &&                              \
-+    !defined(SCALANATIVE_COMPACT_HEADERS)
- #define USES_LOCKWORD 1
- 
- // Inflation mark and object monitor are complementary
-@@ -57,6 +60,19 @@
- typedef struct StringObject StringObject;
- 
- struct BaseRtti;
-+struct Rtti;
-+
-+#ifdef SCALANATIVE_COMPACT_HEADERS
-+/* The header of an object is a 32 bit word: the offset of its RTTI in the RTTI
-+ * space (see codegen.RttiSpace), with the lock state in its 2 lowest bits (see
-+ * runtime.monitor.CompactMonitor). Read and written with Object_Rtti and
-+ * Object_SetRtti. */
-+typedef uint32_t HeaderRtti;
-+// Start of the RTTI space, an alias defined by codegen
-+extern char scalanative_rtti_space[] __attribute__((visibility("hidden")));
-+#else
-+typedef struct Rtti *HeaderRtti;
-+#endif
- 
- /* Slot of an open-addressing table of implemented traits, see codegen.ITable.
-  * A NULL trait marks an empty slot. */
-@@ -68,7 +84,7 @@ typedef struct ITableEntry {
- typedef struct Rtti {
-     // Fields shared by all classes
-     struct BaseRtti {
--        word_t *cls;
-+        HeaderRtti cls;
- #ifdef USES_LOCKWORD
-         word_t *lockWord;
- #endif
-@@ -101,7 +117,7 @@ typedef struct Rtti {
- typedef word_t *Field_t;
- 
- typedef struct {
--    Rtti *rtti;
-+    HeaderRtti rtti;
- #ifdef USES_LOCKWORD
-     word_t *lockWord;
- #endif
-@@ -109,12 +125,16 @@ typedef struct {
- } Object;
- 
- typedef struct {
--    Rtti *rtti;
-+    HeaderRtti rtti;
- #ifdef USES_LOCKWORD
-     word_t *lockWord;
- #endif
-     int32_t length;
-     int32_t stride;
-+#ifdef SCALANATIVE_COMPACT_HEADERS
-+    // Elements start at the same offset as with a pointer-sized header
-+    int32_t padding;
-+#endif
- } ArrayHeader;
- 
- typedef struct {
-@@ -124,7 +144,7 @@ typedef struct {
- 
- typedef struct StringObject {
-     // ObjectHeader
--    Rtti *rtti;
-+    HeaderRtti rtti;
- #ifdef USES_LOCKWORD
-     word_t *lockWord;
- #endif
-@@ -140,13 +160,36 @@ typedef struct StringObject {
-  * the header in every reference object */
- typedef struct {
-     // ObjectHeader
--    Rtti *rtti;
-+    HeaderRtti rtti;
- #ifdef USES_LOCKWORD
-     word_t *lockWord;
- #endif
-     Object *referent;
- } ReferenceObject;
- 
-+#ifdef SCALANATIVE_COMPACT_HEADERS
-+/* Keep in sync with codegen.Metadata.CompactHeaderRttiMask */
-+#define HEADER_RTTI_MASK (~(uint32_t)3)
-+
-+static inline Rtti *Object_Rtti(const void *object) {
-+    return (Rtti *)(scalanative_rtti_space +
-+                    (*(const uint32_t *)object & HEADER_RTTI_MASK));
-+}
-+
-+/* Also clears the lock state */
-+static inline void Object_SetRtti(void *object, Rtti *rtti) {
-+    *(uint32_t *)object = (uint32_t)((char *)rtti - scalanative_rtti_space);
-+}
-+#else
-+static inline Rtti *Object_Rtti(const void *object) {
-+    return *(Rtti *const *)object;
-+}
-+
-+static inline void Object_SetRtti(void *object, Rtti *rtti) {
-+    *(Rtti **)object = rtti;
-+}
-+#endif
-+
- typedef struct Chunk Chunk;
- 
- struct Chunk {
-@@ -160,7 +203,7 @@ static inline bool Rtti_HasFlag(const Rtti *rtti, int32_t flag) {
- }
- 
- static inline bool Object_IsArray(const Object *object) {
--    return Rtti_HasFlag(object->rtti, RTTI_FLAG_IS_ARRAY);
-+    return Rtti_HasFlag(Object_Rtti(object), RTTI_FLAG_IS_ARRAY);
- }
- 
- static inline int32_t Rtti_ArrayScan(const Rtti *rtti) {
-@@ -175,20 +218,35 @@ static inline size_t Array_Stride(const ArrayHeader *header) {
- }
- 
- static inline size_t BlobArray_ScannableLimit(const ArrayHeader *header) {
--    assert(Rtti_ArrayScan(header->rtti) == RTTI_ARRAY_SCAN_CONSERVATIVE);
-+    assert(Rtti_ArrayScan(Object_Rtti(header)) == RTTI_ARRAY_SCAN_CONSERVATIVE);
-     size_t length = (size_t)header->length;
-     size_t limit = (size_t)-header->stride; // limit is stored as negative
-     return (limit < length) ? limit : length;
- }
- 
-+/* Size of the header of an array: ByteArray keeps its elements where they are
-+ * with a lock word, also with compact headers (see runtime.MemoryLayout) */
-+static inline size_t Array_HeaderSize(const ArrayHeader *header) {
-+#ifdef SCALANATIVE_COMPACT_HEADERS
-+    return (size_t)Object_Rtti(header)->size;
-+#else
-+    return sizeof(ArrayHeader);
-+#endif
-+}
-+
-+/* Start of the elements of the array */
-+static inline void *Array_Values(const ArrayHeader *header) {
-+    return (uint8_t *)header + Array_HeaderSize(header);
-+}
-+
- static inline size_t Object_Size(const Object *object) {
-     if (Object_IsArray(object)) {
-         ArrayHeader *arrayHeader = (ArrayHeader *)object;
--        size_t size = sizeof(ArrayHeader) +
-+        size_t size = Array_HeaderSize(arrayHeader) +
-                       (size_t)arrayHeader->length * Array_Stride(arrayHeader);
-         return MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
-     } else {
--        return MathUtils_RoundToNextMultiple((size_t)object->rtti->size,
-+        return MathUtils_RoundToNextMultiple((size_t)Object_Rtti(object)->size,
-                                              ALLOCATION_ALIGNMENT);
+@@ -248,7 +255,7 @@ static void SetupYieldPointTrapHandler(void) {
+                      strerror(errno));
+         exit(errno);
      }
- }
-@@ -199,7 +257,7 @@ static inline int32_t Rtti_ReferenceKind(const Rtti *rtti) {
+-#ifdef __APPLE__
++#ifdef SN_TRAP_SIGBUS
+     sigemptyset(&trapSignals);
+     sigaddset(&trapSignals, SIGBUS);
+     sigaddset(&trapSignals, SIGSEGV);
+@@ -300,7 +307,7 @@ static void Synchronizer_SuspendThreads(void) {
+     atomic_store_explicit(&Synchronizer_stopThreads, true,
+                           memory_order_release);
+     YieldPointTrap_resetTaskMachBadAccessPorts();
+-#ifdef __APPLE__
++#ifdef SN_TRAP_SIGBUS
+     YieldPointTrap_unblockSignals();
+ #endif
+     YieldPointTrap_arm(scalanative_GC_yieldpoint_trap);
+@@ -618,7 +625,7 @@ static bool Synchronizer_acquireGeneration(atomic_uint_fast64_t *completed,
+                 abort();
+             }
  
- /* RTTI_REFERENCE_KIND_*, 0 for objects other than references */
- static inline int32_t Object_ReferenceKind(const Object *object) {
--    return Rtti_ReferenceKind(object->rtti);
-+    return Rtti_ReferenceKind(Object_Rtti(object));
+-#if defined(SCALANATIVE_GC_USE_YIELDPOINT_TRAPS) && defined(__APPLE__)
++#if defined(SCALANATIVE_GC_USE_YIELDPOINT_TRAPS) && defined(SN_TRAP_SIGBUS)
+             YieldPointTrap_unblockSignals();
+ #endif
+             thread_yield();
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/metadata/ObjectMeta.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/metadata/ObjectMeta.h
+index 9fadd998c..674b1bbf8 100644
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/metadata/ObjectMeta.h
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/metadata/ObjectMeta.h
+@@ -66,6 +66,20 @@ static inline void ObjectMeta_Sweep(ObjectMeta *cursor) {
+         ObjectMeta_SetFree(cursor);
  }
  
- /* Not in the reference map, see immix_commix/References.h */
-@@ -226,7 +284,7 @@ static inline Field_t Field_allignedLockRef(const Field_t field) {
- static inline wchar_t *Object_nameWString(Object *object) {
-     // Depending on platform wchar_t might be 2 or 4 bytes
-     // Always convert Scala Char to wchar_t
--    CharArray *strChars = object->rtti->rt.name->value;
-+    CharArray *strChars = Object_Rtti(object)->rt.name->value;
-     int nameLength = strChars->header.length;
-     wchar_t *buf = calloc(nameLength + 1, sizeof(wchar_t));
-     for (int i = 0; i < nameLength; i++) {
++/* Generational mode (sticky mark bits, see immix/Heap.c): a survivor keeps
++ * its mark, which means old, and only unmarked (young, unreached) objects are
++ * freed. A major collection clears the marks before marking. */
++static inline void ObjectMeta_SweepSticky(ObjectMeta *cursor) {
++    if (!ObjectMeta_IsMarked(cursor))
++        ObjectMeta_SetFree(cursor);
++}
++
++static inline void ObjectMeta_SweepLineAtSticky(ObjectMeta *data) {
++    for (size_t i = 0; i < WORDS_IN_LINE / ALLOCATION_ALIGNMENT_WORDS; i++) {
++        ObjectMeta_SweepSticky(&data[i]);
++    }
++}
++
+ static inline void ObjectMeta_SweepLineAt(ObjectMeta *data) {
+     for (size_t i = 0; i < WORDS_IN_LINE / ALLOCATION_ALIGNMENT_WORDS; i++) {
+         ObjectMeta_Sweep(&data[i]);
 diff --git a/nativelib/src/main/resources/scala-native/gc/none/gc.c b/nativelib/src/main/resources/scala-native/gc/none/gc.c
-index 8278ea0c7..4520bcf04 100644
+index e37a980c1..4d4c74283 100644
 --- a/nativelib/src/main/resources/scala-native/gc/none/gc.c
 +++ b/nativelib/src/main/resources/scala-native/gc/none/gc.c
-@@ -213,6 +213,7 @@ void *scalanative_GC_alloc_array(Rtti *info, size_t length, size_t stride) {
+@@ -254,6 +254,7 @@ void *scalanative_GC_alloc_array(Rtti *info, size_t length, size_t stride) {
  }
  
  void scalanative_GC_collect() {}
@@ -4876,34 +5221,3 @@ index 8278ea0c7..4520bcf04 100644
  
  void scalanative_GC_set_weak_references_collected_callback(
      WeakReferencesCollectedCallback callback) {}
-diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c
-index 3d1ba7775..f4a9361a4 100644
---- a/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c
-+++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c
-@@ -3,6 +3,9 @@
- #include <stdlib.h>
- #include <stdio.h>
- #include <stdatomic.h>
-+#if !defined(_WIN32)
-+#include <sys/resource.h>
-+#endif
- #include "immix_commix/CollectorState.h"
- #include "immix_commix/Constants.h"
- #include "shared/Log.h"
-@@ -36,6 +39,16 @@ size_t Heap_getMemoryLimit() {
-     // The heap is reserved upfront, it needs to fit in 32-bit address space
-     if (sizeof(void *) == 4 && limit > MAX_HEAP_SIZE_32BIT)
-         limit = MAX_HEAP_SIZE_32BIT;
-+#if !defined(_WIN32)
-+    // The reservation counts against the data size limit (OpenBSD's default
-+    // login classes cap it below the RAM; Linux too since 4.7, though it is
-+    // usually unlimited there). Half of it leaves room for the bytemap, the
-+    // block and line metadata and malloc.
-+    struct rlimit data;
-+    if (getrlimit(RLIMIT_DATA, &data) == 0 && data.rlim_cur != RLIM_INFINITY &&
-+        limit > (uint64_t)data.rlim_cur / 2)
-+        limit = (uint64_t)data.rlim_cur / 2;
-+#endif
-     return (size_t)limit;
- }
- 

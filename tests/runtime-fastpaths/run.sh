@@ -12,7 +12,7 @@
 # cyclic init on one thread. StackOverflow.scala: repeated overflows on the main
 # thread, an overflow inside synchronized (monitor released), 8 threads
 # overflowing while 8 others recurse normally. Both print a timing line that is
-# not checked. Debug and release-fast, compact headers on and off.
+# not checked. Debug and release-fast.
 #
 # Usage: tests/runtime-fastpaths/run.sh [path-to-scalino]   (default: dist/scalino)
 set -euo pipefail
@@ -25,7 +25,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 for prog in ModuleInit StackOverflow; do
   mkdir "$WORK/$prog"
   cp "$ROOT/tests/runtime-fastpaths/$prog.scala" "$WORK/$prog/"
-  for opts in "--native-mode debug" "--native-mode release-fast" "--native-compact-headers=false"; do
+  for opts in "--native-mode debug" "--native-mode release-fast"; do
     echo "== $prog $opts"
     # shellcheck disable=SC2086 # $opts is one or two words
     out="$(cd "$WORK/$prog" && "$SCALINO" run "$prog.scala" -q $opts 2>&1)" || fail "$prog $opts exited non-zero:

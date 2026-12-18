@@ -18,9 +18,7 @@ case "$WL" in
     LIST="$WORK/pgo-exp/tools-sources.txt"; mkdir -p "$(dirname "$LIST")"
     v="$ROOT/vendor/scala-native"
     { find "$v/tools/src/main/scala" -name '*.scala' -not -name Infos.scala | sort
-      for f in LLVMCApi DirectCodeGen DirectCodeGenDispatch; do
-        echo "$v/tools/native/src/main/scala/scala/scalanative/codegen/llvm/direct/$f.scala"
-      done; } > "$LIST"
+      find "$v/tools/native/src/main/scala" -name '*.scala' | sort; } > "$LIST"
     CP="$(cat "$WORK/compiler.cp")$CP_SEP$(cat "$WORK/tools-native.cp")"; SRC=("@$LIST") ;;
   nir)
     # unseen by the training run: the scala-native nir module (needs the util jar only)

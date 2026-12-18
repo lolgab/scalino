@@ -170,18 +170,4 @@ rm .scalino-build/toolchain; touch .scalino-build/stale-cache
 "$SCALINO" run . -q >/dev/null 2>&1
 [[ ! -e .scalino-build/stale-cache ]] || fail "an unstamped build directory was reused"
 
-echo "== release build: the RTTI space is in a module with no function"
-# LLVM re-walks the whole space for every switch of a function defined next to it (patches/
-# scala-native-0006, CodeGen.emit): with a function in that module, large release builds take hours.
-mkdir "$WORK/rtti" && cd "$WORK/rtti"
-cat > R.scala <<'SCALA'
-//> using nativeDirectCodegen false
-@main def r() = println(List(1, 2, 3).map(_ + 1).mkString(","))
-SCALA
-"$SCALINO" package . -q --native-mode release-fast -o r >/dev/null 2>&1 || fail "release build failed"
-[[ "$(./r)" == "2,3,4" ]] || fail "release binary output"
-space="$(grep -l 'RttiSpaceG5space" = hidden global' .scalino-build/*/link/native/generated/*.ll || true)"
-[[ -n "$space" && "$(echo "$space" | wc -l | tr -d ' ')" == 1 ]] || fail "expected one module defining the RTTI space, got: $space"
-[[ "$(grep -c '^define' "$space")" == 0 ]] || fail "$(grep -c '^define' "$space") function(s) in the RTTI space's module $space"
-
 echo "OK"

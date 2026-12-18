@@ -15,11 +15,11 @@ index 466b8582c..17f12da9f 100644
        v.ty match {
          case nir.Type.Ptr | _: nir.Type.RefKind => ()
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/Combine.scala b/tools/src/main/scala/scala/scalanative/interflow/Combine.scala
-index 6c95d25dc..c5582e658 100644
+index 3007d8b51..be24348f6 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/Combine.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/Combine.scala
-@@ -420,6 +420,43 @@ private[interflow] trait Combine { self: Interflow =>
-     import state.{materialize, delay, emit}
+@@ -464,6 +464,49 @@ private[interflow] trait Combine { self: Interflow =>
+       }
  
      (comp, l, r) match {
 +      // SMI-style tagged-pointer boxing (see nir.Type.Smi) makes two
@@ -29,7 +29,7 @@ index 6c95d25dc..c5582e658 100644
 +      // abstract heap models them as two distinct virtual addresses. The
 +      // address-identity rule below this case predates SMI and is still
 +      // correct for ordinary heap-allocated objects (and for box types
-+      // that stay real allocations, e.g. Long/Double, or on 32-bit), but
++      // that stay real allocations, e.g. Double, or on 32-bit), but
 +      // it is wrong for these - handle them first.
 +      case (
 +            Ieq | Ine,
@@ -48,8 +48,14 @@ index 6c95d25dc..c5582e658 100644
 +          // different tag bits (genuinely not eq) - true regardless of
 +          // whether either side ends up tagged or materialized as a real
 +          // object, since the encoding is a deterministic function of the
-+          // payload alone (see Lower.genSmiBoxOp).
-+          nir.Val.Bool((lval == rval) == (comp == Ieq))
++          // payload alone (see Lower.genSmiBoxOp). Except a Long too big to
++          // tag: each box of it is its own allocation, eq only to itself.
++          val tagged = lval match {
++            case nir.Val.Long(v) => nir.Type.Smi.fitsLong(v)
++            case _               => true
++          }
++          val eq = if (tagged) lval == rval else l == r
++          nir.Val.Bool(eq == (comp == Ieq))
 +        } else {
 +          // Payload not known until runtime: can't fold either way.
 +          // Materializing goes through `Op.Box` (State.materialize's
@@ -59,9 +65,9 @@ index 6c95d25dc..c5582e658 100644
 +          emit(nir.Op.Comp(comp, ty, materialize(l), materialize(r)))
 +        }
 +
-       // Two virtual allocations will compare equal if
-       // and only if they have the same virtual address.
-       case (Ieq, nir.Val.Virtual(l), nir.Val.Virtual(r))
+       case (Ieq | Ine, nir.Val.Virtual(l), nir.Val.Virtual(r))
+           if alwaysCachedBoxes(l, r).isDefined =>
+         val (ty, lvalue, rvalue) = alwaysCachedBoxes(l, r).get
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/EscapeAnalysis.scala b/tools/src/main/scala/scala/scalanative/interflow/EscapeAnalysis.scala
 new file mode 100644
 index 000000000..eea2524cf
@@ -1574,28 +1580,10 @@ index 000000000..eea2524cf
 +  }
 +}
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/Eval.scala b/tools/src/main/scala/scala/scalanative/interflow/Eval.scala
-index 18ddd5a85..991a16816 100644
+index 80377eccd..2d1d57f05 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/Eval.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/Eval.scala
-@@ -30,7 +30,7 @@ private[interflow] trait Eval { self: Interflow =>
-         param <- params
-         name <- debugInfo.localNames.get(param.id)
-       } {
--        state.localNames.getOrElseUpdate(param.id, name)
-+        state.localNames.getOrElseUpdate(param.id.id, name)
-       }
-     }
- 
-@@ -56,7 +56,7 @@ private[interflow] trait Eval { self: Interflow =>
-             val localName = debugInfo.localNames.get(local)
-             value match {
-               case nir.Val.Local(id, _) =>
--                localName.foreach(state.localNames.getOrElseUpdate(id, _))
-+                localName.foreach(state.localNames.getOrElseUpdate(id.id, _))
-               case nir.Val.Virtual(addr) =>
-                 localName.foreach(state.virtualNames.getOrElseUpdate(addr, _))
-               case _ => ()
-@@ -322,7 +322,7 @@ private[interflow] trait Eval { self: Interflow =>
+@@ -381,7 +381,7 @@ private[interflow] trait Eval { self: Interflow =>
            case ClassRef(cls) if !sig.isVirtual =>
              cls.resolve(sig).toSeq
            case ScopeRef(scope) =>
@@ -1604,49 +1592,11 @@ index 18ddd5a85..991a16816 100644
            case _ =>
              bailOut
          }
-@@ -1068,16 +1068,16 @@ private[interflow] trait Eval { self: Interflow =>
-         defn.insts.head: @unchecked
- 
-       val canStoreTo = mutable.Set(self)
--      val arrayLength = mutable.Map.empty[nir.Local, Int]
-+      val arrayLength = mutable.LongMap.empty[Int]
- 
-       defn.insts.foreach {
-         case nir.Inst.Let(n, nir.Op.Arrayalloc(_, init, _), _) =>
-           canStoreTo += n
-           init match {
-             case nir.Val.Int(size) =>
--              arrayLength(n) = size
-+              arrayLength(n.id) = size
-             case nir.Val.ArrayValue(_, elems) =>
--              arrayLength(n) = elems.size
-+              arrayLength(n.id) = elems.size
-             case _ =>
-               ()
-           }
-@@ -1134,7 +1134,7 @@ private[interflow] trait Eval { self: Interflow =>
-               _
-             )
-             if canStoreTo.contains(to)
--              && inBounds(arrayLength.getOrElse(to, -1), idx) =>
-+              && inBounds(arrayLength.getOrElse(to.id, -1), idx) =>
-           true
-         case nir.Inst.Let(
-               _,
-@@ -1147,7 +1147,7 @@ private[interflow] trait Eval { self: Interflow =>
-               _
-             )
-             if canStoreTo.contains(to)
--              && inBounds(arrayLength.getOrElse(to, -1), idx) =>
-+              && inBounds(arrayLength.getOrElse(to.id, -1), idx) =>
-           canStoreValue(value)
-         case nir.Inst.Let(_, nir.Op.Arraylength(nir.Val.Local(to, _)), _)
-             if canStoreTo.contains(to) =>
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/Inline.scala b/tools/src/main/scala/scala/scalanative/interflow/Inline.scala
-index 6b6c7f818..5c2a2d3d5 100644
+index 99174230f..0c8aae642 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/Inline.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/Inline.scala
-@@ -34,20 +34,57 @@ private[interflow] trait Inline { self: Interflow =>
+@@ -34,6 +34,23 @@ private[interflow] trait Inline { self: Interflow =>
          def hintInline = defn.attrs.inlineHint == nir.Attr.InlineHint
          def isRecursive = inliningBacktrace.contains(name)
          def isDenylisted = this.isDenylisted(name)
@@ -1670,7 +1620,11 @@ index 6b6c7f818..5c2a2d3d5 100644
          def calleeTooBig = defn.insts.size > maxCalleeSize
          def callerTooBig = mergeProcessor.currentSize() > maxCallerSize
          def inlineDepthLimitExceeded = inliningBacktrace.size > maxInlineDepth
-         def hasUnwind = defn.hasUnwind
+@@ -47,15 +64,36 @@ private[interflow] trait Inline { self: Interflow =>
+             !isSmall && !state.inTryRegion
+           case _ => false
+         }
+-        val shall = mode match {
 +        // Allocation-oriented inlining: callees that take a not yet
 +        // materialized (virtual) object, or that return a fresh object, are
 +        // worth inlining so allocations can be scalar replaced / stack
@@ -1682,8 +1636,7 @@ index 6b6c7f818..5c2a2d3d5 100644
 +              case _ => false
 +            }
 +          )
- 
--        val shall = mode match {
++
 +        val shall = if (mode != build.Mode.Debug && pgoCold && !alwaysInline) {
 +          // never ran in the profile: only inline what is free anyway
 +          val s = isSmall
@@ -1708,8 +1661,8 @@ index 6b6c7f818..5c2a2d3d5 100644
 +            alwaysInline || hintInline || isSmall || isCtor || hasVirtualArgs || allocInline
          }
          lazy val shallNot = {
-           // A callee with exception handlers is not inlined: its throws and
-@@ -88,6 +125,20 @@ private[interflow] trait Inline { self: Interflow =>
+           def hardLimits =
+@@ -100,6 +138,22 @@ private[interflow] trait Inline { self: Interflow =>
            }
          }
  
@@ -1722,7 +1675,9 @@ index 6b6c7f818..5c2a2d3d5 100644
 +            else if (isExtern) "extern"
 +            else if (calleeTooBig) "calleeTooBig"
 +            else if (callerTooBig) "callerTooBig"
-+            else if (hasUnwind) "hasUnwind"
++            else if (hasHandlers) "hasHandlers"
++            else if (stackallocWithHandlers) "stackallocWithHandlers"
++            else if (isCold) "isCold"
 +            else if (inlineDepthLimitExceeded) "depth"
 +            else "other"
 +          Inline.record(outcome, name.show)
@@ -1730,7 +1685,7 @@ index 6b6c7f818..5c2a2d3d5 100644
          shall && !shallNot
        }
    }
-@@ -247,3 +298,46 @@ private[interflow] trait Inline { self: Interflow =>
+@@ -292,3 +346,46 @@ private[interflow] trait Inline { self: Interflow =>
        adapt(res, retty)
      }
  }
@@ -1777,29 +1732,8 @@ index 6b6c7f818..5c2a2d3d5 100644
 +  val MaxAllocInlineSize: Int =
 +    sys.env.get("SCALANATIVE_INLINE_ALLOC").flatMap(s => scala.util.Try(s.toInt).toOption).filter(_ > 1).getOrElse(64) // not toIntOption: sbt compiles this on Scala 2.12
 +}
-diff --git a/tools/src/main/scala/scala/scalanative/interflow/Instance.scala b/tools/src/main/scala/scala/scalanative/interflow/Instance.scala
-index 76bb9a21d..ae6b75403 100644
---- a/tools/src/main/scala/scala/scalanative/interflow/Instance.scala
-+++ b/tools/src/main/scala/scala/scalanative/interflow/Instance.scala
-@@ -18,10 +18,14 @@ private[interflow] sealed abstract class Instance(implicit
-       nir.Type.Ref(cls.name, exact = true, nullable = false)
-   }
- 
-+  // Escaped and delayed instances are immutable (a state replaces the heap
-+  // entry, it never mutates one), so a clone can share them; only a virtual
-+  // instance's `values` is written in place (Eval's fieldstore/arraystore).
-+  // State.fullClone clones every heap entry on every block, so copying the
-+  // immutable ones was a large share of Interflow's allocation.
-   override def clone(): Instance = this match {
--    case inst: EscapedInstance => inst.copy()
--    case inst: DelayedInstance => inst.copy()
-     case inst: VirtualInstance => inst.copy(values = inst.values.clone())
-+    case inst                  => inst
-   }
- 
-   override def toString: String = this match {
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala b/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala
-index f234be813..49259b4e9 100644
+index 600b0db00..fa9d27149 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala
 @@ -2,9 +2,11 @@ package scala.scalanative
@@ -1823,7 +1757,7 @@ index f234be813..49259b4e9 100644
  ) extends Visit
      with Opt
      with NoOpt
-@@ -24,18 +26,210 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
+@@ -24,18 +26,213 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
      with Log {
    implicit val platform: PlatformInfo = PlatformInfo(config)
  
@@ -1887,7 +1821,10 @@ index f234be813..49259b4e9 100644
 +    finally currentAskerTl.set(prev)
 +  }
 +
-+  private def recordAsk(callee: nir.Global.Member): Unit = {
++  // Only read by incrementalReprocess, i.e. by a relink of this instance
++  private val recordAsks = linker.Link.keepForRelink
++
++  private def recordAsk(callee: nir.Global.Member): Unit = if (recordAsks) {
 +    val asker = currentAskerTl.get()
 +    if (asker != null && asker != callee) {
 +      askers
@@ -2038,9 +1975,9 @@ index f234be813..49259b4e9 100644
 +  private val reached = ConcurrentHashMap.newKeySet[nir.Global.Member]()
 +  private val modulePurity = new ConcurrentHashMap[nir.Global.Top, Boolean]()
  
-   def currentFreshScope = freshScopeTl.get()
-   private val freshScopeTl =
-@@ -79,80 +273,61 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
+   import Interflow.SymbolsStack
+ 
+@@ -57,84 +254,65 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
    private val blockFreshTl =
      ThreadLocal.withInitial(() => List.empty[nir.Fresh])
  
@@ -2094,9 +2031,17 @@ index f234be813..49259b4e9 100644
 -    done.synchronized {
 -      done(name) = value
 -    }
+-  def dropDone(name: nir.Global.Member): Unit =
+-    done.synchronized {
+-      done -= name
+-    }
 +    done.containsKey(name)
 +  def setDone(name: nir.Global.Member, value: nir.Defn.Define): Unit = {
 +    done.put(name, value)
++    ()
++  }
++  def dropDone(name: nir.Global.Member): Unit = {
++    done.remove(name)
 +    ()
 +  }
    def getDone(name: nir.Global.Member): nir.Defn.Define =
@@ -2159,7 +2104,7 @@ index f234be813..49259b4e9 100644
  
    def contextDepth(): Int =
      contextTl.get.size
-@@ -183,13 +358,23 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
+@@ -165,13 +343,23 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
    // Keeps the order of the input: relinking takes the order of each class's
    // fields, and so the object layout, from the order of these definitions.
    def result(): Seq[nir.Defn] = {
@@ -2189,9 +2134,9 @@ index f234be813..49259b4e9 100644
    }
  
    protected def mode: build.Mode = config.compilerConfig.mode
-@@ -198,14 +383,31 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
- 
- object Interflow {
+@@ -207,14 +395,31 @@ object Interflow {
+     }
+   }
  
 +  /** Persisted across calls so scalino's `--long-running` LinkDriver
 +   *  (patches/scala-native-0047/0048/0049) can hand an optimize pass the
@@ -2218,7 +2163,7 @@ index f234be813..49259b4e9 100644
 +      .getOrElse {
 +        val interflow = new Interflow(config)(analysis)
 +        interflow.visitEntries()
-+        previousInterflow(config.workDir) = interflow
++        if (linker.Link.keepForRelink) previousInterflow(config.workDir) = interflow
 +        interflow
 +          .visitLoop()
 +          .map(_ => interflow.result())
@@ -2226,35 +2171,14 @@ index f234be813..49259b4e9 100644
    }
  
    private[scalanative] object LLVMIntrinsics {
-diff --git a/tools/src/main/scala/scala/scalanative/interflow/MergeBlock.scala b/tools/src/main/scala/scala/scalanative/interflow/MergeBlock.scala
-index 72f9948ea..51968006a 100644
---- a/tools/src/main/scala/scala/scalanative/interflow/MergeBlock.scala
-+++ b/tools/src/main/scala/scala/scalanative/interflow/MergeBlock.scala
-@@ -12,7 +12,7 @@ private[interflow] final class MergeBlock(
-   var incoming = mutable.Map.empty[nir.Local, (Seq[nir.Val], State)]
-   var outgoing = mutable.Map.empty[nir.Local, MergeBlock]
-   var phis: Seq[MergePhi] = _
--  var start: State = _
-+  var start: State.Snapshot = _
-   var end: State = _
-   var cf: nir.Inst.Cf = _
-   var invalidations: Int = 0
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/MergeProcessor.scala b/tools/src/main/scala/scala/scalanative/interflow/MergeProcessor.scala
-index f918b1b07..1b3011d39 100644
+index 164a0a124..aea2a8dfe 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/MergeProcessor.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/MergeProcessor.scala
-@@ -21,29 +21,37 @@ private[interflow] final class MergeProcessor(
-     s"Too big function, ${insts.length} instructions, max allowed ${MergeBlockOffset}"
+@@ -42,21 +42,17 @@ private[interflow] final class MergeProcessor(
+     Ordering.by((l: nir.Local) => offsets(l))
    )
  
--  val offsets: Map[nir.Local, Int] =
--    insts.zipWithIndex.collect {
--      case (nir.Inst.Label(local, _), offset) =>
--        local -> offset
--    }.toMap
--  val blocks = mutable.Map.empty[nir.Local, MergeBlock]
--  val todo = mutable.SortedSet.empty[nir.Local](using Ordering.by(offsets))
--
 -  object currentSize extends Function0[Int] { // context-cached function
 -    var lastBlocksHash: Int = _
 -    var lastSize: Int = _
@@ -2268,77 +2192,35 @@ index f918b1b07..1b3011d39 100644
 -        lastSize = size
 -        lastBlocksHash = blocks.##
 -        size
-+  // Label -> instruction offset. One MergeProcessor is built per optimized
-+  // function and per inlined callee: no zipWithIndex tuple per instruction.
-+  private val labelOffsets = mutable.LongMap.empty[Int]
-+  val offsets: Map[nir.Local, Int] = {
-+    val b = Map.newBuilder[nir.Local, Int]
-+    var i = 0
-+    while (i < insts.length) {
-+      insts(i) match {
-+        case nir.Inst.Label(local, _) =>
-+          b += local -> i
-+          labelOffsets(local.id) = i
-+        case _ => ()
-       }
-+      i += 1
-+    }
-+    b.result()
-+  }
-+  val blocks = mutable.LongMap.empty[MergeBlock]
-+  val todo = new MergeProcessor.Worklist(insts, labelOffsets)
-+
-+  // Instructions emitted so far by the visited blocks. Summed on every call:
-+  // it was cached on `blocks.##`, which only changes when a block is added,
-+  // while a revisit replaces `b.end` (and its emit buffer) in place, so the
-+  // cached size went stale and inlining saw a caller smaller than it was.
-+  // The sum is O(blocks), as was the hash.
+-      }
++  // Instructions emitted so far by the visited blocks. Summed on every call
++  // (scalino): it was cached on `blocks.##`, which only changes when a block
++  // is added, while a revisit replaces `b.end` (and its emit buffer) in
++  // place, so the cached size went stale and inlining saw a caller smaller
++  // than it was. The sum is O(blocks), as was the hash.
 +  def currentSize(): Int = {
 +    var size = 0
-+    blocks.foreachValue { b =>
++    blocks.valuesIterator.foreach { b =>
 +      if (b.end != null) size += b.end.emit.size
      }
 +    size
    }
  
    def findMergeBlock(id: nir.Local): MergeBlock = {
-@@ -51,7 +59,7 @@ private[interflow] final class MergeProcessor(
-       val label = insts(offsets(id)).asInstanceOf[nir.Inst.Label]
-       this.newMergeBlock(label)
-     }
--    blocks.getOrElseUpdate(id, newMergeBlock)
-+    blocks.getOrElseUpdate(id.id, newMergeBlock)
-   }
- 
-   private def newMergeBlock(label: nir.Inst.Label): MergeBlock =
-@@ -93,16 +101,94 @@ private[interflow] final class MergeProcessor(
-         (phis, newstate)
-       case _ =>
-         val headState = states.head
-+        val statesArr = states.toArray
- 
-         var mergeFresh = nir.Fresh(merge.id)
--        val mergeLocals = mutable.OpenHashMap.empty[nir.Local, nir.Val]
--        val mergeLocalNames =
--          mutable.OpenHashMap.empty[nir.Local, nir.LocalName]
-+        // Long-keyed (see State.locals's comment): mirrors the state-side
-+        // fix, since this map gets assigned directly to `mergeState.locals`.
-+        val mergeLocals = mutable.LongMap.empty[nir.Val]
-+        val mergeLocalNames = mutable.LongMap.empty[nir.LocalName]
-         val mergeHeap = mutable.LongMap.empty[Instance]
-         val mergePhis = mutable.UnrolledBuffer.empty[MergePhi]
-         val mergeDelayed = mutable.AnyRefMap.empty[nir.Op, nir.Val]
-         val mergeEmitted = mutable.AnyRefMap.empty[nir.Op, nir.Val.Local]
+@@ -158,6 +154,162 @@ private[interflow] final class MergeProcessor(
          val newEscapes = mutable.Set.empty[Addr]
-+        // Scoped per computeMerge() attempt, like mergeHeap/mergeLocals below.
-+        // Memoizes phi-joins of distinct virtual instances keyed by the exact
-+        // branch value tuple, so that two aliases of the same pair of
-+        // branch-local objects (e.g. a local and a field both holding them)
-+        // resolve to the *same* new merged instance instead of diverging
-+        // copies -- mirrors State.delay's delayed.getOrElseUpdate idiom.
+         val mergedBoxes = mutable.Map.empty[Seq[nir.Val], nir.Val]
+         val mergeVirtualNames = mutable.LongMap.empty[nir.LocalName]
++        // Scoped per computeMerge() attempt, like mergeHeap/mergeLocals.
++        // Memoizes joins of distinct virtual instances (scalino escape
++        // analysis, see `tryJoinVirtual`) keyed by the exact branch value
++        // tuple, so that two aliases of the same pair of branch-local objects
++        // (e.g. a local and a field both holding them) resolve to the *same*
++        // new merged instance instead of diverging copies -- like
++        // `mergedBoxes` does for boxes.
 +        val joinCache = mutable.Map.empty[Seq[nir.Val], nir.Val]
 +
-+        // The join below builds a *copy* of the branch objects, so it is only
++        // The join builds a *copy* of the branch objects, so it is only
 +        // sound if nothing else can still observe the originals: a mutation
 +        // through the joined instance must not need to be visible through
 +        // another alias of one of the branch objects (and vice versa). These
@@ -2360,36 +2242,42 @@ index f918b1b07..1b3011d39 100644
 +
 +        /** Every virtual addr that some heap instance (field, escaped value,
 +         *  delayed op) or pending delayed/emitted op of the `idx`-th incoming
-+         *  state refers to. */
-+        def heapRefs(idx: Int): Set[Addr] = heapRefsCache.getOrElseUpdate(idx, {
-+          val c = new VirtualCollector
-+          val s = states(idx)
-+          s.heap.values.foreach {
-+            case vi: VirtualInstance =>
-+              vi.values.foreach(c.onVal(_))
-+              vi.zone.foreach(c.onVal(_))
-+            case EscapedInstance(v)  => c.onVal(v)
-+            case DelayedInstance(op) => c.onOp(op)
++         *  state refers to.
++         */
++        def heapRefs(idx: Int): Set[Addr] = heapRefsCache.getOrElseUpdate(
++          idx, {
++            val c = new VirtualCollector
++            val s = states(idx)
++            s.heap.values.foreach {
++              case vi: VirtualInstance =>
++                vi.values.foreach(c.onVal(_))
++                vi.zone.foreach(c.onVal(_))
++              case EscapedInstance(v)  => c.onVal(v)
++              case DelayedInstance(op) => c.onOp(op)
++            }
++            s.delayed.foreach { case (op, v) => c.onOp(op); c.onVal(v) }
++            s.emitted.foreach { case (op, v) => c.onOp(op); c.onVal(v) }
++            c.addrs.toSet
 +          }
-+          s.delayed.foreach { case (op, v) => c.onOp(op); c.onVal(v) }
-+          s.emitted.foreach { case (op, v) => c.onOp(op); c.onVal(v) }
-+          c.addrs.toSet
-+        })
++        )
 +
 +        /** The branch-value tuples of every root that survives the merge and
-+         *  can hold a reference: locals defined on every incoming edge, and
-+         *  the block params. (Locals defined on only some edges are dead
-+         *  after the merge: they don't dominate it.) */
++         *  can hold a reference: locals defined on every incoming edge, the
++         *  block params and the arguments of an inlined method, which belong
++         *  to its caller. (Locals defined on only some edges are dead after
++         *  the merge: they don't dominate it.)
++         */
 +        def rootTuples: Seq[Seq[nir.Val]] = {
 +          if (rootTuplesCache == null) {
 +            val b = Seq.newBuilder[Seq[nir.Val]]
-+            headState.locals.foreachKey { id =>
-+              val vs = states.flatMap(_.locals.get(id))
++            headState.locals.foreach { (local, _) =>
++              val vs = states.flatMap(s => Option(s.locals.getOrNull(local)))
 +              if (vs.size == states.size) b += vs
 +            }
 +            params.indices.foreach { idx =>
 +              b += incoming.map { case (_, (vs, _)) => vs(idx) }
 +            }
++            entryArgs.foreach { arg => b += states.map(_ => arg) }
 +            rootTuplesCache = b.result()
 +          }
 +          rootTuplesCache
@@ -2397,7 +2285,8 @@ index f918b1b07..1b3011d39 100644
 +
 +        /** True iff the only thing that refers to each branch object is this
 +         *  very `values` tuple: no heap field/op mentions it and no other
-+         *  surviving local or param pairs it with a different tuple. */
++         *  surviving local or param pairs it with a different tuple.
++         */
 +        def canJoin(values: Seq[nir.Val], addrs: Seq[Addr]): Boolean =
 +          addrs.zipWithIndex.forall {
 +            case (addr, i) =>
@@ -2406,29 +2295,27 @@ index f918b1b07..1b3011d39 100644
 +                rootTuples.forall(t => t(i) != v || t == values)
 +              }
 +          }
- 
-         def isSingleValue(values: Seq[nir.Val]): Boolean =
-           if (values.nonEmpty) {
-@@ -110,13 +196,81 @@ private[interflow] final class MergeProcessor(
-             values.forall(_ == h)
-           } else false
- 
-+        // If every branch value is still a non-escaped VirtualInstance of the
-+        // same shape (kind, class, field count, zone), join them into a new
-+        // virtual instance field-wise instead of forcing a real heap
-+        // allocation on every branch. This widens the same scalar-replacement
-+        // precision that "2. Merge heap" below already applies to a *shared*
-+        // addr reachable from all branches, to the (more common) case where
-+        // each branch allocated at a *different* addr. Falls through to the
-+        // existing materialize-based join whenever it doesn't apply, so
-+        // behavior is unchanged whenever this new case doesn't fire.
++
++        /* scalino escape analysis: if every branch value is still a
++         * non-escaped VirtualInstance of the same shape (kind, class, field
++         * count, zone), join them into a new virtual instance field-wise
++         * instead of forcing a real heap allocation on every branch. This
++         * widens the same scalar-replacement precision that "2. Merge heap"
++         * below already applies to a *shared* addr reachable from all
++         * branches, to the (more common) case where each branch allocated at
++         * a *different* addr. Upstream's `mergeBoxes` does the same for
++         * boxes, by value; this covers ordinary objects and arrays, whose
++         * identity is safe to give up only when nothing else can observe the
++         * originals (`canJoin`). Falls through to the materialize-based join
++         * whenever it doesn't apply.
++         */
 +        def tryJoinVirtual(values: Seq[nir.Val]): Option[nir.Val] = {
 +          val addrs = values.collect { case nir.Val.Virtual(addr) => addr }
 +          if (addrs.size != values.size) None
 +          else {
 +            joinCache.get(values) match {
 +              case cached @ Some(_) => cached
-+              case None =>
++              case None             =>
 +                val instances = states.zip(addrs).map {
 +                  case (s, addr) =>
 +                    if (s.hasEscaped(addr)) None
@@ -2480,265 +2367,32 @@ index f918b1b07..1b3011d39 100644
 +            }
 +          }
 +        }
-+
-         def mergePhi(
-             values: Seq[nir.Val],
-             bound: Option[nir.Type],
-             localName: Option[String] = None
-         ): nir.Val = {
+ 
+         def isSingleValue(values: Seq[nir.Val]): Boolean =
+           if (values.nonEmpty) {
+@@ -308,9 +460,9 @@ private[interflow] final class MergeProcessor(
+         ): nir.Val =
            if (isSingleValue(values)) values.head
--          else {
-+          else tryJoinVirtual(values).getOrElse {
-             val materialized = states.zip(values).map {
-               case (s, v) =>
-                 v match {
-@@ -130,7 +284,7 @@ private[interflow] final class MergeProcessor(
-             val paramty = Sub.lub(materialized.map(_.ty), bound)
-             val param = nir.Val.Local(id, paramty)
-             if (eval.preserveDebugInfo) {
--              localName.foreach(mergeLocalNames.getOrElseUpdate(id, _))
-+              localName.foreach(mergeLocalNames.getOrElseUpdate(id.id, _))
-             }
-             mergePhis += MergePhi(param, localIds.zip(materialized))
-             param
-@@ -140,9 +294,9 @@ private[interflow] final class MergeProcessor(
-         def localNameOf(local: nir.Local) = if (eval.preserveDebugInfo) {
-           debugInfo.localNames
-             .get(local)
--            .orElse(mergeLocalNames.get(local))
-+            .orElse(mergeLocalNames.get(local.id))
-             .orElse(
--              MergeProcessor.findNameOf(_.localNames.get(local))(states)
-+              MergeProcessor.findNameOf(_.localNames.get(local.id))(states)
-             )
-         } else None
+           else
+-            mergeBoxes(values, localName).getOrElse(
+-              mergeMaterialized(values, bound, localName)
+-            )
++            mergeBoxes(values, localName)
++              .orElse(tryJoinVirtual(values))
++              .getOrElse(mergeMaterialized(values, bound, localName))
  
-@@ -153,19 +307,33 @@ private[interflow] final class MergeProcessor(
- 
-         def computeMerge(): Unit = {
-           // 1. Merge locals
-+          // `value` is the head state's. Most locals hold the same value on
-+          // every edge, and then mergePhi would return it unchanged: decide
-+          // that without building the values Seq (an ArrayBuffer and a list
-+          // per local per merge, for every local the function defined).
-           def mergeLocal(local: nir.Local, value: nir.Val): Unit = {
--            val values = mutable.UnrolledBuffer.empty[nir.Val]
--            states.foreach(_.locals.get(local).foreach(values += _))
--            if (states.size == values.size) {
--              mergeLocals(local) = mergePhi(
--                values.toSeq,
--                Some(value.ty),
--                localNameOf(local)
--              )
-+            var missing = false
-+            var same = true
-+            var i = 1
-+            while (i < statesArr.length && !missing) {
-+              val v = statesArr(i).locals.getOrNull(local.id)
-+              if (v == null) missing = true
-+              else if (same && v != value) same = false
-+              i += 1
-+            }
-+            if (!missing) {
-+              mergeLocals(local.id) =
-+                if (same) value
-+                else
-+                  mergePhi(
-+                    states.map(_.locals(local.id)),
-+                    Some(value.ty),
-+                    localNameOf(local)
-+                  )
-             }
+         def mergeMaterialized(
+             values: Seq[nir.Val],
+@@ -536,6 +688,9 @@ private[interflow] final class MergeProcessor(
+             newEscapes.clear()
+             mergedBoxes.clear()
+             mergeVirtualNames.clear()
++            joinCache.clear()
++            heapRefsCache.clear()
++            rootTuplesCache = null
            }
--          headState.locals.foreach {
--            case (local, value) => mergeLocal(local, value)
-+          headState.locals.foreachKey { localId =>
-+            mergeLocal(nir.Local(localId), headState.locals(localId))
-           }
- 
-           // 2. Merge heap
-@@ -174,9 +342,10 @@ private[interflow] final class MergeProcessor(
-           def escapes(addr: Addr): Boolean =
-             states.exists(_.hasEscaped(addr))
- 
--          states.head.heap.keysIterator
--            .filter(includeAddr)
--            .foreach { addr =>
-+          // foreachKey visits the keys in keysIterator's order, without a
-+          // boxed Long per key.
-+          states.head.heap.foreachKey { addr =>
-+            if (includeAddr(addr)) {
-               val headInstance = states.head.deref(addr)
-               headInstance match {
-                 case _ if escapes(addr) =>
-@@ -191,18 +360,21 @@ private[interflow] final class MergeProcessor(
-                     headInstance
-                   )
-                 case head: VirtualInstance =>
--                  val mergeValues = head.values.zipWithIndex.map {
--                    case (_, idx) =>
--                      val values = states.map { state =>
--                        if (state.hasEscaped(addr)) restart()
--                        state.derefVirtual(addr).values(idx)
--                      }
--                      val bound = head.kind match {
--                        case ClassKind => Some(head.cls.fields(idx).ty)
--                        case _         => None
--                        // No need for bound type since each would be either primitive type or j.l.Object
--                      }
--                      mergePhi(values, bound, virtualNameOf(addr))
-+                  val mergeValues = new Array[nir.Val](head.values.length)
-+                  var idx = 0
-+                  while (idx < mergeValues.length) {
-+                    val i = idx
-+                    val values = states.map { state =>
-+                      if (state.hasEscaped(addr)) restart()
-+                      state.derefVirtual(addr).values(i)
-+                    }
-+                    val bound = head.kind match {
-+                      case ClassKind => Some(head.cls.fields(i).ty)
-+                      case _         => None
-+                      // No need for bound type since each would be either primitive type or j.l.Object
-+                    }
-+                    mergeValues(idx) = mergePhi(values, bound, virtualNameOf(addr))
-+                    idx += 1
-                   }
-                   mergeHeap(addr) = head.copy(values = mergeValues)(
-                     head.srcPosition,
-@@ -216,6 +388,7 @@ private[interflow] final class MergeProcessor(
-                 case _ => util.unreachable
-               }
-             }
-+          }
- 
-           // 3. Merge params
-           params.zipWithIndex.foreach {
-@@ -223,7 +396,7 @@ private[interflow] final class MergeProcessor(
-               val values = incoming.map {
-                 case (_, (values, _)) => values(idx)
-               }
--              mergeLocals(param.id) = mergePhi(
-+              mergeLocals(param.id.id) = mergePhi(
-                 values,
-                 Some(param.ty),
-                 localNameOf(param.id)
-@@ -267,6 +440,9 @@ private[interflow] final class MergeProcessor(
-           mergeDelayed.clear()
-           mergeEmitted.clear()
-           newEscapes.clear()
-+          joinCache.clear()
-+          heapRefsCache.clear()
-+          rootTuplesCache = null
            try computeMerge()
            catch { case MergeProcessor.Restart => () }
-           if (retries > 128) {
-@@ -299,14 +475,14 @@ private[interflow] final class MergeProcessor(
-     todo.isEmpty
- 
-   def invalidate(rootBlock: MergeBlock): Unit = {
--    val invalid = mutable.Map.empty[nir.Local, MergeBlock]
-+    val invalid = mutable.LongMap.empty[MergeBlock]
- 
-     def visitBlock(from: MergeBlock, block: MergeBlock): Unit = {
-       val fromName = from.label.id
-       val name = block.label.id
--      if (!invalid.contains(name)) {
-+      if (!invalid.contains(name.id)) {
-         if (offsets(name) > offsets(fromName)) {
--          invalid(name) = block
-+          invalid(name.id) = block
-           if (block.cf != null) {
-             visitCf(from, block.cf)
-           }
-@@ -363,7 +539,7 @@ private[interflow] final class MergeProcessor(
-     invalid.values.foreach { block =>
-       block.incoming = block.incoming.filter {
-         case (name, _) =>
--          !invalid.contains(name)
-+          !invalid.contains(name.id)
-       }
-       block.outgoing.clear()
-       block.phis = null
-@@ -372,7 +548,7 @@ private[interflow] final class MergeProcessor(
-       block.cf = null
-     }
- 
--    todo.retain(!invalid.contains(_))
-+    todo.retain(l => !invalid.contains(l.id))
-   }
- 
-   def updateDirectSuccessors(block: MergeBlock): Unit = {
-@@ -430,7 +606,7 @@ private[interflow] final class MergeProcessor(
-       block.invalidations += 1
-     }
- 
--    block.start = newState.fullClone(block.id)
-+    block.start = newState.snapshot()
-     block.end = newState
-     block.cf = eval.run(
-       insts = insts,
-@@ -452,7 +628,7 @@ private[interflow] final class MergeProcessor(
-     val (newPhis, newState) = merge(block)
-     block.phis = newPhis
- 
--    if (newState != block.start) {
-+    if (block.start == null || !block.start.sameAs(newState)) {
-       visit(block, newPhis, newState)
-     }
-   }
-@@ -498,7 +674,7 @@ private[interflow] final class MergeProcessor(
-       val syntheticLabel =
-         nir.Inst.Label(syntheticFresh(), Seq(syntheticParam))
-       val resultMergeBlock = newMergeBlock(syntheticLabel)
--      blocks(syntheticLabel.id) = resultMergeBlock
-+      blocks(syntheticLabel.id.id) = resultMergeBlock
-       orderedBlocks += resultMergeBlock
- 
-       // Update all returning blocks to jump to result block,
-@@ -518,7 +694,7 @@ private[interflow] final class MergeProcessor(
-       val (phis, state) = merge(resultMergeBlock)
-       val syntheticScopeId: nir.ScopeId = scopeMapping(nir.ScopeId.TopLevel)
-       resultMergeBlock.phis = phis
--      resultMergeBlock.start = state
-+      resultMergeBlock.start = State.Snapshot.of(state)
-       resultMergeBlock.end = state
-       resultMergeBlock.cf = nir.Inst.Ret(
-         eval.eval(syntheticParam)(state, synthticPos, syntheticScopeId)
-@@ -531,6 +707,34 @@ private[interflow] final class MergeProcessor(
- }
- 
- private[interflow] object MergeProcessor {
-+
-+  /** The blocks left to visit, lowest instruction offset first: what was a
-+   *  `mutable.SortedSet[nir.Local]` ordered by `offsets`, whose every
-+   *  comparison did two lookups with boxed Local keys.
-+   */
-+  final class Worklist(
-+      insts: Array[nir.Inst],
-+      labelOffsets: mutable.LongMap[Int]
-+  ) {
-+    private val bits = new java.util.BitSet(insts.length)
-+    private def labelAt(offset: Int): nir.Local =
-+      insts(offset).asInstanceOf[nir.Inst.Label].id
-+    def isEmpty: Boolean = bits.isEmpty
-+    def +=(label: nir.Local): Unit = bits.set(labelOffsets(label.id))
-+    def -=(label: nir.Local): Unit = bits.clear(labelOffsets(label.id))
-+    def head: nir.Local = {
-+      val i = bits.nextSetBit(0)
-+      if (i < 0) throw new NoSuchElementException("empty worklist")
-+      labelAt(i)
-+    }
-+    def retain(keep: nir.Local => Boolean): Unit = {
-+      var i = bits.nextSetBit(0)
-+      while (i >= 0) {
-+        if (!keep(labelAt(i))) bits.clear(i)
-+        i = bits.nextSetBit(i + 1)
-+      }
-+    }
-+  }
-   case object Restart extends Exception with scala.util.control.NoStackTrace
- 
-   /* To mitigate risk of duplicated ids each merge block uses a dedicated
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/NoOpt.scala b/tools/src/main/scala/scala/scalanative/interflow/NoOpt.scala
 index 962267f46..694112703 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/NoOpt.scala
@@ -2752,41 +2406,6 @@ index 962267f46..694112703 100644
          case _ =>
            ()
        }
-diff --git a/tools/src/main/scala/scala/scalanative/interflow/Opt.scala b/tools/src/main/scala/scala/scalanative/interflow/Opt.scala
-index 3db4547f8..267a4bb1d 100644
---- a/tools/src/main/scala/scala/scalanative/interflow/Opt.scala
-+++ b/tools/src/main/scala/scala/scalanative/interflow/Opt.scala
-@@ -71,7 +71,7 @@ private[interflow] trait Opt { self: Interflow =>
-           if (preserveDebugInfo) {
-             origdefn.debugInfo.localNames
-               .get(origarg.id)
--              .foreach(state.localNames.update(id, _))
-+              .foreach(state.localNames.update(id.id, _))
-           }
-           nir.Val.Local(id, ty)
-       }
-@@ -122,7 +122,7 @@ private[interflow] trait Opt { self: Interflow =>
-             block.toInsts()
-           }
-           val debugInfo: DebugInfo = if (preserveDebugInfo) {
--            val localNames = mutable.OpenHashMap.empty[nir.Local, nir.LocalName]
-+            val localNames = mutable.LongMap.empty[nir.LocalName]
-             for {
-               block <- blocks
-               state = block.end
-@@ -130,7 +130,11 @@ private[interflow] trait Opt { self: Interflow =>
-               localNames.addMissing(block.end.localNames)
-             }
-             DebugInfo(
--              localNames = localNames.toMap,
-+              localNames = {
-+                val b = Map.newBuilder[nir.Local, nir.LocalName]
-+                localNames.foreachKey(id => b += nir.Local(id) -> localNames(id))
-+                b.result()
-+              },
-               lexicalScopes = currentLexicalScopes.get.toSeq
-             )
-           } else DebugInfo.empty
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/PgoProfile.scala b/tools/src/main/scala/scala/scalanative/interflow/PgoProfile.scala
 new file mode 100644
 index 000000000..e5e3a0eeb
@@ -2935,7 +2554,7 @@ index 000000000..e5e3a0eeb
 +  }
 +}
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/PolyInline.scala b/tools/src/main/scala/scala/scalanative/interflow/PolyInline.scala
-index 8673699c3..68fff5edf 100644
+index 237d06781..04538cde2 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/PolyInline.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/PolyInline.scala
 @@ -28,7 +28,7 @@ private[interflow] trait PolyInline { self: Interflow =>
@@ -2962,328 +2581,8 @@ index 8673699c3..68fff5edf 100644
        case _ =>
          IndexedSeq.empty
      }
-diff --git a/tools/src/main/scala/scala/scalanative/interflow/State.scala b/tools/src/main/scala/scala/scalanative/interflow/State.scala
-index f769ecdd5..5d93bae40 100644
---- a/tools/src/main/scala/scala/scalanative/interflow/State.scala
-+++ b/tools/src/main/scala/scala/scalanative/interflow/State.scala
-@@ -14,7 +14,14 @@ private[interflow] final class State(val blockId: nir.Local)(
-   /* Performance Note: nir.OpenHashMap/LongMap/AnyRefMap have a faster clone()
-    * operation. This really makes a difference on fullClone() */
-   var heap = mutable.LongMap.empty[Instance]
--  var locals = mutable.OpenHashMap.empty[nir.Local, nir.Val]
-+  // Keyed by the raw Long id (nir.Local wraps one), not by Local itself --
-+  // loadLocal/storeLocal run for every SSA local read/write during Interflow's
-+  // whole-program symbolic interpretation, so a generic Map[Local, _] boxing
-+  // Local on every access here was a large, broad allocation cost (profiled:
-+  // Local.equals/Statics.anyHash/Object.getClass across the self-hosted
-+  // scalino build, not confined to any one function). Mirrors `heap` above,
-+  // which was already LongMap for the same reason (see the perf note).
-+  var locals = mutable.LongMap.empty[nir.Val]
-   var delayed = mutable.AnyRefMap.empty[nir.Op, nir.Val]
-   var emitted = mutable.AnyRefMap.empty[nir.Op, nir.Val.Local]
-   var emit = new nir.InstructionBuilder()(fresh)
-@@ -25,11 +32,14 @@ private[interflow] final class State(val blockId: nir.Local)(
-   var getClassCache = mutable.AnyRefMap.empty[nir.Val, nir.Val]
- 
-   // Delayed init
--  var localNames: mutable.OpenHashMap[nir.Local, String] = _
-+  // Keyed by the raw Long id of the nir.Local, like `locals`: LongMap clones
-+  // its two arrays, OpenHashMap.clone re-inserted every entry (an entry, a
-+  // Some and a Tuple2 each).
-+  var localNames: mutable.LongMap[String] = _
-   var virtualNames: mutable.LongMap[String] = _
- 
-   if (preserveDebugInfo) {
--    localNames = mutable.OpenHashMap.empty[nir.Local, String]
-+    localNames = mutable.LongMap.empty[String]
-     virtualNames = mutable.LongMap.empty[String]
-   }
- 
-@@ -126,7 +136,7 @@ private[interflow] final class State(val blockId: nir.Local)(
-     // Don't emit local names for ops returning unit value
-     if (preserveDebugInfo && op.resty != nir.Type.Unit) {
-       virtualNames.get(addr).foreach { name =>
--        this.localNames += value.id -> name
-+        this.localNames.update(value.id.id, name)
-       }
-     }
-     value
-@@ -172,23 +182,23 @@ private[interflow] final class State(val blockId: nir.Local)(
-       false
-   }
-   def loadLocal(local: nir.Local): nir.Val = {
--    locals(local)
-+    locals(local.id)
-   }
-   def storeLocal(local: nir.Local, value: nir.Val): Unit = {
--    locals(local) = value
-+    locals(local.id) = value
-   }
-   def newVar(ty: nir.Type): nir.Local = {
-     val local = nir.Local(-fresh().id)
--    locals(local) = nir.Val.Zero(ty).canonicalize
-+    locals(local.id) = nir.Val.Zero(ty).canonicalize
-     local
-   }
-   def loadVar(local: nir.Local): nir.Val = {
-     assert(local.id < 0)
--    locals(local)
-+    locals(local.id)
-   }
-   def storeVar(local: nir.Local, value: nir.Val): Unit = {
-     assert(local.id < 0)
--    locals(local) = value
-+    locals(local.id) = value
-   }
-   def inherit(other: State, roots: Seq[nir.Val]): Unit = {
-     val closure = heapClosure(roots) ++ other.heapClosure(roots)
-@@ -293,11 +303,17 @@ private[interflow] final class State(val blockId: nir.Local)(
-     newstate.getClassCache = getClassCache.clone()
- 
-     if (preserveDebugInfo) {
--      newstate.virtualNames = virtualNames.mapValuesNow(identity)
-+      newstate.virtualNames = virtualNames.clone()
-       newstate.localNames = localNames.clone()
-     }
-     newstate
-   }
-+  // A copy of what `equals` compares and nothing else: MergeProcessor keeps
-+  // one per visited block only to tell whether a later merge changed the
-+  // block's entry state. A fullClone here also copied delayed/emitted/
-+  // getClassCache/names and built a builder, for every block.
-+  def snapshot(): State.Snapshot =
-+    new State.Snapshot(heap.mapValuesNow(_.clone()), locals.clone())
-   override def equals(other: Any): Boolean = other match {
-     case other: State =>
-       other.heap == this.heap && other.locals == this.locals
-@@ -541,3 +557,17 @@ private[interflow] final class State(val blockId: nir.Local)(
-   }
- 
- }
-+
-+private[interflow] object State {
-+  final class Snapshot(
-+      val heap: mutable.LongMap[Instance],
-+      val locals: mutable.LongMap[nir.Val]
-+  ) {
-+    def sameAs(state: State): Boolean =
-+      state.heap == heap && state.locals == locals
-+  }
-+  object Snapshot {
-+    // Shares the state's maps: for a state that is not evaluated any further.
-+    def of(state: State): Snapshot = new Snapshot(state.heap, state.locals)
-+  }
-+}
-diff --git a/tools/src/main/scala/scala/scalanative/interflow/UseDef.scala b/tools/src/main/scala/scala/scalanative/interflow/UseDef.scala
-index 21d37ebfd..79d24078d 100644
---- a/tools/src/main/scala/scala/scalanative/interflow/UseDef.scala
-+++ b/tools/src/main/scala/scala/scalanative/interflow/UseDef.scala
-@@ -8,33 +8,48 @@ import scalanative.util.unreachable
- 
- object UseDef {
- 
--  private sealed abstract class Def {
--    def id: nir.Local
--    def deps: mutable.UnrolledBuffer[Def]
--    def uses: mutable.UnrolledBuffer[Def]
-+  // One object per definition, and its dependencies in a plain array: this
-+  // ran an UnrolledBuffer (buffer + node + array) for `deps` and another for
-+  // `uses` (which nothing ever read) per instruction of every optimized
-+  // function. Profiled while linking dotc: ~200M UnrolledBuffer allocations.
-+  private final class Def(val id: nir.Local) {
-     var alive: Boolean = false
-+    var deps: Array[Def] = Def.NoDeps
-+    var depCount: Int = 0
-+    def addDep(dep: Def): Unit = {
-+      if (depCount == deps.length)
-+        deps = java.util.Arrays.copyOf(deps, math.max(2, depCount * 2))
-+      deps(depCount) = dep
-+      depCount += 1
-+    }
-+  }
-+  private object Def {
-+    val NoDeps = new Array[Def](0)
-   }
- 
--  private final case class InstDef(
--      id: nir.Local,
--      deps: mutable.UnrolledBuffer[Def],
--      uses: mutable.UnrolledBuffer[Def]
--  ) extends Def
-+  /** Distinct local ids a single instruction depends on, in order of first
-+   *  occurrence. One instance is reused for every instruction. */
-+  private final class CollectLocalValDeps extends nir.Transform {
-+    var ids = new Array[Long](8)
-+    var count = 0
- 
--  private final case class BlockDef(
--      id: nir.Local,
--      deps: mutable.UnrolledBuffer[Def],
--      uses: mutable.UnrolledBuffer[Def],
--      params: Seq[Def]
--  ) extends Def
-+    def reset(): Unit = count = 0
- 
--  private class CollectLocalValDeps extends nir.Transform {
--    val deps = mutable.UnrolledBuffer.empty[nir.Local]
-+    private def add(id: Long): Unit = {
-+      var i = 0
-+      while (i < count) {
-+        if (ids(i) == id) return
-+        i += 1
-+      }
-+      if (count == ids.length) ids = java.util.Arrays.copyOf(ids, count * 2)
-+      ids(count) = id
-+      count += 1
-+    }
- 
-     override def onVal(value: nir.Val) = {
-       value match {
--        case v @ nir.Val.Local(n, _) =>
--          deps += n
-+        case nir.Val.Local(n, _) =>
-+          add(n.id)
-         case _ =>
-           ()
-       }
-@@ -44,7 +59,7 @@ object UseDef {
-     override def onNext(next: nir.Next) = {
-       next match {
-         case next if next ne nir.Next.None =>
--          deps += next.id
-+          add(next.id.id)
-         case _ =>
-           ()
-       }
-@@ -55,12 +70,6 @@ object UseDef {
- 
-   }
- 
--  private def collect(inst: nir.Inst): Seq[nir.Local] = {
--    val collector = new CollectLocalValDeps
--    collector.onInst(inst)
--    collector.deps.distinct.toSeq
--  }
--
-   private def isPure(inst: nir.Inst) = inst match {
-     case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(name, _), _), _) =>
-       Allowlist.pure.contains(name)
-@@ -72,30 +81,34 @@ object UseDef {
-       false
-   }
- 
--  private def apply(cfg: nir.ControlFlow.Graph): Map[nir.Local, Def] = {
--    val defs = mutable.Map.empty[nir.Local, Def]
-+  // Long-keyed (raw Local id), not Map[nir.Local, Def]: `usedef(n)` in
-+  // eliminateDeadCode below runs once per instruction of every function
-+  // during dead-code elimination, so a generic (immutable) Map[Local, _]
-+  // boxing Local on every lookup was hot (profiled: Local.equals under
-+  // BitmapIndexedMapNode.get across the self-hosted scalino build). Purely
-+  // internal to this object (apply is private), so no external API changes.
-+  private def apply(cfg: nir.ControlFlow.Graph): mutable.LongMap[Def] = {
-+    val defs = mutable.LongMap.empty[Def]
-     val blocks = cfg.all
-+    val collector = new CollectLocalValDeps
- 
-+    def enterInst(n: nir.Local) = {
-+      assert(!defs.contains(n.id), s"duplicate local ids: $n")
-+      defs(n.id) = new Def(n)
-+    }
-     def enterBlock(n: nir.Local, params: Seq[nir.Local]) = {
-       params.foreach(enterInst)
--      val deps = mutable.UnrolledBuffer.empty[Def]
--      val uses = mutable.UnrolledBuffer.empty[Def]
--      val paramDefs = params.map(defs)
--      assert(!defs.contains(n))
--      defs += ((n, BlockDef(n, deps, uses, paramDefs)))
-+      assert(!defs.contains(n.id))
-+      defs(n.id) = new Def(n)
-     }
--    def enterInst(n: nir.Local) = {
--      val deps = mutable.UnrolledBuffer.empty[Def]
--      val uses = mutable.UnrolledBuffer.empty[Def]
--      assert(!defs.contains(n), s"duplicate local ids: $n")
--      defs += ((n, InstDef(n, deps, uses)))
--    }
--    def deps(n: nir.Local, deps: Seq[nir.Local]) = {
--      val ndef = defs(n)
--      deps.foreach { dep =>
--        val ddef = defs(dep)
--        ddef.uses += ndef
--        ndef.deps += ddef
-+    def addDep(n: nir.Local, dep: nir.Local) =
-+      defs(n.id).addDep(defs(dep.id))
-+    def addCollectedDeps(n: nir.Local) = {
-+      val ndef = defs(n.id)
-+      var i = 0
-+      while (i < collector.count) {
-+        ndef.addDep(defs(collector.ids(i)))
-+        i += 1
-       }
-     }
-     def traceAlive(ndef: Def): Unit = {
-@@ -104,7 +117,11 @@ object UseDef {
-         val ndef = todo.dequeue()
-         if (!ndef.alive) {
-           ndef.alive = true
--          todo ++= ndef.deps
-+          var i = 0
-+          while (i < ndef.depCount) {
-+            todo.enqueue(ndef.deps(i))
-+            i += 1
-+          }
-         }
-       }
-     }
-@@ -131,22 +148,26 @@ object UseDef {
-       }
-     }
- 
--    // enter deps & uses
-+    // enter deps
-     blocks.foreach { block =>
-       block.insts.foreach {
-         case inst: nir.Inst.Let =>
--          deps(inst.id, collect(inst))
--          if (!isPure(inst)) deps(block.id, Seq(inst.id))
-+          collector.reset()
-+          collector.onInst(inst)
-+          addCollectedDeps(inst.id)
-+          if (!isPure(inst)) addDep(block.id, inst.id)
-         case inst: nir.Inst.Cf =>
--          deps(block.id, collect(inst))
-+          collector.reset()
-+          collector.onInst(inst)
-+          addCollectedDeps(block.id)
-         case inst =>
-           unreachable
-       }
-     }
- 
--    traceAlive(defs(cfg.entry.id))
-+    traceAlive(defs(cfg.entry.id.id))
- 
--    defs.toMap
-+    defs
-   }
- 
-   def eliminateDeadCode(insts: Seq[nir.Inst]): Seq[nir.Inst] = {
-@@ -156,11 +177,11 @@ object UseDef {
-     val buf = new nir.InstructionBuilder()(fresh)
- 
-     cfg.all.foreach { block =>
--      if (usedef(block.id).alive) {
-+      if (usedef(block.id.id).alive) {
-         buf += block.label
-         block.insts.foreach {
-           case inst @ nir.Inst.Let(n, _, _) =>
--            if (usedef(n).alive) buf += inst
-+            if (usedef(n.id).alive) buf += inst
-           case inst: nir.Inst.Cf =>
-             buf += inst
-           case _ =>
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/Visit.scala b/tools/src/main/scala/scala/scalanative/interflow/Visit.scala
-index 752659fb0..b2d13b40e 100644
+index ef2da621c..e5f4be557 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/Visit.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/Visit.scala
 @@ -24,10 +24,15 @@ private[interflow] trait Visit { self: Interflow =>
@@ -3304,7 +2603,7 @@ index 752659fb0..b2d13b40e 100644
          if (!shallVisit(name)) {
            false
          } else {
-@@ -127,30 +132,43 @@ private[interflow] trait Visit { self: Interflow =>
+@@ -191,30 +196,43 @@ private[interflow] trait Visit { self: Interflow =>
    def visitMethod(name: nir.Global.Member): Unit =
      if (!hasStarted(name)) {
        markStarted(name)
@@ -3349,7 +2648,7 @@ index 752659fb0..b2d13b40e 100644
 +                origdefn.pos
 +              )
 +            noOpt(origdefn)
-+            setDone(name, baildefn)
++            setDone(name, forwarder(name, baildefn).getOrElse(baildefn))
 +            setDone(origname, baildefn)
 +            markDenylisted(name)
 +            markDenylisted(origname)
@@ -3364,33 +2663,10 @@ index 752659fb0..b2d13b40e 100644
 -              origdefn.pos
 -            )
 -          noOpt(origdefn)
--          setDone(name, baildefn)
+-          setDone(name, forwarder(name, baildefn).getOrElse(baildefn))
 -          setDone(origname, baildefn)
 -          markDenylisted(name)
 -          markDenylisted(origname)
        }
      }
  
-diff --git a/tools/src/main/scala/scala/scalanative/interflow/package.scala b/tools/src/main/scala/scala/scalanative/interflow/package.scala
-index 9285f87e0..72638f4f4 100644
---- a/tools/src/main/scala/scala/scalanative/interflow/package.scala
-+++ b/tools/src/main/scala/scala/scalanative/interflow/package.scala
-@@ -6,11 +6,14 @@ package object interflow {
- 
-   private[interflow] type Addr = Long
- 
--  private[interflow] implicit class MutMapOps[K, V](val map: mutable.Map[K, V])
-+  // No Tuple2 per entry and no by-name closure per entry (profiled: tens of
-+  // millions of each while linking dotc).
-+  private[interflow] implicit class LongMapOps[V](val map: mutable.LongMap[V])
-       extends AnyVal {
--    def addMissing(other: Iterable[(K, V)]): Unit = other.foreach {
--      case (key, value) => map.getOrElseUpdate(key, value)
--    }
-+    def addMissing(other: mutable.LongMap[V]): Unit =
-+      other.foreachKey { key =>
-+        if (!map.contains(key)) map.update(key, other(key))
-+      }
-   }
- 
- }

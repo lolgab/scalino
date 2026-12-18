@@ -409,10 +409,10 @@ jobs:
         shell: bash
         run: ./tests/dotc-daemon/run.sh dist/scalino
 
-      - name: Smoke test -- run hooks, build directory stamp, RTTI space module
+      - name: Smoke test -- run hooks, build directory stamp
         if: matrix.test == 'native'
         # --post-link, --run-env and `run -w` signals; a .scalino-build made by another scalino is
-        # emptied; a release build keeps the RTTI space in a module of its own. See tests/native/run.sh.
+        # emptied. See tests/native/run.sh.
         shell: bash
         run: ./tests/native/run.sh dist/scalino
 
@@ -432,8 +432,8 @@ jobs:
 
       - name: Smoke test -- object monitors
         if: matrix.test == 'native'
-        # synchronized/wait/notify in every lock state, compact headers (lightweight locking) and
-        # the regular lock word, with evacuation too. See tests/object-locks/run.sh.
+        # synchronized/wait/notify in every lock state (lightweight locking in the 4-byte header),
+        # with evacuation too. See tests/object-locks/run.sh.
         shell: bash
         run: ./tests/object-locks/run.sh dist/scalino
 

@@ -115,8 +115,7 @@ export SCALINO_LINK_MODE="${SCALINO_LINK_MODE:-debug}"
 export SCALANATIVE_GC_GENERATIONAL="${SCALANATIVE_GC_GENERATIONAL:-1}"
 
 # LTO for the scalino-dotc / linkdriver / lsp self-links (--lto <none|thin|full>).
-# thin only affects the clang-compiled C/C++ runtime and .ll fallback partitions:
-# direct-codegen objects are native, and PGO is applied there, so PGO is unaffected.
+# PGO is applied by clang when it compiles the generated IR, so it is unaffected.
 # Only linux-x86_64 defaults to thin; everywhere else it is off until the
 # failures below are fixed (override with SCALINO_LINK_LTO=thin|full|none):
 #  - macOS: ld64 asserts on thin-LTO'd libunwind.cpp (alias/target in different

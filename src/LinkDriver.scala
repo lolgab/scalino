@@ -35,10 +35,6 @@ object LinkDriver:
     // Defaults here must match cli/ScalinoCli.scala's NativeOpts: a flag the
     // CLI turns on by default must not need passing to scalino-linkdriver.
     multithreading: Boolean = true,
-    // None: on
-    directCodegen: Option[Boolean] = None,
-    // None: on, except when targeting Windows (see `windowsTarget`)
-    compactHeaders: Option[Boolean] = None,
     gcStwSweep: Boolean = false,
     heapHistogram: Boolean = false,
     debugInfo: Boolean = false,
@@ -53,8 +49,7 @@ object LinkDriver:
   )
 
   /** Windows is gated on the target when cross-compiling, else on the host
-   *  (same rule as cli/ScalinoCli.scala's resolveNativeOpts). Compact headers
-   *  default off there. */
+   *  (same rule as cli/ScalinoCli.scala's resolveNativeOpts). */
   def windowsTarget(o: Opts): Boolean =
     if o.targetTriples.nonEmpty then o.targetTriples.exists(t => t.contains("windows") || t.contains("mingw"))
     else sys.props.getOrElse("os.name", "").toLowerCase.startsWith("windows")
@@ -120,8 +115,6 @@ object LinkDriver:
       |  --target-triple <triple>      (repeatable) cross-compile
       |  --sysroot <triple>=<dir>      --lib-addon <triple>=<dir>      --ld-path <path>
       |  --[no-]multithreading         default: on
-      |  --[no-]direct-codegen         default: on
-      |  --[no-]compact-headers        default: on (off when targeting Windows)
       |  --[no-]incremental-compilation  default: on
       |  --no-opt                      disable the optimizer
       |  --embed-resources   --gc-stw-sweep   --heap-histogram   --debug-info   --long-running
@@ -162,10 +155,6 @@ object LinkDriver:
         case "--embed-resources" => o = o.copy(embedResources = true)
         case "--multithreading" => o = o.copy(multithreading = true)
         case "--no-multithreading" => o = o.copy(multithreading = false)
-        case "--direct-codegen" => o = o.copy(directCodegen = Some(true))
-        case "--no-direct-codegen" => o = o.copy(directCodegen = Some(false))
-        case "--compact-headers" => o = o.copy(compactHeaders = Some(true))
-        case "--no-compact-headers" => o = o.copy(compactHeaders = Some(false))
         case "--gc-stw-sweep" => o = o.copy(gcStwSweep = true)
         case "--heap-histogram" => o = o.copy(heapHistogram = true)
         case "--debug-info" => o = o.copy(debugInfo = true)
@@ -250,12 +239,8 @@ object LinkDriver:
           .withBuildTarget(target)
           .withEmbedResources(opts.embedResources)
           .withMultithreading(if opts.multithreading then Some(true) else None)
-          .withLLVMDirectCodeGen(opts.directCodegen.getOrElse(true))
-          .withCompactHeaders(opts.compactHeaders.getOrElse(!windowsTarget(opts)))
           .withGCStwSweep(opts.gcStwSweep)
-          // DirectCodeGen has its own (scoped) DIBuilder-based debug-info
-          // support (Phase 3), so the flag has the same effect regardless of
-          // the direct-codegen setting. Opt-in (`--debug-info`): off by default.
+          // Opt-in (`--debug-info`): off by default.
           .withSourceLevelDebuggingConfig(
             if opts.debugInfo then SourceLevelDebuggingConfig.enabled else SourceLevelDebuggingConfig.disabled
           )
@@ -465,14 +450,11 @@ object LinkDriver:
           // both Mac architectures.
           else if needsLld then "-fuse-ld=lld" :: opts.ldPath.map(p => s"--ld-path=$p").toList
           else Nil
-        // The same deployment target for the object files LLVM writes directly: an unversioned darwin
-        // triple leaves out their platform load command (LC_BUILD_VERSION), and Apple's ld then warns
-        // "no platform load command found ... assuming: macOS" once per object file.
-        // DirectCodeGen only initializes LLVM's X86 and AArch64 targets: the others go through .ll + clang
-        val directCodegenArch = Set("x86_64", "aarch64", "arm64")(t.takeWhile(_ != '-'))
+        // A versioned darwin triple: an unversioned one leaves out the platform load command
+        // (LC_BUILD_VERSION) of the object files, and Apple's ld then warns "no platform load
+        // command found ... assuming: macOS" once per object file.
         withDir.withCompilerConfig(
           _.withTargetTriple(Some(llvmTriple))
-            .withLLVMDirectCodeGen(directCodegenArch && opts.directCodegen.getOrElse(true))
             .withLinkingOptions(linkFlags ++ lld ++ opts.linking)
             .withCompileOptions(compileFlags ++ opts.compile)
             .withCppOptions(cDefines ++ cppFlags ++ genericInclude ++ opts.cppCompile)
@@ -548,7 +530,7 @@ object LinkDriver:
       val include = sysroot.resolve("include")
       // What cosmocc compiles with: on aarch64 x18 (the platform register of macOS and Windows) and x28 (Cosmopolitan's
       // TLS register) are never allocated; on x86_64 no red zone (cosmocc allows one only in its Linux-only mode);
-      // frame pointers, for its backtraces; non-PIC code, one static image. DirectCodeGen honors these flags too.
+      // frame pointers, for its backtraces; non-PIC code, one static image.
       val (codegenFlags, cArchFlags, script, pageSize, crt) = arch match
         case "x86_64" =>
           // ape.lds plus Scala Native's own data sections, .eh_frame_hdr moved: see SysrootBuild.buildCosmo
@@ -568,7 +550,6 @@ object LinkDriver:
         "-Wl,-z,max-page-size=16384", s"-L$lib") ++ crt.map(_.toString) :+ "-lcosmo"
       config.withBaseDir(dir).withCompilerConfig(
         _.withTargetTriple(Some(s"$arch-unknown-cosmo"))
-          .withLLVMDirectCodeGen(opts.directCodegen.getOrElse(true))
           .withCompileOptions(List("-fno-pic", "-fno-omit-frame-pointer") ++ codegenFlags ++ opts.compile)
           .withCOptions(cFlags ++ opts.cCompile ++ (if opts.heapHistogram then Seq("-DSCALINO_HEAP_HISTOGRAM") else Seq.empty))
           .withCppOptions(List("-isystem", include.resolve("third_party/libcxx").toString) ++ cFlags ++ opts.cppCompile)

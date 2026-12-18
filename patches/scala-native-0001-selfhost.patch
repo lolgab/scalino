@@ -37,7 +37,7 @@ index 93d8184e3..f6fe130de 100644
        val generatedCaseInsensitiveNames =
          generatedDefns.collect {
 diff --git a/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/NirGenExpr.scala b/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/NirGenExpr.scala
-index e46659116..d308b5061 100644
+index e00edc063..a48621bd5 100644
 --- a/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/NirGenExpr.scala
 +++ b/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/NirGenExpr.scala
 @@ -3,6 +3,7 @@ package nscplugin
@@ -46,8 +46,8 @@ index e46659116..d308b5061 100644
  import dotty.tools.backend.ScalaPrimitivesOps._
 +import dotty.tools.dotc.core.SymExtensions.symExtensions
  import dotty.tools.dotc.ast.desugar
- import dotty.tools.dotc.util.Property
  import dotty.tools.dotc.util.Spans.*
+ import dotty.tools.dotc.util.{Property, SrcPos}
 diff --git a/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/NirGenName.scala b/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/NirGenName.scala
 index 074d41eb6..884d22c4a 100644
 --- a/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/NirGenName.scala

@@ -43,7 +43,7 @@ jobs:
       # Link scalino-dotc/scalino-lsp/the CLI with LinkDriver on a JVM instead
       # of the native scalino-linkdriver (build/link-lib.sh): a third of the
       # time and far less memory, which is what makes the 7GB macos-arm64 runner
-      # work. The JVM link has its own PGO profiles (pgo/*.jvm.*, docs/pgo.md).
+      # work. It uses the same PGO profiles as a native link (docs/pgo.md).
       SCALINO_JVM_LINK: '1'
     strategy:
       fail-fast: false

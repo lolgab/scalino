@@ -41,8 +41,6 @@ cross_link() {
   local name="$1" cp="$2" main="$3"; shift 3
   local dir="$CROSS_WORK/$name"
   rm -rf "$dir"; mkdir -p "$dir"
-  # Windows has no direct LLVM-C codegen yet (textual IR through clang), which is also what
-  # the linkdriver defaults to for a Windows target.
   LINK_ENV=()
   linkdriver_run "$cp" "$(to_native_path "$dir")" "$main" \
     --target-triple "$TRIPLE" --sysroot "$TRIPLE=$SYSROOT" --ld-path "$LLD" \
@@ -68,35 +66,6 @@ fi
 
 if wants linkdriver; then
   echo "== cross-linking scalino-linkdriver for $TRIPLE =="
-  # The linkdriver embeds the direct LLVM-C codegen's bindings, so the link needs LLVM's static libraries:
-  # MSYS2's llvm package for the target, as the Linux/macOS linkdriver links the system's (04-build-scalino-linkdriver.sh).
-  ARCH="${TRIPLE%%-*}"
-  ARCH_UC="$(echo "$ARCH" | tr '[:lower:]' '[:upper:]')"
-  MSYS2_ENV="clang64"; [[ "$ARCH" == aarch64 ]] && MSYS2_ENV="clangarm64"
-  MSYS2_DIR="$CROSS_WORK/msys2"
-  mkdir -p "$MSYS2_DIR/lib"
-  msys2_fetch() { # <package name> <version> <sha256>: extracts the static libraries and licences into $MSYS2_DIR
-    local pkg="mingw-w64-clang-$ARCH-$1-$2-any.pkg.tar.zst" file
-    file="$MSYS2_DIR/$pkg"
-    if [[ ! -f "$file" ]]; then
-      curl -fsSL -o "$file.part" "https://repo.msys2.org/mingw/$MSYS2_ENV/$pkg"
-      mv "$file.part" "$file"
-    fi
-    echo "$3  $file" | shasum -a 256 -c - >&2
-    # only the static archives: a .dll.a import library next to them would win a -l lookup;
-    # no directory entries either, GNU tar would then report the files below them as not found
-    tar -tf "$file" | grep -E "^$MSYS2_ENV/(lib/lib($1|LLVM).*[^.]\.a|lib/libzstd\.a|share/licenses/.*)$" | grep -v -e '\.dll\.a$' -e '/$' > "$file.members" || true
-    tar -xf "$file" -C "$MSYS2_DIR" -T "$file.members"
-  }
-  v="LLVM_MSYS2_${ARCH_UC}_SHA256"; msys2_fetch llvm "$LLVM_MSYS2_VERSION" "${!v}"
-  v="ZSTD_MSYS2_${ARCH_UC}_SHA256"; msys2_fetch zstd "$ZSTD_MSYS2_VERSION" "${!v}"
-  LLVM_LIBDIR="$MSYS2_DIR/$MSYS2_ENV/lib"
-  # the component archives reference each other circularly: one group, in no particular order
-  LLVM_LINK_OPTS=(--linking "-L$(to_native_path "$LLVM_LIBDIR")" --linking -Wl,--start-group)
-  for a in "$LLVM_LIBDIR"/libLLVM*.a; do b="$(basename "$a" .a)"; LLVM_LINK_OPTS+=(--linking "-l${b#lib}"); done
-  # what `llvm-config --system-libs` lists for mingw, plus the static zstd (the sysroot has the static zlib)
-  LLVM_LINK_OPTS+=(--linking -Wl,--end-group --linking -lzstd)
-  for l in psapi shell32 ole32 uuid advapi32 ws2_32 ntdll; do LLVM_LINK_OPTS+=(--linking "-l$l"); done
   # Compiled again, with the native dotc, so the Windows build has the current LinkDriver.scala.
   DRIVER_CLASSES="$CROSS_WORK/driver-classes"
   rm -rf "$DRIVER_CLASSES"; mkdir -p "$DRIVER_CLASSES"
@@ -104,7 +73,7 @@ if wants linkdriver; then
     -Xplugin:"$(cat "$WORK/nscplugin.jar.txt")" -Xplugin-require:scalanative \
     -classpath "$(cat "$WORK/tools-patched-javalib.cp")" -d "$DRIVER_CLASSES" "$ROOT/src/LinkDriver.scala"
   cross_link linkdriver "$(to_native_path "$DRIVER_CLASSES")$CP_SEP$(cat "$WORK/tools-patched-javalib.cp")" \
-    LinkDriver --mode "$MODE" --multithreading --no-incremental-compilation "${LLVM_LINK_OPTS[@]}"
+    LinkDriver --mode "$MODE" --multithreading --no-incremental-compilation
 fi
 
 if wants jslink; then

@@ -592,8 +592,6 @@ object ScalinoCli:
     nativeTarget: Option[String],
     nativeEmbedResources: Option[Boolean],
     nativeMultithreading: Option[Boolean],
-    nativeDirectCodegen: Option[Boolean],
-    nativeCompactHeaders: Option[Boolean],
     nativeGcStwSweep: Option[Boolean],
     nativeHeapHistogram: Option[Boolean],
     nativeDebugInfo: Option[Boolean],
@@ -663,7 +661,7 @@ object ScalinoCli:
     "platform", "platforms", "target.platform", "jsModuleKind", "jsMode", "jsEmitSourceMaps", "jsClient", "jsClientOut", "shared",
     "jsNoOpt", "jsCheckIr", "jsHeader", "jsEsVersionStr", "jsModuleSplitStyleStr", "jsSmallModuleForPackage", "jsAvoidClasses", "jsAvoidLetsAndConsts", "jsAllowBigIntsForLongs",
     "jsEmitWasm", "postLink", "runEnv", "dependsOn",
-    "nativeEmbedResources", "nativeMultithreading", "nativeDirectCodegen", "nativeCompactHeaders", "nativeGcStwSweep", "nativeHeapHistogram", "nativeDebugInfo", "nativeOptimize",
+    "nativeEmbedResources", "nativeMultithreading", "nativeGcStwSweep", "nativeHeapHistogram", "nativeDebugInfo", "nativeOptimize",
     // `scalino package --format ...` metadata -- see cli/Packaging.scala
     "packageName", "packageVersion", "packageDescription", "packageMaintainer", "packageLicense",
     "packageHomepage", "packageDep", "packageDeps", "packageFile", "packageFiles",
@@ -754,8 +752,6 @@ object ScalinoCli:
     var nativePkgConfig = List.empty[String]
     var nativeEmbedResources = Option.empty[Boolean]
     var nativeMultithreading = Option.empty[Boolean]
-    var nativeDirectCodegen = Option.empty[Boolean]
-    var nativeCompactHeaders = Option.empty[Boolean]
     var nativeGcStwSweep = Option.empty[Boolean]
     var nativeHeapHistogram = Option.empty[Boolean]
     var nativeDebugInfo = Option.empty[Boolean]
@@ -861,8 +857,6 @@ object ScalinoCli:
         directiveValues(line, "dependsOn").foreach(vs => dependsOn = dependsOn ++ vs.map(v => directivePath(src, v).toString))
         directiveBool(line, "nativeEmbedResources").foreach(v => nativeEmbedResources = Some(v))
         directiveBool(line, "nativeMultithreading").foreach(v => nativeMultithreading = Some(v))
-        directiveBool(line, "nativeDirectCodegen").foreach(v => nativeDirectCodegen = Some(v))
-        directiveBool(line, "nativeCompactHeaders").foreach(v => nativeCompactHeaders = Some(v))
         directiveBool(line, "nativeGcStwSweep").foreach(v => nativeGcStwSweep = Some(v))
         directiveBool(line, "nativeHeapHistogram").foreach(v => nativeHeapHistogram = Some(v))
         directiveBool(line, "nativeDebugInfo").foreach(v => nativeDebugInfo = Some(v))
@@ -873,7 +867,7 @@ object ScalinoCli:
       deps.distinct, compileOnlyDeps.distinct, testDeps.distinct, scalaVersion, mainClass, options, testFramework,
       nativeMode, nativeGc, nativeLto, nativeClang, nativeClangPP,
       nativeLinking, nativeCompile, nativeCCompile, nativeCppCompile, nativePrune,
-      nativeTarget, nativeEmbedResources, nativeMultithreading, nativeDirectCodegen, nativeCompactHeaders, nativeGcStwSweep, nativeHeapHistogram, nativeDebugInfo, nativeOptimize,
+      nativeTarget, nativeEmbedResources, nativeMultithreading, nativeGcStwSweep, nativeHeapHistogram, nativeDebugInfo, nativeOptimize,
       jars.distinct, testOptions, resourceDirs.distinct, repositories.distinct, pkg,
       nativeTargetTriples, nativeSysroots, nativePkgConfig,
       platform, jsModuleKind, jsMode, jsSourceMaps, jsClients.distinct, shared.distinct,
@@ -2568,8 +2562,6 @@ object ScalinoCli:
     ldPath: Option[String] = None,
     embedResources: Boolean = false,
     multithreading: Boolean = true,
-    directCodegen: Boolean = true,
-    compactHeaders: Boolean = true,
     gcStwSweep: Boolean = false,
     heapHistogram: Boolean = false,
     debugInfo: Boolean = false,
@@ -2601,11 +2593,7 @@ object ScalinoCli:
       out.trim.split("\\s+").toList.filter(_.nonEmpty)
 
   def resolveNativeOpts(directives: Directives, o: RunOpts): NativeOpts =
-    // Windows is gated on the target when cross-compiling, else on the host.
     val triples = targetTriplesOf(directives, o)
-    val windowsTarget =
-      if triples.nonEmpty then triples.exists(t => t.contains("windows") || t.contains("mingw"))
-      else sys.props.getOrElse("os.name", "").toLowerCase.startsWith("windows")
     // An explicit `--native-*` flag wins over the same setting's `//> using` directive (scala-cli's precedence).
     val pkgModules = (directives.nativePkgConfig ++ o.cliNativePkgConfig).distinct
     NativeOpts(
@@ -2618,21 +2606,8 @@ object ScalinoCli:
       targetTriples = triples,
       sysroots = directives.nativeSysroots ++ o.cliNativeSysroots,
       embedResources = directives.nativeEmbedResources.getOrElse(false) || o.cliEmbedResources,
-      // Default-on, same opt-out shape as directCodegen above.
+      // Default-on: `--native-multithreading=false` or the directive opts out.
       multithreading = o.cliNativeMultithreading.orElse(directives.nativeMultithreading).getOrElse(true),
-      // Default-on everywhere, Windows (gnu ABI) included; `--native-direct-codegen=false` or the
-      // directive opts out.
-      directCodegen = o.cliNativeDirectCodegen
-        .orElse(directives.nativeDirectCodegen)
-        .getOrElse(true),
-      // Default-on everywhere except Windows (untested there), with an explicit
-      // opt-out via the directive or `--native-compact-headers=false`. Only
-      // takes effect for 64-bit targets linked with the immix GC (see
-      // NativeConfig.compactHeadersEnabled), anything else silently falls back
-      // to regular object headers.
-      compactHeaders = o.cliNativeCompactHeaders
-        .orElse(directives.nativeCompactHeaders)
-        .getOrElse(!windowsTarget),
       // Opt-in, commix GC only: see NativeConfig.gcStwSweep.
       gcStwSweep = directives.nativeGcStwSweep.getOrElse(false) || o.cliNativeGcStwSweep,
       // Opt-in: gates SCALINO_HEAP_HISTOGRAM at C compile time (LinkDriver.scala's withCOptions);
@@ -2641,7 +2616,7 @@ object ScalinoCli:
       // Opt-in: source-level debug info (DWARF line/variable info) makes every
       // binary noticeably bigger and slower to link, so it is only emitted on request.
       debugInfo = o.cliNativeDebugInfo.orElse(directives.nativeDebugInfo).getOrElse(false),
-      // Default-on, same opt-out shape as multithreading/directCodegen above.
+      // Default-on, same opt-out shape as multithreading above.
       optimize = o.cliNativeOptimize.orElse(directives.nativeOptimize).getOrElse(true),
       linking = directives.nativeLinking ++ o.cliNativeLinking ++ pkgConfig("--libs", pkgModules),
       compile = directives.nativeCompile ++ o.cliNativeCompile ++ pkgConfig("--cflags", pkgModules),
@@ -2883,8 +2858,6 @@ object ScalinoCli:
       (if nativeOpts.embedResources then List("--embed-resources") else Nil) ++
       (if nativeOpts.multithreading then List("--multithreading") else List("--no-multithreading")) ++
       (if incremental then List("--incremental-compilation") else List("--no-incremental-compilation")) ++
-      (if nativeOpts.directCodegen then List("--direct-codegen") else List("--no-direct-codegen")) ++
-      (if nativeOpts.compactHeaders then List("--compact-headers") else List("--no-compact-headers")) ++
       (if nativeOpts.gcStwSweep then List("--gc-stw-sweep") else Nil) ++
       (if nativeOpts.heapHistogram then List("--heap-histogram") else Nil) ++
       (if nativeOpts.debugInfo then List("--debug-info") else Nil) ++
@@ -3938,18 +3911,6 @@ object ScalinoCli:
        |  --embed-resources          embed resources into the binary (readable via the Java resources API)
        |  --native-multithreading[=true|false]  Scala Native multithreading support
        |                                        (on by default; pass =false to opt out)
-       |  --native-direct-codegen[=true|false]  skip .ll text + per-file clang,
-       |                                        building object files straight from libLLVM's C
-       |                                        API (on by default, except on Windows; needs the
-       |                                        toolchain itself running as compiled Scala Native
-       |                                        code with a discoverable libLLVM, else it's a
-       |                                        silent no-op; pass =false to opt out)
-       |  --native-compact-headers[=true|false]  4 byte object headers (where the class
-       |                                        info is, and lock bits) instead of 16 bytes:
-       |                                        less memory for every object and array (on
-       |                                        by default, except on Windows; only for
-       |                                        64-bit targets with the immix GC; pass =false
-       |                                        to opt out)
        |  --native-gc-stw-sweep      commix GC only: keep mutators paused through the
        |                             parallel sweep too, instead of resuming them once
        |                             marking finishes (off by default; throughput over
@@ -4026,8 +3987,6 @@ object ScalinoCli:
        |  //> using nativeSysroot aarch64-unknown-linux-musl=/path/to/sysroot
        |  //> using nativeEmbedResources true
        |  //> using nativeMultithreading false   (on by default)
-       |  //> using nativeDirectCodegen false   (on by default except on Windows)
-       |  //> using nativeCompactHeaders false   (on by default except on Windows)
        |  //> using nativeGcStwSweep true   (commix GC only; off by default)
        |  //> using nativeHeapHistogram true   (live-heap histogram GC debug dump; off by default, adds ~7.5MB to binary)
        |  //> using nativeDebugInfo true   (source-level debug info; off by default)
@@ -4475,8 +4434,6 @@ object ScalinoCli:
     cliNativePrune: List[String] = Nil,
     cliEmbedResources: Boolean = false,
     cliNativeMultithreading: Option[Boolean] = None,
-    cliNativeDirectCodegen: Option[Boolean] = None,
-    cliNativeCompactHeaders: Option[Boolean] = None,
     cliNativeGcStwSweep: Boolean = false,
     cliNativeHeapHistogram: Boolean = false,
     cliNativeDebugInfo: Option[Boolean] = None,
@@ -4611,18 +4568,6 @@ object ScalinoCli:
           if (v != "true" && v != "false")
             die(s"--native-multithreading=$v: expected true or false")
           o = o.copy(cliNativeMultithreading = Some(v == "true"))
-        case "--native-direct-codegen" => o = o.copy(cliNativeDirectCodegen = Some(true))
-        case f if f.startsWith("--native-direct-codegen=") =>
-          val v = f.drop("--native-direct-codegen=".length)
-          if (v != "true" && v != "false")
-            die(s"--native-direct-codegen=$v: expected true or false")
-          o = o.copy(cliNativeDirectCodegen = Some(v == "true"))
-        case "--native-compact-headers" => o = o.copy(cliNativeCompactHeaders = Some(true))
-        case f if f.startsWith("--native-compact-headers=") =>
-          val v = f.drop("--native-compact-headers=".length)
-          if (v != "true" && v != "false")
-            die(s"--native-compact-headers=$v: expected true or false")
-          o = o.copy(cliNativeCompactHeaders = Some(v == "true"))
         case "--native-gc-stw-sweep" => o = o.copy(cliNativeGcStwSweep = true)
         case "--native-heap-histogram" => o = o.copy(cliNativeHeapHistogram = true)
         case "--native-debug-info" => o = o.copy(cliNativeDebugInfo = Some(true))
@@ -5282,7 +5227,7 @@ object ScalinoCli:
     "--color --test-framework --test-only --coverage --coverage-report --coverage-dir --coverage-fail-under --coverage-fail-under-branches --coverage-fail-under-file --no-incremental --no-daemon --offline --interpret --repl-init-script --repl-quit-after-init --native-mode --native-gc --native-lto " +
     "--native-target-triple --native-sysroot --native-clang --native-clangpp --native-linking --post-link --run-env --native-compile --native-c-compile " +
     "--native-cpp-compile --native-pkg-config --native-prune --native-target --embed-resources --native-multithreading " +
-    "--native-direct-codegen --native-compact-headers --native-gc-stw-sweep --native-heap-histogram --native-debug-info --native-optimize " +
+    "--native-gc-stw-sweep --native-heap-histogram --native-debug-info --native-optimize " +
     "--js --native --platform --js-mode --js-client-out --js-module-kind --js-emit-source-maps --js-no-opt --js-check-ir --js-header --js-es-version --js-module-split-style --js-small-module-for-package " +
     "--js-avoid-classes --js-avoid-lets-and-consts --js-allow-big-ints-for-longs --js-emit-wasm --js-runtime " +
     "--formats --package-name --package-version " +

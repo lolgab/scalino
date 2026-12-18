@@ -1,0 +1,54 @@
+diff --git a/docs/contrib/gc-safepoint-trampoline.md b/docs/contrib/gc-safepoint-trampoline.md
+index fb0987db0..fc332dad2 100644
+--- a/docs/contrib/gc-safepoint-trampoline.md
++++ b/docs/contrib/gc-safepoint-trampoline.md
+@@ -24,18 +24,26 @@ Scala Native follows the same *idea* on POSIX (with its own `ucontext` + assembl
+ 
+ ### x86_64: red zone, scratch registers and stack alignment
+ 
+-The interrupted code can be a leaf function that keeps live spills in the 128-byte SysV **red zone** below `%rsp`, with any register (`%r10`/`%r11` included) holding a live value. So on x86_64 the redirect does not simply replace the PC:
++The interrupted code can be anywhere a poll sits, including a leaf function that keeps live spills in the 128-byte SysV **red zone** below `%rsp`, with any register (`%r10`/`%r11` included) holding a live value. So on x86_64 the redirect does not simply replace the PC:
+ 
+ - `prepare_redirect` emulates a `call` that **skips the red zone**: it lowers `%rsp` by `128 + 8`, reserving the return slot, and then points `%rip` at the trampoline.
+-- The handler must **not write** the return slot: the kernel places the signal frame directly below the red zone, and on Darwin that slot is `ucontext->uc_mcontext`, which `sigreturn` reads back (#5393). The trampoline writes it after `Synchronizer_yield()`, from `scalanative_gc_safepoint_load_resume_pc`, as the aarch64 trampoline does.
++- The handler must **not write** the return slot: the kernel places the signal frame directly below the red zone, and on Darwin that slot is `ucontext->uc_mcontext`, which `sigreturn` reads back (#5393). The trampoline writes it after `Synchronizer_yield()`, from `scalanative_gc_safepoint_load_resume_pc`.
+ - The trampoline returns with **`ret $128`**: it pops the interrupted `%rip` and drops the red-zone skip in one instruction, so resuming needs **no scratch register**. `rflags` are saved and restored with `pushfq`/`popfq`.
+ - Before calling C, the trampoline aligns `%rsp` to 16 bytes; `%rbp` carries the unaligned value across the call.
+ 
+-### aarch64: SIMD registers and x16
++### aarch64: resume through `sigreturn`
+ 
+-A poll is not a call, so the trampoline saves all of **Q0–Q31**, **X0–X30**, **NZCV** and **FPSR**. It resumes with `br x16`, so the code generator emits aarch64 polls as inline asm that declares **x16 as clobbered**. The poll loads into x16 as well: LLDB takes a load into `xzr` for one into `sp` and then unwinds the rest of the function from a wrong frame.
++The aarch64 trampoline cannot restore registers and then branch to the interrupted PC: there is no register-free indirect branch, and compiled code keeps live values in `x16`, `x17` and `x30` (a `br x16` exit corrupted `x16`), nor does LLVM avoid the 128-byte red zone below `sp` in leaf functions. So:
+ 
+-Darwin gives leaf functions a 128-byte **red zone** below `sp`, as SysV does on x86_64. There `prepare_redirect` lowers `sp` by 128 before the trampoline builds its frame, and the trampoline adds it back before `br x16`.
++- `prepare_redirect` copies the whole interrupted machine context (`uc_mcontext`: x0-x30, sp, pc, nzcv, all vector registers) onto the thread's own stack below the red zone and points `sp` at that copy. The copy also keeps the interrupted registers visible to the GC's conservative stack scan.
++- The trampoline only calls `Synchronizer_yield()` and executes `brk`.
++- The `SIGTRAP` handler in `SafepointPollTrampoline.c` (installed by a constructor; a `brk` that is not the trampoline's is passed to the previous handler) copies the saved context over its own signal context and returns, so the kernel's `sigreturn` restores every register exactly. `safepointResumePc` is recorded but unused on aarch64.
++
++### aarch64: saved state
++
++The copy of `uc_mcontext` holds every general purpose register, `sp`, `pc`, NZCV and the whole vector state (Q0–Q31, FPSR, FPCR), so the trampoline saves nothing itself and the interrupted code may keep live values in any register, `x16`/`x17`/`x30` included. Darwin gives leaf functions a 128-byte **red zone** below `sp`, as SysV does on x86_64: the copy is placed below it.
++
++The code generator still emits aarch64 polls as inline asm that loads into, and declares as clobbered, **x16**: LLDB takes a load into `xzr` for one into `sp` and then unwinds the rest of the function from a wrong frame.
+ 
+ Windows uses the **vectored exception** path and still runs `Synchronizer_yield()` from the filter (no `ucontext`); the trampoline header stubs `prepare_redirect` to a no-op there.
+ 
+@@ -46,7 +54,7 @@ Windows uses the **vectored exception** path and still runs `Synchronizer_yield(
+ | `gc/shared/SafepointPollTrampoline.h` | Public C API between synchronizer and trampoline |
+ | `gc/shared/SafepointPollTrampoline.c` | `ucontext` PC get/set, `prepare_redirect`, small C helpers for the asm |
+ | `gc/shared/SafepointPollTrampoline-x86_64.S` | Trampoline: XMM0–15 + GPRs + rflags, then yield, `ret $128` |
+-| `gc/shared/SafepointPollTrampoline-aarch64.S` | Trampoline: Q0–Q31 + X0–X30 + NZCV/FPSR, then yield, resume via x16 |
++| `gc/shared/SafepointPollTrampoline-aarch64.S` | Trampoline: yield, then `brk`; the `SIGTRAP` handler resumes through `sigreturn` |
+ | `gc/immix/Synchronizer.c`, `gc/commix/Synchronizer.c` | Install trap handler; call `prepare_redirect` or fall back to in-handler yield |
+ 
+ ## Platform support
+@@ -58,7 +66,7 @@ Windows uses the **vectored exception** path and still runs `Synchronizer_yield(
+ ## Limitations and future work
+ 
+ - **x86_64:** The trampoline saves **XMM0–15** (128-bit lanes). It does **not** save **YMM/ZMM** upper lanes, **MXCSR**, or x87 state. Poll sites that rely on wider AVX across the fault are theoretically at risk; extending the frame would follow the same pattern.
+-- **aarch64:** **Q0–Q31** (128-bit), NZCV and FPSR are saved. SVE `Z`/`P` registers beyond 128 bits and FPCR are not; generated code does not use SVE unless targeted explicitly, and FPCR is preserved by the C code we call.
++- **aarch64:** the state restored is what the kernel puts in `uc_mcontext`; SVE `Z`/`P` registers beyond 128 bits are not in the copy. Generated code does not use SVE unless targeted explicitly.
+ - **Other Unixes** (e.g. *BSD) may need extra `ucontext` field mappings to enable redirect; until then they use the in-handler fallback.
+ 
+ ## Related user-facing behavior

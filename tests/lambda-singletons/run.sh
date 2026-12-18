@@ -104,9 +104,6 @@ for mode in debug release-fast; do
   "$SCALINO" package Main.scala -o main -q --native-mode "$mode" || fail "$mode: package"
   check "$mode" "$shared"
 done
-echo "== regular headers"
-"$SCALINO" package Main.scala -o main -q --native-mode release-fast --native-compact-headers=false || fail "regular headers: package"
-check "regular headers" "$shared"
 echo "== SCALANATIVE_LAMBDA_SINGLETONS=0"
 SCALANATIVE_LAMBDA_SINGLETONS=0 "$SCALINO" package Main.scala -o main -q --native-mode release-fast || fail "off: package"
 check "off" "$distinct" --expect-distinct

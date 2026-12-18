@@ -1,0 +1,358 @@
+diff --git a/clib/src/main/resources/scala-native/stdatomic.c b/clib/src/main/resources/scala-native/stdatomic.c
+index c784b1f7a..65537f341 100644
+--- a/clib/src/main/resources/scala-native/stdatomic.c
++++ b/clib/src/main/resources/scala-native/stdatomic.c
+@@ -267,17 +267,22 @@ unsigned long long scalanative_atomic_fetch_or_explicit_ullong(_Atomic(unsigned
+ unsigned long long scalanative_atomic_fetch_xor_ullong(_Atomic(unsigned long long)* atm, unsigned long long val) { return atomic_fetch_xor(atm, val);}
+ unsigned long long scalanative_atomic_fetch_xor_explicit_ullong(_Atomic(unsigned long long)* atm, unsigned long long val, memory_order memoryOrder) { return atomic_fetch_xor_explicit(atm, val, memoryOrder);}
+ 
++// Pointer-sized atomics also store object references (stdatomic.AtomicRef,
++// atomic_ptr[T]), which the code generator does not see: dirty the card of
++// the written address for the generational collector (a no-op with others).
++// A spurious card on a non-reference store only costs a scan.
++void scalanative_GC_write_barrier(void *addr);
+ void scalanative_atomic_init_intptr(_Atomic(intptr_t)* atm, intptr_t init_value) { atomic_init(atm, init_value);}
+ intptr_t scalanative_atomic_load_intptr(_Atomic(intptr_t)* atm) { return atomic_load(atm);}
+ intptr_t scalanative_atomic_load_explicit_intptr(_Atomic(intptr_t)* atm, memory_order memoryOrder) { return atomic_load_explicit(atm, memoryOrder);}
+-void scalanative_atomic_store_intptr(_Atomic(intptr_t)* atm, intptr_t val) {atomic_store(atm, val);}
+-void scalanative_atomic_store_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t val, memory_order memoryOrder) { atomic_store_explicit(atm, val, memoryOrder);}
+-intptr_t scalanative_atomic_exchange_intptr(_Atomic(intptr_t)* atm, intptr_t val) { return atomic_exchange(atm, val);}
+-intptr_t scalanative_atomic_exchange_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t val, memory_order memoryOrder) { return atomic_exchange_explicit(atm, val, memoryOrder);}
+-bool scalanative_atomic_compare_exchange_strong_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired) { return atomic_compare_exchange_strong(atm, expected, desired);}
+-bool scalanative_atomic_compare_exchange_strong_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired, memory_order onSucc, memory_order onFail) { return atomic_compare_exchange_strong_explicit(atm, expected, desired, onSucc, scalanative_atomic_cas_failure_order(onFail));}
+-bool scalanative_atomic_compare_exchange_weak_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired) { return atomic_compare_exchange_weak(atm, expected, desired);}
+-bool scalanative_atomic_compare_exchange_weak_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired, memory_order onSucc, memory_order onFail) { return atomic_compare_exchange_weak_explicit(atm, expected, desired, onSucc, scalanative_atomic_cas_failure_order(onFail));}
++void scalanative_atomic_store_intptr(_Atomic(intptr_t)* atm, intptr_t val) {atomic_store(atm, val); scalanative_GC_write_barrier((void*)atm);}
++void scalanative_atomic_store_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t val, memory_order memoryOrder) { atomic_store_explicit(atm, val, memoryOrder); scalanative_GC_write_barrier((void*)atm);}
++intptr_t scalanative_atomic_exchange_intptr(_Atomic(intptr_t)* atm, intptr_t val) { intptr_t old = atomic_exchange(atm, val); scalanative_GC_write_barrier((void*)atm); return old;}
++intptr_t scalanative_atomic_exchange_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t val, memory_order memoryOrder) { intptr_t old = atomic_exchange_explicit(atm, val, memoryOrder); scalanative_GC_write_barrier((void*)atm); return old;}
++bool scalanative_atomic_compare_exchange_strong_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired) { bool ok = atomic_compare_exchange_strong(atm, expected, desired); if (ok) scalanative_GC_write_barrier((void*)atm); return ok;}
++bool scalanative_atomic_compare_exchange_strong_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired, memory_order onSucc, memory_order onFail) { bool ok = atomic_compare_exchange_strong_explicit(atm, expected, desired, onSucc, scalanative_atomic_cas_failure_order(onFail)); if (ok) scalanative_GC_write_barrier((void*)atm); return ok;}
++bool scalanative_atomic_compare_exchange_weak_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired) { bool ok = atomic_compare_exchange_weak(atm, expected, desired); if (ok) scalanative_GC_write_barrier((void*)atm); return ok;}
++bool scalanative_atomic_compare_exchange_weak_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t* expected, intptr_t desired, memory_order onSucc, memory_order onFail) { bool ok = atomic_compare_exchange_weak_explicit(atm, expected, desired, onSucc, scalanative_atomic_cas_failure_order(onFail)); if (ok) scalanative_GC_write_barrier((void*)atm); return ok;}
+ intptr_t scalanative_atomic_fetch_add_intptr(_Atomic(intptr_t)* atm, intptr_t val) { return atomic_fetch_add(atm, val);}
+ intptr_t scalanative_atomic_fetch_add_explicit_intptr(_Atomic(intptr_t)* atm, intptr_t val, memory_order memoryOrder) { return atomic_fetch_add_explicit(atm, val, memoryOrder);}
+ intptr_t scalanative_atomic_fetch_sub_intptr(_Atomic(intptr_t)* atm, intptr_t val) { return atomic_fetch_sub(atm, val);}
+diff --git a/posixlib/src/main/resources/scala-native/fcntl.c b/posixlib/src/main/resources/scala-native/fcntl.c
+index 0848589cd..79fa22f6c 100644
+--- a/posixlib/src/main/resources/scala-native/fcntl.c
++++ b/posixlib/src/main/resources/scala-native/fcntl.c
+@@ -7,6 +7,12 @@
+ #endif
+ #include <fcntl.h>
+ 
++// Cosmopolitan libc (5.0+) has no F_GETOWN/F_SETOWN: Linux's values.
++#if defined(__COSMOPOLITAN__) && !defined(F_GETOWN)
++#define F_GETOWN 9
++#define F_SETOWN 8
++#endif
++
+ int scalanative_f_dupfd() { return F_DUPFD; }
+ 
+ int scalanative_f_dupfd_cloexec() { return F_DUPFD_CLOEXEC; }
+diff --git a/posixlib/src/main/resources/scala-native/glob.c b/posixlib/src/main/resources/scala-native/glob.c
+index de756053e..64bc5ce42 100644
+--- a/posixlib/src/main/resources/scala-native/glob.c
++++ b/posixlib/src/main/resources/scala-native/glob.c
+@@ -32,8 +32,9 @@ _Static_assert(offsetof(struct scalanative_glob_t, gl_offs) ==
+                    offsetof(glob_t, gl_offs),
+                "offset mismatch: glob_t gl_offs");
+ 
+-#if defined(__linux__) && !defined(__ANDROID__)
+-// gl_pathv is second element on glibc and musl, but not on Bionic.
++#if (defined(__linux__) || defined(__COSMOPOLITAN__)) && !defined(__ANDROID__)
++// gl_pathv is second element on glibc and musl (Cosmopolitan libc's is musl's),
++// but not on Bionic.
+ _Static_assert(sizeof(((struct scalanative_glob_t *)0)->gl_pathc) ==
+                    offsetof(glob_t, gl_pathv),
+                "offset mismatch: glob_t gl_pathv");
+diff --git a/posixlib/src/main/resources/scala-native/net/if.c b/posixlib/src/main/resources/scala-native/net/if.c
+index a2d15565c..ceacb747a 100644
+--- a/posixlib/src/main/resources/scala-native/net/if.c
++++ b/posixlib/src/main/resources/scala-native/net/if.c
+@@ -21,7 +21,8 @@ struct scalanative_if_nameindex {
+ #endif
+ #else
+ 
+-// struct if_nameindex
++// struct if_nameindex: none in Cosmopolitan libc (nor if_nameindex())
++#if !defined(__COSMOPOLITAN__)
+ _Static_assert(sizeof(struct scalanative_if_nameindex) <=
+                    sizeof(struct if_nameindex),
+                "Unexpected size: struct if_nameindex");
+@@ -33,8 +34,101 @@ _Static_assert(offsetof(struct scalanative_if_nameindex, if_index) ==
+ _Static_assert(offsetof(struct scalanative_if_nameindex, if_name) ==
+                    offsetof(struct if_nameindex, if_name),
+                "Unexpected offset: scalanative_if_nameindex.if_name");
++#endif // !__COSMOPOLITAN__
+ 
+ #endif // __STDC_VERSION__
++
++#if defined(__COSMOPOLITAN__)
++/* Cosmopolitan libc has no if_nameindex() family, which java.net (every socket,
++ * through Inet6Address's scope ids) links. These are built on getifaddrs(): an
++ * interface's index is its place in that list, counting from 1, not the
++ * kernel's. They agree with each other, nothing else uses the indexes here.
++ */
++#include <errno.h>
++#include <ifaddrs.h>
++#include <stdlib.h>
++#include <string.h>
++
++void if_freenameindex(struct scalanative_if_nameindex *ptr) {
++    if (ptr == NULL)
++        return;
++    for (struct scalanative_if_nameindex *p = ptr; p->if_name != NULL; p++)
++        free(p->if_name);
++    free(ptr);
++}
++
++struct scalanative_if_nameindex *if_nameindex(void) {
++    struct ifaddrs *all;
++    if (getifaddrs(&all) == -1)
++        return NULL;
++    size_t n = 0;
++    for (struct ifaddrs *a = all; a != NULL; a = a->ifa_next)
++        n++;
++    // ends with {0, NULL}
++    struct scalanative_if_nameindex *out = calloc(n + 1, sizeof *out);
++    if (out == NULL) {
++        freeifaddrs(all);
++        errno = ENOBUFS;
++        return NULL;
++    }
++    size_t k = 0;
++    for (struct ifaddrs *a = all; a != NULL; a = a->ifa_next) {
++        if (a->ifa_name == NULL)
++            continue;
++        // an interface has one entry per address
++        size_t j = 0;
++        while (j < k && strcmp(out[j].if_name, a->ifa_name) != 0)
++            j++;
++        if (j < k)
++            continue;
++        out[k].if_name = strdup(a->ifa_name);
++        if (out[k].if_name == NULL) {
++            freeifaddrs(all);
++            if_freenameindex(out);
++            errno = ENOBUFS;
++            return NULL;
++        }
++        out[k].if_index = (unsigned int)(k + 1);
++        k++;
++    }
++    freeifaddrs(all);
++    return out;
++}
++
++unsigned int if_nametoindex(const char *name) {
++    struct scalanative_if_nameindex *all = if_nameindex();
++    unsigned int index = 0;
++    if (all == NULL)
++        return 0;
++    for (struct scalanative_if_nameindex *p = all; p->if_name != NULL; p++) {
++        if (strcmp(p->if_name, name) == 0) {
++            index = p->if_index;
++            break;
++        }
++    }
++    if_freenameindex(all);
++    return index;
++}
++
++char *if_indextoname(unsigned int index, char *name) {
++    struct scalanative_if_nameindex *all = if_nameindex();
++    char *found = NULL;
++    if (all == NULL)
++        return NULL;
++    for (struct scalanative_if_nameindex *p = all; p->if_name != NULL; p++) {
++        if (p->if_index == index) {
++            strncpy(name, p->if_name, IF_NAMESIZE - 1);
++            name[IF_NAMESIZE - 1] = '\0';
++            found = name;
++            break;
++        }
++    }
++    if_freenameindex(all);
++    if (found == NULL)
++        errno = ENXIO;
++    return found;
++}
++#endif // __COSMOPOLITAN__
+ #endif
+ 
+ // Symbolic constants
+diff --git a/posixlib/src/main/resources/scala-native/pthread.c b/posixlib/src/main/resources/scala-native/pthread.c
+index afa234f46..91f22dbcb 100644
+--- a/posixlib/src/main/resources/scala-native/pthread.c
++++ b/posixlib/src/main/resources/scala-native/pthread.c
+@@ -42,6 +42,14 @@ pthread_once_t scalanative_pthread_once_init() {
+     return once_block;
+ }
+ 
++// Cosmopolitan libc has no priority protocols (nor
++// pthread_mutexattr_setprotocol): Linux's values, for completeness.
++#if defined(__COSMOPOLITAN__) && !defined(PTHREAD_PRIO_NONE)
++#define PTHREAD_PRIO_NONE 0
++#define PTHREAD_PRIO_INHERIT 1
++#define PTHREAD_PRIO_PROTECT 2
++#endif
++
+ int scalanative_pthread_prio_inherit() { return PTHREAD_PRIO_INHERIT; }
+ 
+ int scalanative_pthread_prio_none() { return PTHREAD_PRIO_NONE; }
+diff --git a/posixlib/src/main/resources/scala-native/signal.c b/posixlib/src/main/resources/scala-native/signal.c
+index f56677867..5784c077e 100644
+--- a/posixlib/src/main/resources/scala-native/signal.c
++++ b/posixlib/src/main/resources/scala-native/signal.c
+@@ -39,6 +39,13 @@
+ // some missing are deprecated or not supported
+ // others missing can be found in clib
+ 
++// Cosmopolitan libc has no sigevent (nor timer_create): Linux's values.
++#if defined(__COSMOPOLITAN__) && !defined(SIGEV_SIGNAL)
++#define SIGEV_SIGNAL 0
++#define SIGEV_NONE 1
++#define SIGEV_THREAD 2
++#endif
++
+ int scalanative_sigev_none() { return SIGEV_NONE; }
+ int scalanative_sigev_signal() { return SIGEV_SIGNAL; }
+ int scalanative_sigev_thread() { return SIGEV_THREAD; }
+diff --git a/posixlib/src/main/resources/scala-native/sys/socket.c b/posixlib/src/main/resources/scala-native/sys/socket.c
+index 713cb9ca8..43f9b2f5e 100644
+--- a/posixlib/src/main/resources/scala-native/sys/socket.c
++++ b/posixlib/src/main/resources/scala-native/sys/socket.c
+@@ -101,7 +101,7 @@ _Static_assert(sizeof(struct msghdr) == 28,
+                "Unexpected size: struct msghdr, expected 28");
+ _Static_assert(sizeof(struct msghdr) == sizeof(struct scalanative_msghdr),
+                "sizeof mismatch: OS & SN msghdr");
+-#elif defined(__linux__) // __LP64__
++#elif defined(__linux__) || defined(__COSMOPOLITAN__) // __LP64__, Linux ABI
+ // Only do a rough check, will use conversion mapping routines in C code.
+ _Static_assert(sizeof(struct msghdr) == 56,
+                "Unexpected size: struct msghdr, expected 56");
+@@ -153,7 +153,7 @@ struct scalanative_cmsghdr {
+ #if defined(__ILP32__)
+ _Static_assert(sizeof(struct cmsghdr) == 12,
+                "Unexpected size: struct cmsghdr, expected 12");
+-#elif defined(__linux__) // __LP64__
++#elif defined(__linux__) || defined(__COSMOPOLITAN__) // __LP64__, Linux ABI
+ // Only do a rough check, developer must pass OS cmsghdr in & expect same back.
+ _Static_assert(sizeof(struct cmsghdr) == 16,
+                "Unexpected size: struct msghdr, expected 16");
+@@ -337,7 +337,7 @@ long scalanative_recvmsg(int socket, void *msg, int flags) {
+ }
+ #else // unix
+ long scalanative_recvmsg(int socket, struct msghdr *msg, int flags) {
+-#if !defined(__linux__) || !defined(__LP64__)
++#if !(defined(__linux__) || defined(__COSMOPOLITAN__)) || !defined(__LP64__)
+     return recvmsg(socket, (struct msghdr *)msg, flags);
+ #else // Linux 64 bits
+     /* BEWARE: Embedded control messages are not converted!
+@@ -385,7 +385,7 @@ long scalanative_sendmsg(int socket, void *msg, int flags) {
+ }
+ #else // unix
+ long scalanative_sendmsg(int socket, struct msghdr *msg, int flags) {
+-#if !defined(__linux__) || !defined(__LP64__)
++#if !(defined(__linux__) || defined(__COSMOPOLITAN__)) || !defined(__LP64__)
+     return sendmsg(socket, (struct msghdr *)msg, flags);
+ #else // Linux 64 bits
+     /* BEWARE: Embedded control messages are not converted!
+diff --git a/posixlib/src/main/resources/scala-native/sys/stat.c b/posixlib/src/main/resources/scala-native/sys/stat.c
+index ebd927029..d2a0b6a0d 100644
+--- a/posixlib/src/main/resources/scala-native/sys/stat.c
++++ b/posixlib/src/main/resources/scala-native/sys/stat.c
+@@ -46,7 +46,8 @@ void scalanative_stat_init(struct stat *stat,
+     my_stat->st_gid = stat->st_gid;
+     my_stat->st_size = stat->st_size;
+ // see https://linux.die.net/man/2/stat
+-#if defined(__ANDROID__) || defined(_BSD_SOURCE) || defined(_SVID_SOURCE) ||   \
++#if defined(__ANDROID__) || defined(__COSMOPOLITAN__) ||                       \
++    defined(_BSD_SOURCE) || defined(_SVID_SOURCE) ||                           \
+     defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L ||                  \
+     defined(_XOPEN_SOURCE) && _XOPEN_SOURCE >= 700
+     my_stat->st_atim = stat->st_atim;
+diff --git a/posixlib/src/main/resources/scala-native/sys/wait.c b/posixlib/src/main/resources/scala-native/sys/wait.c
+index 84cdb4ffd..30bed09e0 100644
+--- a/posixlib/src/main/resources/scala-native/sys/wait.c
++++ b/posixlib/src/main/resources/scala-native/sys/wait.c
+@@ -7,6 +7,13 @@
+ 
+ // Symbolic constants, roughly in POSIX declaration order
+ 
++// Cosmopolitan libc has no waitid id types: Linux's values.
++#if defined(__COSMOPOLITAN__) && !defined(P_ALL)
++#define P_ALL 0
++#define P_PID 1
++#define P_PGID 2
++#endif
++
+ // idtype_t
+ int scalanative_c_p_all() { return P_ALL; }   // POSIX enum: idtype_t
+ int scalanative_c_p_pgid() { return P_PGID; } // POSIX enum: idtype_t
+diff --git a/posixlib/src/main/resources/scala-native/time.c b/posixlib/src/main/resources/scala-native/time.c
+index b5ba9d6d7..eab3b845f 100644
+--- a/posixlib/src/main/resources/scala-native/time.c
++++ b/posixlib/src/main/resources/scala-native/time.c
+@@ -135,7 +135,8 @@ _Static_assert(offsetof(struct scalanative_timespec, tv_nsec) ==
+ 
+ // struct itimer
+ 
+-#if !defined(__APPLE__) // no itimer on Apple
++// no itimer on Apple nor Cosmopolitan libc
++#if !defined(__APPLE__) && !defined(__COSMOPOLITAN__)
+ _Static_assert(sizeof(struct scalanative_itimerspec) ==
+                    sizeof(struct itimerspec),
+                "Unexpected size: struct itimer");
+diff --git a/posixlib/src/main/resources/scala-native/unistd.c b/posixlib/src/main/resources/scala-native/unistd.c
+index a26711bf2..11cb8feab 100644
+--- a/posixlib/src/main/resources/scala-native/unistd.c
++++ b/posixlib/src/main/resources/scala-native/unistd.c
+@@ -86,6 +86,9 @@ int scalanative_stdout_fileno() { return STDOUT_FILENO; }
+ 
+ int scalanative_stderr_fileno() { return STDERR_FILENO; }
+ 
++#if defined(__COSMOPOLITAN__)
++#include <termios.h> // where Cosmopolitan libc declares _POSIX_VDISABLE
++#endif
+ int scalanative__posix_vdisable() { return _POSIX_VDISABLE; }
+ 
+ // confstr
+diff --git a/posixlib/src/main/resources/scala-native/wordexp.c b/posixlib/src/main/resources/scala-native/wordexp.c
+index 248794c4c..f7e1f6c08 100644
+--- a/posixlib/src/main/resources/scala-native/wordexp.c
++++ b/posixlib/src/main/resources/scala-native/wordexp.c
+@@ -1,7 +1,8 @@
+ #if defined(SCALANATIVE_COMPILE_ALWAYS) || defined(__SCALANATIVE_POSIX_WORDEXP)
+ #if defined(__unix__) || defined(__unix) || defined(unix) ||                   \
+     (defined(__APPLE__) && defined(__MACH__))
+-#ifndef __OpenBSD__
++// no wordexp on OpenBSD nor Cosmopolitan libc
++#if !defined(__OpenBSD__) && !defined(__COSMOPOLITAN__)
+ 
+ #include <stddef.h>
+ #include <wordexp.h>
+@@ -45,7 +46,7 @@ _Static_assert(offsetof(struct scalanative_wordexp_t, we_offs) ==
+ #endif // Unix or Mac OS
+ 
+ // flags
+-#if !defined(__OpenBSD__)
++#if !defined(__OpenBSD__) && !defined(__COSMOPOLITAN__)
+ int scalanative_wrde_append() { return WRDE_APPEND; };
+ 
+ int scalanative_wrde_dooffs() { return WRDE_DOOFFS; };
+diff --git a/posixlib/src/main/scala/scala/scalanative/posix/glob.scala b/posixlib/src/main/scala/scala/scalanative/posix/glob.scala
+index 250a6f5d7..6139e0522 100644
+--- a/posixlib/src/main/scala/scala/scalanative/posix/glob.scala
++++ b/posixlib/src/main/scala/scala/scalanative/posix/glob.scala
+@@ -118,7 +118,8 @@ object globOps {
+ 
+   @resolvedAtLinktime
+   private def useLinuxLayout: Boolean =
+-    LinktimeInfo.isLinux && !LinktimeInfo.isAndroid
++    (LinktimeInfo.isLinux || LinktimeInfo.isCosmopolitan) &&
++      !LinktimeInfo.isAndroid // Cosmopolitan libc's glob_t is musl's
+ 
+   implicit class glob_tOps(val ptr: Ptr[glob_t]) extends AnyVal {
+     def gl_pathc: size_t = ptr._1 // Count of paths matched by pattern.

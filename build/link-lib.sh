@@ -24,8 +24,7 @@ linkdriver_run() {
     env ${LINK_ENV[@]+"${LINK_ENV[@]}"} "$JAVA" \
       -Xss64m -XX:MaxRAMPercentage="${SCALINO_LINK_RAM_PERCENT:-80}" \
       -cp "$driver_cp" \
-      LinkDriver "$cp" "$out" "$main" "$CLANG" "$CLANGPP" info \
-      --no-direct-codegen "$@"
+      LinkDriver "$cp" "$out" "$main" "$CLANG" "$CLANGPP" info "$@"
   else
     # SCALANATIVE_EVAC_ENABLE=1 (compacting GC), for this command only: linking
     # dotc-sized programs fragments the Immix heap badly; without it the link
