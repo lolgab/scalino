@@ -52,7 +52,7 @@
           # Linux: scala-native binaries are ordinary dynamically linked ELF executables (glibc,
           # not Nix's), so autoPatchelfHook rewrites interpreter/rpath instead of needing a static
           # build. macOS: the Mach-O binaries only link system libraries (libSystem, libz).
-          buildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux (with pkgs; [ stdenv.cc.cc.lib zlib zstd ]);
+          buildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux (with pkgs; [ stdenv.cc.cc.lib zlib ]);
 
           dontConfigure = true;
           dontBuild = true;
