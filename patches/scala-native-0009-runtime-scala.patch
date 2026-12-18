@@ -603,6 +603,21 @@ index 93d1c22f3..0dcdffefa 100644
    }
  
    @nospecialize @noinline private def enterSlowPath(
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/LockStack.scala b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/LockStack.scala
+index 768b26091..1d6ef6172 100644
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/LockStack.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/LockStack.scala
+@@ -18,6 +18,10 @@ import scala.scalanative.runtime.Intrinsics._
+ final class LockStack {
+   import LockStack._
+ 
++  // Found through a native thread-local (NativeThread.TLS), which an
++  // evacuating collection does not update: it must not move.
++  GC.noteIdentityHash(castObjectToRawPtr(this))
++
+   /** Number of used slots. */
+   private[monitor] var top: Int = 0
+ 
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/ObjectMonitor.scala b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/ObjectMonitor.scala
 index 15b49e7a1..c6f9d0063 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/ObjectMonitor.scala
