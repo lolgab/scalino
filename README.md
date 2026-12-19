@@ -613,9 +613,10 @@ with its time-order and left-heavy views, and to `cpu.folded`, the collapsed
 stacks `flamegraph.pl` and inferno read. `--profile-dir` puts them somewhere
 else.
 
-About a thousand times a second of CPU time, the profiler records the stack of
-every thread that is running, weighing each sample by the CPU time the thread
-used since its last one. Threads that are blocked don't show up, so this is
+Every 10 ms of CPU time a thread uses, the profiler records its stack,
+weighing the sample by the CPU time the thread used since its last one. That
+is Go's rate, 100 a second, cheap enough to leave on; for a short run that
+gives too few samples, `--profile-rate 1000` takes ten times as many. Threads that are blocked don't show up, so this is
 where the CPU goes, not where the program waits. The program is built in
 `release-fast` unless `--native-mode` says otherwise: a debug build's profile
 says little about the optimized one. Inlined methods are part of their
@@ -648,8 +649,8 @@ $ scalino profile prof.txt
 ```
 
 `scalino profile` with no file reports the last `--profile` run again.
-`SCALANATIVE_PROFILE_HZ` changes the rate (pass it with `--run-env`), and
-`SCALANATIVE_PROFILE_ALLOC=<bytes>` samples allocations. It works on macOS and Linux, on arm64 and x86_64. Not on
+`SCALANATIVE_PROFILE_HZ=<n>` sets the rate there, and
+`SCALANATIVE_PROFILE_ALLOC=<bytes>` samples allocations instead. It works on macOS and Linux, on arm64 and x86_64. Not on
 Windows, Cosmopolitan binaries or Scala.js; for the latter, node's
 `--cpu-prof` writes a profile Chrome's DevTools open.
 

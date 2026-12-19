@@ -3853,12 +3853,14 @@ object ScalinoCli:
        |                             (`run` and `test`, Scala Native; see "profile" below)
        |  --profile=alloc            sample allocations instead of CPU time
        |  --profile-dir <dir>        where the flamegraph goes (default: profile)
+       |  --profile-rate <hz>        CPU samples per second of each thread's CPU time
+       |                             (default 100)
        |""".stripMargin
 
   private def profileNote: String =
     s"""|profile:
-       |  `--profile` runs the program with Scala Native's sampling profiler on: about
-       |  1000 times a second of CPU time, every thread's stack is recorded. When the
+       |  `--profile` runs the program with Scala Native's sampling profiler on: 100
+       |  times a second of each thread's CPU time, its stack is recorded. When the
        |  program exits, scalino prints the hottest functions and writes
        |  profile/cpu.html (a flamegraph to open in a browser), cpu.speedscope.json
        |  (https://www.speedscope.app) and cpu.folded (flamegraph.pl, inferno).
@@ -3866,7 +3868,7 @@ object ScalinoCli:
        |  every 512 KiB. Builds in release-fast unless --native-mode says otherwise.
        |  The profile is written at exit: System.exit, the end of main, or Ctrl+C;
        |  not when the program is killed. Not on Windows, Cosmopolitan or Scala.js.
-       |  SCALANATIVE_PROFILE_HZ changes the rate (`--run-env SCALANATIVE_PROFILE_HZ=100`).
+       |  A short run gives few samples: raise the rate with `--profile-rate 1000`.
        |
        |  scalino run . --profile
        |  scalino test --profile=alloc --test-only MySuite
@@ -4474,7 +4476,7 @@ object ScalinoCli:
           opts(oCoverage.linesIterator.drop(2).mkString("", "\n", "\n") + oQuiet) + coverageNote
       case "profile" =>
         head("scalino profile [file] [options]", "Print and write the profile reports again: from the last `--profile` run, or from the file a program wrote with SCALANATIVE_PROFILE set.") +
-          opts(oProfile.linesIterator.drop(3).mkString("", "\n", "\n") + oQuiet) + profileNote
+          opts(oProfile.linesIterator.slice(3, 4).mkString("", "\n", "\n") + oQuiet) + profileNote
       case "init" =>
         head("scalino init [dir] [-t <template>] [-y]", "Write the files of a new project, here or in a new directory.") +
           s"""|On a terminal it asks which template; -t names one, and -y takes the first.
@@ -5444,7 +5446,7 @@ object ScalinoCli:
     "--main-class --dep --dependency --compile-dep --compile-only-dependency " +
     "-r --repo --repository -S --scala --scala-version -O --scalac-option --scalac-opt " +
     "-w --watch --watching --watching-path --args-file -o --output --format --pkg-name --pkg-version --release-url -v --verbose -q --quiet " +
-    "--color --test-framework --test-only --only --fail-on-regression --save --compare --time --warmup --samples --noise --list --coverage --coverage-report --coverage-dir --coverage-fail-under --coverage-fail-under-branches --coverage-fail-under-file --profile --profile-dir --no-incremental --no-daemon --offline --interpret --repl-init-script --repl-quit-after-init --native-mode --native-gc --native-lto " +
+    "--color --test-framework --test-only --only --fail-on-regression --save --compare --time --warmup --samples --noise --list --coverage --coverage-report --coverage-dir --coverage-fail-under --coverage-fail-under-branches --coverage-fail-under-file --profile --profile-dir --profile-rate --no-incremental --no-daemon --offline --interpret --repl-init-script --repl-quit-after-init --native-mode --native-gc --native-lto " +
     "--native-target-triple --native-sysroot --native-clang --native-clangpp --native-linking --post-link --run-env --native-compile --native-c-compile " +
     "--native-cpp-compile --native-pkg-config --native-prune --native-target --embed-resources --native-multithreading " +
     "--native-gc-stw-sweep --native-heap-histogram --native-debug-info --native-optimize " +
@@ -5520,7 +5522,7 @@ object ScalinoCli:
        |    completions) COMPREPLY=($$(compgen -W "$completionCompletionsActions" -- "$$cur")); return ;;
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository| \\
        |    -S|--scala|--scala-version|-O|--scalac-option|--scalac-opt|--watching|--watching-path| \\
-       |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--profile-dir|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env| \\
+       |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--profile-dir|--profile-rate|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env| \\
        |    --native-compile|--native-c-compile|--native-cpp-compile|--native-prune|--break|--lldb-command)
        |      COMPREPLY=($$(compgen -f -- "$$cur")); return ;;
        |  esac
@@ -5603,7 +5605,7 @@ object ScalinoCli:
        |    completions) _values 'shell' $completionCompletionsActions; return ;;
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository|\\
        |    -S|--scala|--scala-version|-O|--scalac-option|--scalac-opt|--watching|--watching-path|\\
-       |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--profile-dir|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env|\\
+       |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--profile-dir|--profile-rate|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env|\\
        |    --native-compile|--native-c-compile|--native-cpp-compile|--native-prune|--break|--lldb-command)
        |      _files; return ;;
        |  esac

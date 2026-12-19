@@ -178,16 +178,17 @@ index 834d2a625..387599161 100644
  #endif // IMMIX_COMMIX_ALLOCATED_BYTES_H
 diff --git a/nativelib/src/main/resources/scala-native/profiler.c b/nativelib/src/main/resources/scala-native/profiler.c
 new file mode 100644
-index 000000000..a4717fb0b
+index 000000000..9c7f8ed4b
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/profiler.c
-@@ -0,0 +1,797 @@
+@@ -0,0 +1,796 @@
 +/*
 + * Sampling profiler, started by the environment:
 + *
 + *   SCALANATIVE_PROFILE=<file>        write a profile there when the program
 + *                                     exits
-+ *   SCALANATIVE_PROFILE_HZ=<n>        CPU samples per second (default 1000)
++ *   SCALANATIVE_PROFILE_HZ=<n>        CPU samples per second of each busy
++ *                                     thread's CPU time (default 100)
 + *   SCALANATIVE_PROFILE_ALLOC=<bytes> sample allocations instead, about one
 + *                                     every <bytes> allocated by each thread
 + *
@@ -232,9 +233,7 @@ index 000000000..a4717fb0b
 +#include <sys/mman.h>
 +#include <sys/time.h>
 +#include <time.h>
-+#if defined(__APPLE__)
-+#include <sys/ucontext.h>
-+#else
++#if !defined(__APPLE__)
 +#include <ucontext.h>
 +#endif
 +#include <unistd.h>
@@ -269,7 +268,7 @@ index 000000000..a4717fb0b
 +static atomic_int inFlight; // signal handlers running
 +#endif
 +static atomic_bool active;
-+static long hz = 1000;
++static long hz = 100;
 +static long allocInterval; // 0: CPU samples
 +static uint64_t mainThread;
 +

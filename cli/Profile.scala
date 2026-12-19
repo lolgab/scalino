@@ -23,7 +23,7 @@ object Profile:
 
   // ---- options ----------------------------------------------------------------------------------
 
-  final case class Flags(mode: Option[String] = None, outDir: Option[String] = None):
+  final case class Flags(mode: Option[String] = None, outDir: Option[String] = None, rate: Option[Int] = None):
     def enabled: Boolean = mode.isDefined
     def dir: Path = Paths.get(outDir.getOrElse("profile"))
 
@@ -32,8 +32,14 @@ object Profile:
   /** Bytes between allocation samples: Go's default MemProfileRate. */
   val AllocInterval: Long = 512 * 1024
 
+  /** CPU samples per second of a thread's CPU time, by default: Go's. */
+  val DefaultRate: Int = 100
+  val MaxRate: Int = 10000
+
+  private val ValueFlags = List("--profile-dir", "--profile-rate")
+
   def isFlag(a: String): Boolean =
-    a == "--profile" || a.startsWith("--profile=") || a == "--profile-dir" || a.startsWith("--profile-dir=")
+    a == "--profile" || a.startsWith("--profile=") || ValueFlags.exists(v => a == v || a.startsWith(v + "="))
 
   /** Parses the flag at `args(i)`; returns the updated flags and how many extra arguments it used. */
   def parseFlag(args: Array[String], i: Int, f: Flags): (Flags, Int) =
@@ -44,11 +50,17 @@ object Profile:
       if !Modes.contains(m) then die(s"--profile=$m: expected one of ${Modes.mkString(", ")}")
       (f.copy(mode = Some(m)), 0)
     else
+      val flag = ValueFlags.find(v => a == v || a.startsWith(v + "=")).get
       val (value, used) =
-        if a.startsWith("--profile-dir=") then (a.drop("--profile-dir=".length), 0)
+        if a.startsWith(flag + "=") then (a.drop(flag.length + 1), 0)
         else if i + 1 < args.length then (args(i + 1), 1)
         else die(s"$a: missing value")
-      (f.copy(outDir = Some(value), mode = Some(f.mode.getOrElse("cpu"))), used)
+      val withMode = f.copy(mode = Some(f.mode.getOrElse("cpu")))
+      if flag == "--profile-dir" then (withMode.copy(outDir = Some(value)), used)
+      else
+        val hz = value.toIntOption.filter(r => r >= 1 && r <= MaxRate)
+          .getOrElse(die(s"--profile-rate $value: expected samples per second, 1 to $MaxRate"))
+        (withMode.copy(rate = Some(hz)), used)
 
   /** Where the runtime writes the raw profile. */
   def rawPath: Path = Paths.get(".scalino-build", "profile", "raw.txt").toAbsolutePath
@@ -59,8 +71,11 @@ object Profile:
     val raw = rawPath
     Files.createDirectories(raw.getParent)
     Files.deleteIfExists(raw)
+    if flags.mode.contains("alloc") && flags.rate.isDefined then
+      die("--profile-rate sets the rate of CPU samples; --profile=alloc samples every 512 KiB allocated")
     val alloc = if flags.mode.contains("alloc") then Map("SCALANATIVE_PROFILE_ALLOC" -> AllocInterval.toString) else Map.empty
-    Map("SCALANATIVE_PROFILE" -> raw.toString) ++ alloc
+    val rate = flags.rate.map(r => Map("SCALANATIVE_PROFILE_HZ" -> r.toString)).getOrElse(Map.empty)
+    Map("SCALANATIVE_PROFILE" -> raw.toString) ++ alloc ++ rate
 
   // ---- the runtime's output -----------------------------------------------------------------------
 
