@@ -737,10 +737,17 @@ at 1345334 instead of 2000000. `scalino test --sanitize thread` runs the
 suites the same way, so a race in the code under test fails the build in CI
 even when the assertions pass.
 
-Address and undefined cost little in a debug build (5% on our allocation- and
-array-heavy check); thread is about 8x slower there, and much more with
-`--native-mode release-fast`, where most of the remaining work is the memory
-accesses it checks. `ASAN_OPTIONS`, `TSAN_OPTIONS` and `UBSAN_OPTIONS` work as
+What they cost, on an allocation-heavy program with four threads (Apple M-series,
+and Linux arm64 under Docker on the same machine):
+
+| | debug | release-fast |
+|---|---|---|
+| address | 1.1x (macOS), 1.6x (Linux) | 2x (macOS), 4x (Linux) |
+| undefined | no difference | 1.2x |
+| thread | 8x | 35-50x |
+
+Thread is slow on code that allocates a lot: the GC's own work is left out of
+its checks, but everything around it is not. `ASAN_OPTIONS`, `TSAN_OPTIONS` and `UBSAN_OPTIONS` work as
 usual. `//> using nativeSanitize thread` does the same as the flag. Builds are
 for this machine only (no `--native-target-triple`), not on Windows, and not
 for Scala.js. On Linux, clang's sanitizer runtimes are a separate package on

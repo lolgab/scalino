@@ -37,7 +37,7 @@ index 0000000..e87b906
 +
 +#endif
 diff --git a/tools/src/main/scala/scala/scalanative/build/Config.scala b/tools/src/main/scala/scala/scalanative/build/Config.scala
-index 39a6555..f3b40fc 100644
+index 39a6555..42622f6 100644
 --- a/tools/src/main/scala/scala/scalanative/build/Config.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/Config.scala
 @@ -279,7 +279,11 @@ sealed trait Config {
@@ -46,9 +46,9 @@ index 39a6555..f3b40fc 100644
              .trapBasedYieldPoints
 -            .getOrElse(compilerConfig.mode.isInstanceOf[Mode.Release])
 +            .getOrElse(
-+              // a trap is a signal, and sanitizers make each one slow
++              // on Linux a sanitizer makes each trap (a signal) slow
 +              compilerConfig.mode.isInstanceOf[Mode.Release] &&
-+                compilerConfig.sanitizer.isEmpty
++                !(targetsLinux && compilerConfig.sanitizer.isDefined)
 +            )
          }
        case _ => false
