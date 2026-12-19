@@ -1,0 +1,16 @@
+[
+  {
+    "label": "scalino run $ZED_CUSTOM_scala_main",
+    "command": "scalino",
+    "args": ["run", ".", "--main-class", "$ZED_CUSTOM_scala_main"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": ["scala-main"]
+  },
+  {
+    "label": "scalino test $ZED_CUSTOM_scala_test",
+    "command": "scalino",
+    "args": ["test", ".", "--test-only", "$ZED_CUSTOM_scala_test"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": ["scala-test"]
+  }
+]

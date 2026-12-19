@@ -31,3 +31,6 @@ language = "Scala (scalino)"
 
 # `scalino debug --dap`, see src/lib.rs
 [debug_adapters.scalino]
+
+# Debugs the gutter's `scalino run` / `scalino test` tasks (languages/scala/tasks.json)
+[debug_locators.scalino]
