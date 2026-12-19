@@ -2632,7 +2632,8 @@ object ScalinoCli:
     // An explicit `--native-*` flag wins over the same setting's `//> using` directive (scala-cli's precedence).
     val pkgModules = (directives.nativePkgConfig ++ o.cliNativePkgConfig).distinct
     NativeOpts(
-      mode = o.cliNativeMode.orElse(directives.nativeMode),
+      // --profile: an unoptimized program's profile says little about the optimized one
+      mode = o.cliNativeMode.orElse(directives.nativeMode).orElse(Option.when(o.profile.enabled)("release-fast")),
       gc = o.cliNativeGc.orElse(directives.nativeGc),
       lto = o.cliNativeLto.orElse(directives.nativeLto),
       clang = o.cliNativeClang.orElse(directives.nativeClang),
@@ -3847,6 +3848,30 @@ object ScalinoCli:
        |  --coverage-fail-under-file <pct>       fail when any file's statement coverage is lower
        |""".stripMargin
 
+  private def oProfile: String =
+    s"""|  --profile                  run with the sampling profiler and write a flamegraph
+       |                             (`run` and `test`, Scala Native; see "profile" below)
+       |  --profile=alloc            sample allocations instead of CPU time
+       |  --profile-dir <dir>        where the flamegraph goes (default: profile)
+       |""".stripMargin
+
+  private def profileNote: String =
+    s"""|profile:
+       |  `--profile` runs the program with Scala Native's sampling profiler on: about
+       |  1000 times a second of CPU time, every thread's stack is recorded. When the
+       |  program exits, scalino prints the hottest functions and writes
+       |  profile/cpu.html (a flamegraph to open in a browser), cpu.speedscope.json
+       |  (https://www.speedscope.app) and cpu.folded (flamegraph.pl, inferno).
+       |  `--profile=alloc` records where memory is allocated instead, sampled about
+       |  every 512 KiB. Builds in release-fast unless --native-mode says otherwise.
+       |  The profile is written at exit: System.exit, the end of main, or Ctrl+C;
+       |  not when the program is killed. Not on Windows, Cosmopolitan or Scala.js.
+       |  SCALANATIVE_PROFILE_HZ changes the rate (`--run-env SCALANATIVE_PROFILE_HZ=100`).
+       |
+       |  scalino run . --profile
+       |  scalino test --profile=alloc --test-only MySuite
+       |""".stripMargin
+
   private def coverageNote: String =
     s"""|`--coverage` compiles the program with the Scala 3 compiler's own coverage
        |instrumentation (`-coverage-out`, scoverage's data format), runs it, and
@@ -4332,13 +4357,14 @@ object ScalinoCli:
          |$sourcesNote
          |$incrementalNote
          |${Color.bold("options:", out)}
-         |$oMain$oDeps$oRepo$oScala$oScalac$oWatch$oInterpret$oArgsFile$oOut$oVerbose$oQuiet$oColor$oTestFw$oTestOnly$oCoverage$oBench$oNoInc$oOffline$oProgArgs$oRepl
+         |$oMain$oDeps$oRepo$oScala$oScalac$oWatch$oInterpret$oArgsFile$oOut$oVerbose$oQuiet$oColor$oTestFw$oTestOnly$oCoverage$oBench$oProfile$oNoInc$oOffline$oProgArgs$oRepl
          |$nativeHeader$nativeOpts
          |$directivesBlock
          |$lockNote
          |$testNote
          |$benchNote
          |$coverageNote
+         |$profileNote
          |$scriptsNote
          |$replNote
          |$setupIdeNote
@@ -4359,8 +4385,8 @@ object ScalinoCli:
       case "run" =>
         head("scalino run <sources...> [options] [-- <program args>]", "Compile and run.") +
           sourcesNote + "\n" + incrementalNote + "\n" +
-          opts(oMain + common + oWatch + oInterpret + oCoverage + oProgArgs) +
-          nativeHeader + nativeOpts + "\n" + jsHeader + "\n" + directivesBlock + "\n" + scriptsNote + "\n" + coverageNote
+          opts(oMain + common + oWatch + oInterpret + oCoverage + oProfile + oProgArgs) +
+          nativeHeader + nativeOpts + "\n" + jsHeader + "\n" + directivesBlock + "\n" + scriptsNote + "\n" + coverageNote + "\n" + profileNote
       case "compile" =>
         head("scalino compile [options]", "Compile only, no link (see build output), the current directory by default.") +
           sourcesNote + "\n" + incrementalNote + "\n" +
@@ -4373,8 +4399,8 @@ object ScalinoCli:
       case "test" =>
         head("scalino test [options] [-- <framework args>]", "Compile and run tests in the current directory.") +
           sourcesNote + "\n" + incrementalNote + "\n" +
-          opts(common + oWatch + oTestFw + oTestOnly + oCoverage + oProgArgs) +
-          nativeHeader + nativeOpts + "\n" + directivesBlock + "\n" + testNote + "\n" + coverageNote
+          opts(common + oWatch + oTestFw + oTestOnly + oCoverage + oProfile + oProgArgs) +
+          nativeHeader + nativeOpts + "\n" + directivesBlock + "\n" + testNote + "\n" + coverageNote + "\n" + profileNote
       case "bench" =>
         head("scalino bench [options]", "Compile, link (release-fast or fullLinkJS) and run the benchmarks in the current directory.") +
           sourcesNote + "\n" + incrementalNote + "\n" +
@@ -4583,7 +4609,8 @@ object ScalinoCli:
     cliJsRuntime: Option[String] = None,
     cliPostLink: List[String] = Nil,
     cliRunEnv: List[String] = Nil,
-    coverage: Coverage.Flags = Coverage.Flags()
+    coverage: Coverage.Flags = Coverage.Flags(),
+    profile: Profile.Flags = Profile.Flags()
   ):
     // scala-cli-style: -v shows the full build-tool debug trace (clang/linker invocations,
     // NativeConfig dumps), the default ("info") progress lines, -q only warnings/errors. -v wins.
@@ -4708,6 +4735,9 @@ object ScalinoCli:
         case f if Coverage.isFlag(f) =>
           val (flags, used) = Coverage.parseFlag(args, i, o.coverage)
           o = o.copy(coverage = flags); i += used
+        case f if Profile.isFlag(f) =>
+          val (flags, used) = Profile.parseFlag(args, i, o.profile)
+          o = o.copy(profile = flags); i += used
         case f if f.startsWith("-") => unknownOption(f)
         case f => o = o.copy(sources = o.sources :+ Paths.get(f))
       i += 1
@@ -4740,6 +4770,26 @@ object ScalinoCli:
         val ok = Coverage.report(cfg, Some(only), o.quiet)
         if exit != 0 then exit else if ok then 0 else 1
 
+  /** `--profile` (cli/Profile.scala): checks it applies to this build. */
+  def checkProfile(o: RunOpts, mode: String): Unit =
+    if o.profile.enabled then
+      if mode != "run" && mode != "test" then fail(s"--profile: only `run` and `test` profile a program, not `$mode`")
+      if o.interpret then fail("--profile: the interpreter (--interpret) isn't profiled, drop one of the two")
+      if o.coverage.enabled then fail("--profile: coverage instrumentation would be in the profile, drop --coverage")
+      if jsPlatform then fail("--profile: only Scala Native programs can be profiled; for Scala.js, run node with --cpu-prof")
+      if isWindows then fail("--profile: not supported on Windows yet")
+
+  /** The environment that starts the runtime's profiler, when `--profile` asks for it. */
+  def profileEnv(o: RunOpts): Map[String, String] = if o.profile.enabled then Profile.env(o.profile) else Map.empty
+
+  /** The profile reports once the program exited with `exit`. */
+  def finishProfile(exit: Int, o: RunOpts): Int =
+    if o.profile.enabled then
+      if !o.quiet then println()
+      try Profile.report(o.profile, o.quiet)
+      catch case e: BuildFailed => System.err.println(Color.error(s"scalino: profile: ${e.getMessage}"))
+    exit
+
   /** Runs the program; with `--coverage`, reports once it has exited. Under `-w` the program runs in the
    *  background, and the report comes whenever it ends: by itself, stopped for a rebuild, or by Ctrl+C. */
   /** `scalino debug` (cli/Debug.scala): runs the program built by `run` or `test` under the debugger
@@ -4752,8 +4802,12 @@ object ScalinoCli:
     val o = defaultToCwd(parseRunOpts(args))
     debugOptions.fold(o)(_(o))
 
-  def runMeasured(cmd: List[String], coverage: Option[Coverage.Config], o: RunOpts, env: Map[String, String]): Int =
-    if coverage.isDefined && o.watch then
+  def runMeasured(cmd: List[String], coverage: Option[Coverage.Config], o: RunOpts, env0: Map[String, String]): Int =
+    val env = env0 ++ profileEnv(o)
+    if o.profile.enabled then
+      if o.watch then runManaged(cmd, env, onExit = Some(_ => finishProfile(0, o)))
+      else finishProfile(runProgram(cmd, o.watch, env), o)
+    else if coverage.isDefined && o.watch then
       val only = Coverage.instrumentedSources
       runManaged(cmd, env, onExit = Some { _ =>
         try finishCoverage(coverage, 0, o, only)
@@ -4783,6 +4837,7 @@ object ScalinoCli:
     }
     jsPlatform = resolvePlatform(ownDirectives, o) == "js"
     jsRuntime = o.cliJsRuntime.getOrElse("node")
+    checkProfile(o, mode)
     val coverage = startCoverage(o, expandedOrig, mode)
     // `//> using dependsOn`: upstream modules are compiled first, their classes go first on the class path
     val (directives, moduleCp) = Modules.prepare(ownDirectives, expandedOrig, if jsPlatform then "js" else "native", o)
@@ -4822,6 +4877,7 @@ object ScalinoCli:
           fail(s"run: can't execute a binary for ${nativeOpts.targetTriples.mkString(", ")} on this machine -- use `scalino package`")
         val hostOpts = if runsTarget then nativeOpts else nativeOpts.copy(targetTriples = Nil, sysroots = Nil)
         val runsCosmo = runsTarget && nativeOpts.targetTriples.exists(Sysroot.isCosmo)
+        if runsCosmo && o.profile.enabled then fail("--profile: Cosmopolitan binaries can't be profiled")
         def binPathFor(mc: String): Path = Paths.get(".scalino-build").resolve(mc).resolve(hostBinName)
         def targetPathFor(mc: String): Path =
           Paths.get(".scalino-build").resolve(mc).resolve(if runsCosmo then (if isWindows then "bin-cosmo.com" else "bin-cosmo") else "bin-target")
@@ -5087,6 +5143,7 @@ object ScalinoCli:
       val ownDirectives = if expanded.size == expandedIn.size then directives0 else parseDirectives(expanded)
       jsPlatform = resolvePlatform(ownDirectives, o) == "js"
       jsRuntime = o.cliJsRuntime.getOrElse("node")
+      checkProfile(o, "test")
       val coverage = startCoverage(o, expanded, "test")
       // The root module's tests, with its upstream modules (main scope) on the class path.
       val (directives, moduleCp) = Modules.prepare(ownDirectives, expanded, if jsPlatform then "js" else "native", o)
@@ -5190,12 +5247,13 @@ object ScalinoCli:
         catch case BuildFailed(_) if excluded.nonEmpty =>
           System.err.println("scalino: warning: link with --test-only exclusions failed (a selected test references an excluded test class?) -- retrying with every test class linked")
           build(Set.empty)
+        if testNativeOpts.targetTriples.exists(Sysroot.isCosmo) && o.profile.enabled then fail("--profile: Cosmopolitan binaries can't be profiled")
         val cmd = if testNativeOpts.targetTriples.exists(Sysroot.isCosmo) then apeCommand(binPath) else List(binPath.toString)
         programLauncher match
           case Some(launch) => launch(cmd ++ o.progArgs, runEnvOf(directives, o))
           case None =>
-            val exit = runInherited(cmd ++ o.progArgs, extraEnv = runEnvOf(directives, o))
-            finishCoverage(coverage, exit, o)
+            val exit = runInherited(cmd ++ o.progArgs, extraEnv = runEnvOf(directives, o) ++ profileEnv(o))
+            finishProfile(finishCoverage(coverage, exit, o), o)
 
     if o.watch then
       def resolve() =
@@ -5381,7 +5439,7 @@ object ScalinoCli:
     "--main-class --dep --dependency --compile-dep --compile-only-dependency " +
     "-r --repo --repository -S --scala --scala-version -O --scalac-option --scalac-opt " +
     "-w --watch --watching --watching-path --args-file -o --output --format --pkg-name --pkg-version --release-url -v --verbose -q --quiet " +
-    "--color --test-framework --test-only --only --fail-on-regression --save --compare --time --warmup --samples --noise --list --coverage --coverage-report --coverage-dir --coverage-fail-under --coverage-fail-under-branches --coverage-fail-under-file --no-incremental --no-daemon --offline --interpret --repl-init-script --repl-quit-after-init --native-mode --native-gc --native-lto " +
+    "--color --test-framework --test-only --only --fail-on-regression --save --compare --time --warmup --samples --noise --list --coverage --coverage-report --coverage-dir --coverage-fail-under --coverage-fail-under-branches --coverage-fail-under-file --profile --profile-dir --no-incremental --no-daemon --offline --interpret --repl-init-script --repl-quit-after-init --native-mode --native-gc --native-lto " +
     "--native-target-triple --native-sysroot --native-clang --native-clangpp --native-linking --post-link --run-env --native-compile --native-c-compile " +
     "--native-cpp-compile --native-pkg-config --native-prune --native-target --embed-resources --native-multithreading " +
     "--native-gc-stw-sweep --native-heap-histogram --native-debug-info --native-optimize " +
@@ -5457,7 +5515,7 @@ object ScalinoCli:
        |    completions) COMPREPLY=($$(compgen -W "$completionCompletionsActions" -- "$$cur")); return ;;
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository| \\
        |    -S|--scala|--scala-version|-O|--scalac-option|--scalac-opt|--watching|--watching-path| \\
-       |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env| \\
+       |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--profile-dir|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env| \\
        |    --native-compile|--native-c-compile|--native-cpp-compile|--native-prune|--break|--lldb-command)
        |      COMPREPLY=($$(compgen -f -- "$$cur")); return ;;
        |  esac
@@ -5540,7 +5598,7 @@ object ScalinoCli:
        |    completions) _values 'shell' $completionCompletionsActions; return ;;
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository|\\
        |    -S|--scala|--scala-version|-O|--scalac-option|--scalac-opt|--watching|--watching-path|\\
-       |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env|\\
+       |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--profile-dir|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env|\\
        |    --native-compile|--native-c-compile|--native-cpp-compile|--native-prune|--break|--lldb-command)
        |      _files; return ;;
        |  esac
