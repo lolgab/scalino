@@ -678,6 +678,74 @@ $ scalino profile prof.txt
 Windows, Cosmopolitan binaries or Scala.js; for the latter, node's
 `--cpu-prof` writes a profile Chrome's DevTools open.
 
+### Sanitizers
+
+`--sanitize address`, `--sanitize thread` and `--sanitize undefined` build the
+program with one of clang's sanitizers, for `run`, `test` and `package`.
+`run` and `test` print the reports with Scala names:
+
+```console
+$ scalino run --sanitize address Main.scala
+==58856==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x6040000003f8 at pc 0x000104c112f0 bp 0x00016b39e640 sp 0x00016b39e638
+WRITE of size 4 at 0x6040000003f8 thread T0
+    #0 0x000104c112ec in Main$.fill(Ptr, Int)+0xd0 (bin:arm64+0x1001b12ec)
+    #1 0x000104c11364 in Main$.main(Array[String])+0x40 (bin:arm64+0x1001b1364)
+    #2 0x000104c11210 in Main.main(Array[String])+0x14 (bin:arm64+0x1001b1210)
+    #3 0x000104c11460 in main+0x9c (bin:arm64+0x1001b1460)
+    #4 0x00019bb86b94 in start+0x17b8 (dyld:arm64e+0x6b94)
+
+0x6040000003f8 is located 0 bytes after 40-byte region [0x6040000003d0,0x6040000003f8)
+...
+```
+
+That is `fill` writing one `Int` past the 40 bytes it got from `malloc`. What
+each one is good for:
+
+- **address** catches out-of-bounds accesses and use-after-free on memory from
+  `malloc`, `stackalloc` and C code, through `Ptr` or `@extern` calls. It
+  doesn't look into the GC's heap: Scala objects and arrays are bounds-checked
+  anyway. `Zone` allocates small blocks out of bigger ones, so an overflow
+  inside a zone goes unnoticed; a large `alloc` is its own `malloc` and is
+  checked. Exceptions have no stack traces in these builds. Exits with 1.
+- **thread** reports data races: two threads touching the same field or array
+  element, at least one writing, with nothing ordering them. `@volatile`,
+  atomics, `synchronized`, locks, `Thread.start`/`join` and the like count as
+  ordering. Exits with 66.
+- **undefined** checks the project's own C code (signed overflow, shifts out of
+  range, misaligned pointers and the rest of clang's list). Scala code has
+  nothing for it to check, and Scala Native's runtime C is left out.
+
+```console
+$ scalino run --sanitize thread Main.scala
+==================
+WARNING: ThreadSanitizer: data race (pid=59179)
+  Read of size 4 at 0x00030000a234 by thread T2:
+    #0 Main$package$.$anonfun$1$$anonfun$1$$anonfun$1(Counter, Int) <null> (bin:arm64+0x10014c474)
+    #1 Main$package$$$Lambda$4.apply$mcVI$sp(Int) <null> (bin:arm64+0x10014ca88)
+    #2 scala.runtime.java8.JFunction1$mcVI$sp.apply(Object) <null> (bin:arm64+0x1002a1580)
+    #3 scala.collection.immutable.Range.foreach(Function1) <null> (bin:arm64+0x1000f2474)
+...
+  Previous write of size 4 at 0x00030000a234 by thread T1:
+    #0 Main$package$.$anonfun$1$$anonfun$1$$anonfun$1(Counter, Int) <null> (bin:arm64+0x10014c48c)
+...
+1345334
+ThreadSanitizer: reported 2 warnings
+```
+
+That's two threads doing `c.n += 1` on one `var` a million times each, ending
+at 1345334 instead of 2000000. `scalino test --sanitize thread` runs the
+suites the same way, so a race in the code under test fails the build in CI
+even when the assertions pass.
+
+Address and undefined cost little in a debug build (5% on our allocation- and
+array-heavy check); thread is about 8x slower there, and much more with
+`--native-mode release-fast`, where most of the remaining work is the memory
+accesses it checks. `ASAN_OPTIONS`, `TSAN_OPTIONS` and `UBSAN_OPTIONS` work as
+usual. `//> using nativeSanitize thread` does the same as the flag. Builds are
+for this machine only (no `--native-target-triple`), not on Windows, and not
+for Scala.js. On Linux, clang's sanitizer runtimes are a separate package on
+some distributions: `apt install libclang-rt-18-dev` on Ubuntu 24.04.
+
 ### Toolkits
 
 `//> using toolkit default` adds the [Scala Toolkit](https://docs.scala-lang.org/toolkit/introduction.html)
