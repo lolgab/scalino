@@ -64,6 +64,28 @@ rustup target add wasm32-wasip2
 
 Then `cmd-shift-p`, "zed: install dev extension", and pick `zed-extension/`.
 
+## Debugging
+
+The extension registers a `scalino` debug adapter, `scalino debug --dap`,
+which builds a Scala Native program with debug info and runs it under
+`lldb-dap`. A `.zed/debug.json` entry:
+
+```json
+[
+  { "label": "Debug", "adapter": "scalino", "request": "launch" },
+  { "label": "Debug tests", "adapter": "scalino", "request": "launch", "test": true }
+]
+```
+
+The fields are listed under [Debugging](../README.md#debugging) in the main
+README.
+
+The gutter gets a run button next to `@main` methods, objects with a `main`
+method or extending `App`, `IOApp` or `ZIOAppDefault`, and test suites
+(munit, ScalaTest, utest, weaver, zio-test). It runs `scalino run` or
+`scalino test` for that class, and its menu has a Debug entry that does the
+same under the debugger.
+
 ## When something is missing
 
 Run `cmd-shift-p`, "dev: open language server logs". That is the place to start

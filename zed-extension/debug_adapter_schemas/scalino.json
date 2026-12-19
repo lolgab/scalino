@@ -1,0 +1,69 @@
+{
+  "type": "object",
+  "properties": {
+    "request": {
+      "type": "string",
+      "enum": [
+        "launch"
+      ],
+      "default": "launch"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Files or directories to build, as on the scalino command line. Default: the cwd."
+    },
+    "cwd": {
+      "type": "string",
+      "description": "The project directory, where the build and the program run. Default: the worktree."
+    },
+    "mainClass": {
+      "type": "string",
+      "description": "The main class, when the project has more than one."
+    },
+    "args": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The program's arguments (with \"test\": the test framework's)."
+    },
+    "env": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "More environment variables for the program."
+    },
+    "test": {
+      "type": "boolean",
+      "default": false,
+      "description": "Debug the tests, what `scalino test` runs."
+    },
+    "testOnly": {
+      "type": "string",
+      "description": "With \"test\": only the test classes matching this glob."
+    },
+    "scalinoArgs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "More options for the build, e.g. [\"--native-mode\", \"release-fast\"]."
+    },
+    "stopOnEntry": {
+      "type": "boolean",
+      "default": false,
+      "description": "Stop at the program's first instruction."
+    },
+    "initCommands": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "LLDB commands to run before the program starts."
+    }
+  }
+}

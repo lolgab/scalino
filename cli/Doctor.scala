@@ -60,6 +60,14 @@ object Doctor:
     List("node", "deno", "bun").flatMap(n => findOnPathOpt(n).map(n -> _)).headOption match
       case Some((n, p)) => ok("JavaScript runtime", s"$p (${firstLine(List(p, "--version")).getOrElse("does not run")})")
       case None => note("JavaScript runtime", "no node, deno or bun on the PATH: only `run --js` and `test --js` need one")
+    Debug.findLldb() match
+      case Some(p) => ok("lldb", s"$p (${firstLine(List(p, "--version")).getOrElse("does not run")})")
+      case None => note("lldb", "not found: only `scalino debug` needs it (SCALINO_LLDB names one)")
+    Debug.findLldbDap() match
+      case Some(p) => ok("lldb-dap", p)
+      case None => note("lldb-dap", "not found: only debugging from an editor (`scalino debug --dap`) needs it (SCALINO_LLDB_DAP names one)")
+    if !Files.isRegularFile(Debug.formatterPath) then
+      bad("lldb script", s"${Debug.formatterPath} is missing -- reinstall scalino")
 
     if !isWindows then
       Completions.userShell match

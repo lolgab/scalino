@@ -1529,6 +1529,19 @@ object ScalinoCli:
         case many => fail(s"multiple possible entry points found (${many.sorted.mkString(", ")}) -- pass --main-class to pick one (`package` takes several: --main-class ${many.sorted.mkString(",")})")
     }
 
+  /** `--main-class Main` for `app.Main`: a name without a package picks the entry point of that
+   *  name when there is a single one (editors' run buttons know the name, not the package). */
+  def resolveMainClassName(classesDir: Path, name: String): String =
+    if name.contains('.') then name
+    else
+      val candidates =
+        if walkClassFiles(classesDir).nonEmpty then findMainClasses(classesDir)
+        else findMainClassesNir(classesDir)
+      if candidates.contains(name) then name
+      else candidates.filter(_.endsWith("." + name)) match
+        case List(one) => one
+        case _ => name
+
   /** `explicit` as given to `--main-class`/`//> using mainClass`, possibly a comma-separated list. */
   def splitMainClasses(explicit: Option[String]): List[String] =
     explicit.toList.flatMap(_.split(",")).map(_.trim).filter(_.nonEmpty).distinct
@@ -1962,6 +1975,12 @@ object ScalinoCli:
 
   /** Translates a scala-cli-style glob (`*` within a path segment, `**` across segments, `?` one
    *  char) to an anchored regex; `getPathMatcher("glob:...")` is unverified in this javalib port. */
+  /** `--test-only`: a glob over the fully-qualified name; one without a dot also matches the bare
+   *  class name (`CalcSuite` selects `app.CalcSuite`). */
+  def testOnlyMatches(glob: String, className: String): Boolean =
+    val re = globToRegex(glob)
+    re.matches(className) || (!glob.contains('.') && re.matches(className.substring(className.lastIndexOf('.') + 1)))
+
   def globToRegex(glob: String): scala.util.matching.Regex =
     val sb = new StringBuilder("^")
     var i = 0
@@ -2829,7 +2848,7 @@ object ScalinoCli:
 
     val mainClasses = splitMainClasses(explicitMainClass) match
       case Nil => List(detectMainClass(compiledDir, None))
-      case some => some
+      case some => some.map(resolveMainClassName(compiledDir, _))
     // Same check as handleRunOrCompile's, for the default name (no -o) that
     // is only known now -- still before the (slow) link step.
     for mainClass <- mainClasses do
@@ -2885,6 +2904,7 @@ object ScalinoCli:
         tmp.toFile.setExecutable(true)
         Files.move(tmp, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
       finally Files.deleteIfExists(tmp)
+      Debug.copySymbols(actual, out)
       // `actual` stays the untouched link output (the copy above is what the hooks modify), so the next
       // build starts from an unhooked binary whether or not it relinked. A failed hook leaves no binary.
       try runPostLink(nativeOpts.postLink, out.toAbsolutePath.normalize)
@@ -3591,9 +3611,7 @@ object ScalinoCli:
     val local = jsClassTable(List(classesDir.toString)).values.toList
     val discovered = matchTestClasses(local, specs, table.get)
     val matches = o.testOnly match
-      case Some(glob) =>
-        val re = globToRegex(glob)
-        discovered.filter(m => re.matches(m.className))
+      case Some(glob) => discovered.filter(m => testOnlyMatches(glob, m.className))
       case None => discovered
     if matches.isEmpty then
       if !o.quiet then
@@ -3722,6 +3740,32 @@ object ScalinoCli:
   private def oColor: String =
     s"""|  --color <always|auto|never>   colorize output (auto by default; also honors
        |                             NO_COLOR/CLICOLOR_FORCE, cargo/scala-cli-style)
+       |""".stripMargin
+
+  private def oDebug: String =
+    s"""|  --test                     debug the tests (what `scalino test` runs) instead of the program
+       |  --break <where>            stop there, then run: `Main.scala:12`, or a method, `Main.main`;
+       |                             repeatable. Without one, LLDB waits for `run`
+       |  --lldb-command <cmd>       an LLDB command to run after those; repeatable
+       |  --batch                    run LLDB's commands and quit (scripts, CI)
+       |  --dap                      be the debug adapter of an editor (Debug Adapter Protocol on stdio)
+       |""".stripMargin
+
+  private def debugNote: String =
+    s"""|The build is in debug mode with the optimizer off (--native-mode and --native-optimize
+       |change that) and has debug info. LLDB comes from the PATH, the Xcode Command Line Tools,
+       |or next to clang; SCALINO_LLDB picks one. It loads Scala Native's LLDB script: values are
+       |shown by their runtime class (`List(1, 2, 3)`, `Some("x")`, case classes by field),
+       |backtraces have Scala names, and `sn help` lists its commands (`sn bt`, `sn break`,
+       |`sn catch`, `sn print`, `sn threads`).
+       |
+       |`scalino debug --dap` is for editors: it starts lldb-dap (SCALINO_LLDB_DAP picks one) and
+       |builds the program when the editor launches it. Its launch configuration:
+       |  "sources"      files or directories to build (default: the "cwd")
+       |  "cwd"          the project directory, where the program runs
+       |  "mainClass", "args", "env", "test", "testOnly"   as on the command line
+       |  "scalinoArgs"  more options for the build, e.g. ["--native-mode", "release-fast"]
+       |Anything else goes to lldb-dap as it is ("stopOnEntry", "initCommands", ...).
        |""".stripMargin
 
   private def oTestFw: String =
@@ -4144,6 +4188,7 @@ object ScalinoCli:
          |  scalino <sources...>     run (the default command): `scalino Hello.scala`, `scalino .`
          |  scalino run              compile and run
          |  scalino test             compile and run the tests
+         |  scalino debug            run it in the debugger (LLDB): `scalino debug . --break Main.scala:12`
          |  scalino repl             interactive Scala REPL
          |  scalino compile          compile only
          |  scalino package          link a native binary (`-o <out>`), or package it (`--format deb,rpm,docker,tar,brew`)
@@ -4194,6 +4239,8 @@ object ScalinoCli:
          |  scalino compile [options]               compile only, no link (see build output)
          |  scalino package <sources...> [options] -o <out>   compile and link a native binary
          |  scalino test [options] [-- <framework args>]   compile and run tests in the current directory
+         |  scalino debug <sources...> [options]   build with debug info and run under LLDB (`--test`: the tests)
+         |  scalino debug --dap                    the debug adapter, for editors (launch configuration: see `debug --help`)
          |  scalino repl [sources...] [options]    interactive Scala REPL (interpreted, no linking)
          |  scalino setup-ide <sources...> [options]   write .scalino-build/scalino-lsp.json for editor LSP support
          |  scalino lock <sources...> [options]    resolve dependencies and write scalino.lock.json
@@ -4233,7 +4280,7 @@ object ScalinoCli:
          |$completionsNote""".stripMargin, out))
 
   val HelpCommands: Set[String] =
-    Set("run", "compile", "package", "test", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version", "fmt")
+    Set("run", "compile", "package", "test", "debug", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version", "fmt")
 
   /** `scalino <command> --help`: usage plus only the options/notes that apply to
    *  that command. */
@@ -4263,6 +4310,12 @@ object ScalinoCli:
           sourcesNote + "\n" + incrementalNote + "\n" +
           opts(common + oWatch + oTestFw + oTestOnly + oCoverage + oProgArgs) +
           nativeHeader + nativeOpts + "\n" + directivesBlock + "\n" + testNote + "\n" + coverageNote
+      case "debug" =>
+        head("scalino debug <sources...> [options] [-- <program args>]\n  scalino debug --test [options] [-- <framework args>]\n  scalino debug --dap",
+          "Build with debug info and run the program, or the tests, under LLDB.") +
+          debugNote + "\n" +
+          opts(oDebug + oMain + common + oTestFw + oTestOnly + oProgArgs) +
+          nativeHeader + nativeOpts + "\n" + directivesBlock
       case "repl" =>
         head("scalino repl [sources...] [options]", "Start an interactive Scala REPL.") +
           opts(common + oRepl) + directivesBlock + "\n" + replNote
@@ -4619,6 +4672,16 @@ object ScalinoCli:
 
   /** Runs the program; with `--coverage`, reports once it has exited. Under `-w` the program runs in the
    *  background, and the report comes whenever it ends: by itself, stopped for a rebuild, or by Ctrl+C. */
+  /** `scalino debug` (cli/Debug.scala): runs the program built by `run` or `test` under the debugger
+   *  instead, and sets the options it is built with. */
+  var programLauncher: Option[(List[String], Map[String, String]) => Int] = None
+  var debugOptions: Option[RunOpts => RunOpts] = None
+
+  /** The options of a `run`, `test`, ... command line, the current directory by default. */
+  def commandOpts(args: Array[String]): RunOpts =
+    val o = defaultToCwd(parseRunOpts(args))
+    debugOptions.fold(o)(_(o))
+
   def runMeasured(cmd: List[String], coverage: Option[Coverage.Config], o: RunOpts, env: Map[String, String]): Int =
     if coverage.isDefined && o.watch then
       val only = Coverage.instrumentedSources
@@ -4653,6 +4716,7 @@ object ScalinoCli:
     val coverage = startCoverage(o, expandedOrig, mode)
     // `//> using dependsOn`: upstream modules are compiled first, their classes go first on the class path
     val (directives, moduleCp) = Modules.prepare(ownDirectives, expandedOrig, if jsPlatform then "js" else "native", o)
+    if jsPlatform && programLauncher.isDefined then fail("debug: only Scala Native programs can be debugged, this one is for Scala.js")
     if jsPlatform then return buildJsAndMaybeRun(mode, expanded, o, directives, moduleCp, coverage)
     if directives.jsClients.size > 1 then fail(s"only one jsClient is supported, found ${directives.jsClients.size}")
     // `compile` only type-checks the server: it doesn't need the bundle.
@@ -4660,6 +4724,8 @@ object ScalinoCli:
     val allDeps = (directives.deps ++ o.cliDeps).distinct
     val repos = (directives.repositories ++ o.cliRepositories).distinct
     val depsCache = Paths.get(".scalino-build").resolve("deps-cache")
+    // `scalino debug`: the debug info names the libraries' sources too, when they have them
+    if programLauncher.isDefined then fetchSourcesBestEffort(allDeps, depsCache, repos)
     val extraClasspath = (moduleCp ++ List(resolveDeps(allDeps, depsCache, repos)) ++ directives.jars ++ directives.resourceDirs ++ clientResources.map(_.toString)).filter(_.nonEmpty).mkString(CP_SEP)
     val extraCompileOnlyClasspath = resolveDeps((directives.compileOnlyDeps ++ o.cliCompileOnlyDeps).distinct, depsCache, repos)
     val explicitMainClass = o.mainClassOpt.orElse(directives.mainClass)
@@ -4668,6 +4734,8 @@ object ScalinoCli:
       val n = resolveNativeOpts(directives, o)
       if clientResources.nonEmpty then n.copy(embedResources = true) else n
     // Cross targets need a sysroot each: the one given, else the installed one. `run` builds a Cosmopolitan one too.
+    if programLauncher.isDefined && nativeOpts0.targetTriples.nonEmpty then
+      fail(s"debug: the program has to be built for this machine, not for ${nativeOpts0.targetTriples.mkString(", ")}")
     val runsTarget = mode == "run" && nativeOpts0.targetTriples.size == 1 && nativeOpts0.targetTriples.forall(runsHereToo)
     val nativeOpts =
       if (mode == "package" || runsTarget) && nativeOpts0.targetTriples.nonEmpty then
@@ -4698,7 +4766,9 @@ object ScalinoCli:
         val buildOptions = options ++ Coverage.optionsFor(expanded, expanded.filter(isCoverageTestSource))
         val mainClass = buildBinary(expanded, explicitMainClass, extraClasspath, binPathFor, buildOptions, extraCompileOnlyClasspath, o.logLevel, !o.noIncremental, hostOpts, o.watch,
           outForTriple = (mc, _) => targetPathFor(mc))
-        runMeasured(command(mainClass) ++ o.progArgs, coverage, o, runEnvOf(directives, o))
+        programLauncher match
+          case Some(launch) => launch(command(mainClass) ++ o.progArgs, runEnvOf(directives, o))
+          case None => runMeasured(command(mainClass) ++ o.progArgs, coverage, o, runEnvOf(directives, o))
       case "package" if o.formats.nonEmpty && o.formats != List("binary") =>
         def binPathFor(mc: String): Path = Paths.get(".scalino-build").resolve(mc).resolve(hostBinName)
         def binPathForTriple(mc: String, t: String): Path = Paths.get(".scalino-build").resolve(mc).resolve(s"bin-$t")
@@ -4815,7 +4885,7 @@ object ScalinoCli:
         watching()
 
   def handleRunOrCompile(mode: String, args: Array[String]): Unit =
-    val o = defaultToCwd(parseRunOpts(args))
+    val o = commandOpts(args)
     if mode == "compile" && o.out.isDefined then
       die("compile: -o/--output is not valid here -- use 'scalino package -o' to produce a binary")
     // Fail before compiling if the output path can't possibly work.
@@ -4915,7 +4985,7 @@ object ScalinoCli:
   /** `scalino test`; approach in the design note above `readAllBytes`/`ClassInfo`. Unlike
    *  `run`/`compile`, compiles main *and* test scope together in one pass (no `partitionSources`). */
   def handleTest(args: Array[String]): Unit =
-    val o = defaultToCwd(parseRunOpts(args))
+    val o = commandOpts(args)
     o.sources.find(!Files.exists(_)).foreach(p => fileNotFound(p))
     val expanded = expandSources(o.sources)
     if expanded.isEmpty then die("no .scala files found")
@@ -4932,6 +5002,7 @@ object ScalinoCli:
       val coverage = startCoverage(o, expanded, "test")
       // The root module's tests, with its upstream modules (main scope) on the class path.
       val (directives, moduleCp) = Modules.prepare(ownDirectives, expanded, if jsPlatform then "js" else "native", o)
+      if jsPlatform && programLauncher.isDefined then fail("debug: only Scala Native tests can be debugged, these are for Scala.js")
       if jsPlatform then return testJs(expanded, o, directives, moduleCp, coverage)
       directives.scalaVersion.orElse(o.cliScala).foreach { v =>
         if !BuildInfo.scalaVersion.startsWith(v) then
@@ -4946,6 +5017,7 @@ object ScalinoCli:
       val depsCache = Paths.get(".scalino-build").resolve("deps-cache")
       val mainClasspath = resolveDeps((directives.deps ++ o.cliDeps).distinct, depsCache, repos)
       val testOnlyClasspath = resolveDeps(directives.testDeps, depsCache, repos)
+      if programLauncher.isDefined then fetchSourcesBestEffort((directives.deps ++ o.cliDeps ++ directives.testDeps).distinct, depsCache, repos)
       val extraCompileOnlyClasspath = resolveDeps((directives.compileOnlyDeps ++ o.cliCompileOnlyDeps).distinct, depsCache, repos)
       val testClasspath = (moduleCp ++ List(mainClasspath, testOnlyClasspath) ++ directives.jars ++ directives.resourceDirs ++ clientResources.map(_.toString)).filter(_.nonEmpty).mkString(CP_SEP)
       val options = directives.options ++ o.cliOptions ++ directives.testOptions
@@ -5002,9 +5074,7 @@ object ScalinoCli:
 
       val discovered = discoverTestClasses(classesDir, specs, testJars)
       val matches = o.testOnly match
-        case Some(glob) =>
-          val re = globToRegex(glob)
-          discovered.filter(m => re.matches(m.className))
+        case Some(glob) => discovered.filter(m => testOnlyMatches(glob, m.className))
         case None => discovered
       // A selected test's ancestors must stay linkable even if they are discovered test classes
       // themselves (e.g. a concrete base suite).
@@ -5049,8 +5119,11 @@ object ScalinoCli:
           System.err.println("scalino: warning: link with --test-only exclusions failed (a selected test references an excluded test class?) -- retrying with every test class linked")
           build(Set.empty)
         val cmd = if testNativeOpts.targetTriples.exists(Sysroot.isCosmo) then apeCommand(binPath) else List(binPath.toString)
-        val exit = runInherited(cmd ++ o.progArgs, extraEnv = runEnvOf(directives, o))
-        finishCoverage(coverage, exit, o)
+        programLauncher match
+          case Some(launch) => launch(cmd ++ o.progArgs, runEnvOf(directives, o))
+          case None =>
+            val exit = runInherited(cmd ++ o.progArgs, extraEnv = runEnvOf(directives, o))
+            finishCoverage(coverage, exit, o)
 
     if o.watch then
       def resolve() =
@@ -5195,7 +5268,7 @@ object ScalinoCli:
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test repl setup-ide lock publish publish-local clean sysroot daemon coverage init add remove outdated update fmt doctor upgrade version completions help"
+  private val completionSubcommands = "run compile package test debug repl setup-ide lock publish publish-local clean sysroot daemon coverage init add remove outdated update fmt doctor upgrade version completions help"
   private val completionSysrootActions = "build list path"
   private val completionDaemonActions = "status stop"
   private val completionCompletionsActions = "bash zsh fish install"
@@ -5233,7 +5306,7 @@ object ScalinoCli:
     "--formats --package-name --package-version " +
     "--organization --name --module-name --project-version --compute-version --url --license --vcs --description --developer " +
     "--version-scheme --publish-repository --gpg-key --gpg-option --secret-key --secret-key-password --signer --user --password " +
-    "--sources --doc --ivy2-home --m2 --m2-home --dummy --manual-release -h --help --help-full"
+    "--sources --doc --ivy2-home --m2 --m2-home --dummy --manual-release --test --break --lldb-command --batch --dap -h --help --help-full"
 
   private def bashCompletion: String =
     s"""_scalino() {
@@ -5301,7 +5374,7 @@ object ScalinoCli:
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository| \\
        |    -S|--scala|--scala-version|-O|--scalac-option|--scalac-opt|--watching|--watching-path| \\
        |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env| \\
-       |    --native-compile|--native-c-compile|--native-cpp-compile|--native-prune)
+       |    --native-compile|--native-c-compile|--native-cpp-compile|--native-prune|--break|--lldb-command)
        |      COMPREPLY=($$(compgen -f -- "$$cur")); return ;;
        |  esac
        |
@@ -5384,7 +5457,7 @@ object ScalinoCli:
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository|\\
        |    -S|--scala|--scala-version|-O|--scalac-option|--scalac-opt|--watching|--watching-path|\\
        |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env|\\
-       |    --native-compile|--native-c-compile|--native-cpp-compile|--native-prune)
+       |    --native-compile|--native-c-compile|--native-cpp-compile|--native-prune|--break|--lldb-command)
        |      _files; return ;;
        |  esac
        |
@@ -5594,7 +5667,7 @@ object ScalinoCli:
     Completions.check(args(0))
     // commands that build into ./.scalino-build
     val builds = args(0) match
-      case "run" | "compile" | "package" | "test" | "repl" | "console" | "publish-local" | "publish" => true
+      case "run" | "compile" | "package" | "test" | "debug" | "repl" | "console" | "publish-local" | "publish" => true
       case "-h" | "--help" | "--help-full" | "--full-help" | "--version" => false
       case first => first.startsWith("-") || (!KnownCommands.contains(first) && Files.exists(Paths.get(first)))
     if builds then resetBuildDirIfToolchainChanged()
@@ -5610,6 +5683,7 @@ object ScalinoCli:
       case "compile" => handleRunOrCompile("compile", args.drop(1))
       case "package" => handleRunOrCompile("package", args.drop(1))
       case "test" => handleTest(args.drop(1))
+      case "debug" => Debug.handle(args.drop(1))
       case "repl" | "console" => handleRepl(args.drop(1))
       case "setup-ide" => handleSetupIde(args.drop(1))
       case "completions" => handleCompletions(args.drop(1))
