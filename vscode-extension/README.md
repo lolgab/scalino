@@ -48,6 +48,16 @@ It does not download the server, so:
    ```
    It only writes that file. Your editor settings are not touched.
 
+## Debugging
+
+The extension adds a `scalino` debug type for Scala Native programs. F5 on a
+Scala file builds the project with debug info and runs it under LLDB, and
+"Run | Debug" links show up over main methods and test classes
+(`scalino.codeLens.enable` turns them off). It needs `scalino` (next to
+`scalino-lsp`, on `PATH`, or `scalino.scalinoPath`) and `lldb-dap`, see
+[Debugging](../README.md#debugging) in the main README for the launch
+configuration.
+
 ## When something is missing
 
 Look at the "Scalino" output channel (`View` -> `Output`). Setting

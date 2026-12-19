@@ -539,6 +539,14 @@ jobs:
         shell: bash
         run: ./tests/bench/run.sh dist/scalino
 
+      - name: Smoke test -- debugger
+        if: matrix.test == 'trampoline' && startsWith(matrix.target, 'macos')
+        # `scalino debug` with batch LLDB: breakpoints, values, `sn bt`, tests, a release-fast
+        # program stopped for GCs, and the debug adapter. See tests/debug/run.sh. macOS only for
+        # now: LLDB comes with the Command Line Tools there; Linux is not verified yet.
+        shell: bash
+        run: ./tests/debug/run.sh dist/scalino
+
       - name: Smoke test -- stack-allocated objects (escape analysis)
         if: matrix.test == 'escape'
         # Every release mode stack-allocates objects the escape analysis
