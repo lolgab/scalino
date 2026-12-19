@@ -300,7 +300,8 @@ The log goes to stderr, never to stdout: `scalino run . | jq` and
 Pass files or directories, in any order. scalino finds the entry point by
 itself, whether it is an `@main`, an `extends App` or a `def main`. Files under
 `test/` or `src/test/scala/`, and files called `<name>.test.scala`, are test
-scope, as in scala-cli.
+scope, as in scala-cli. Files under `bench/` and files called
+`<name>.bench.scala` are [benchmarks](#benchmarks).
 
 A directory brings in every `.scala` file below it. To leave some out, put
 `exclude` in a source, usually `project.scala`:
@@ -435,6 +436,94 @@ scalino: 2 passed, 0 failed, 0 errored, 0 skipped
 
 `--test-only <glob>` leaves the other suites out of the link altogether, and
 anything after `--` goes to the framework.
+
+### Benchmarks
+
+`scalino bench` is the `cargo bench` of a scalino project. Benchmarks live in
+`<name>.bench.scala` files or under `bench/` (or `benches/`), which `run`,
+`test` and `package` leave out. A group of them is an object extending
+`scalino.bench.Benchmarks`, a small library `bench` compiles in with them:
+
+```console
+$ cat bench/Sorting.scala
+import scalino.bench.*
+
+object Sorting extends Benchmarks:
+  val data = Array.fill(10_000)(scala.util.Random.nextInt())
+  bench("sorted")(data.sorted)
+  bench("sort in place", data.clone())(a => java.util.Arrays.sort(a))
+
+object Fib extends Benchmarks:
+  bench("fib(1000)")(fib(1000))
+
+$ scalino bench --save main
+...
+Running benchmarks (release-fast)
+Fib/fib(1000)             30.50 µs/op  ±0.8%   126.2 KiB/op
+Sorting/sorted            307.5 µs/op  ±0.9%    89.9 KiB/op
+Sorting/sort in place     305.9 µs/op  ±1.2%    50.8 KiB/op
+Saved as 'main' (.scalino-build/bench/main.tsv)
+
+$ scalino bench --only Sorting --compare main
+...
+compared with main
+Sorting/sorted            309.8 µs/op  ±1.5%    90.2 KiB/op  +0.7% (no change)
+Sorting/sort in place     309.7 µs/op  ±1.5%    51.1 KiB/op  +1.2% (no change)
+```
+
+The second form of `bench` builds a fresh input for every call, outside the
+timing, for a body that changes what it gets. What a body returns is kept, so
+the optimizer can't throw the work away; inside a body,
+`Blackhole.consume(x)` keeps a value the same way (it costs about a
+nanosecond).
+
+Each benchmark is warmed up for 300ms, then timed for 1s in 20 samples
+(`--warmup`, `--time`, `--samples`). The table has the median time per call,
+the spread of the samples and the bytes allocated per call. The program is
+linked in `release-fast` mode, as timings of a debug build tell you little; a
+`//> using nativeMode` or `--native-mode` wins.
+
+Every run is kept as the baseline `last`, and `--save <name>` keeps one under
+a name, in `.scalino-build/bench/` (an upgrade of scalino keeps them, `scalino
+clean` doesn't). `--compare <name>` adds the change of the median: it counts as
+faster or slower when it is over 2% (`--noise`) and the two runs' samples differ
+by a Mann-Whitney test. Under `bench -w` each run is compared with the one
+before. `--only` takes part of an id (`Sorting/`) or a glob (`'*/sort*'`),
+`--list` prints the ids, and `--format json` writes the results to stdout, with
+the table on stderr.
+
+In CI, `--fail-on-regression` makes `--compare` exit with 1 when a benchmark
+got slower by a change that counts, and names it. Here `sorted` now sorts
+twice:
+
+```console
+$ scalino bench --only Sorting --compare main --fail-on-regression
+...
+compared with main
+Sorting/sorted            600.0 µs/op  ±1.0%   179.6 KiB/op  +97.9% slower
+Sorting/sort in place     296.9 µs/op  ±1.5%    50.7 KiB/op  -1.7% (no change)
+regressed against main: Sorting/sorted (+97.9%)
+```
+
+A shared CI runner is noisy, so give it a wider `--noise` than your laptop.
+
+`--js` runs the benchmarks on node (or `--js-runtime`), linked with
+fullLinkJS. Each one runs in a node process of its own, as JMH forks a JVM:
+in a shared process, V8 compiles a later benchmark's code with what it learned
+from the earlier ones, and its times depend on the order. That costs a node
+start per benchmark, about 90ms on a laptop. The warm-up is 1s there, to leave V8
+time to optimize, and there is no allocation column:
+
+```console
+$ scalino bench --js --only Sorting
+...
+Running benchmarks (Scala.js fullLinkJS on node)
+Sorting/sorted            2.177 ms/op  ±0.2%
+Sorting/sort in place     2.177 ms/op  ±0.3%
+```
+
+A baseline remembers its platform, and a Scala.js run won't compare with a
+Scala Native one.
 
 ### Coverage
 

@@ -2111,8 +2111,16 @@ object ScalinoCli:
     val underSrcMain = segments.zip(segments.drop(1)).contains(("src", "main"))
     p.getFileName.toString.endsWith(".test.scala") || (!underSrcMain && segments.contains("test"))
 
+  /** Benchmark scope, only `scalino bench` builds it: `<name>.bench.scala`, or a path segment named `bench`
+   *  or `benches` (outside `src/main/`, as for tests). A benchmark under `test/` is a benchmark. */
+  def isBenchSource(p: Path): Boolean =
+    val segments = p.iterator().asScala.map(_.toString).toList
+    val underSrcMain = segments.zip(segments.drop(1)).contains(("src", "main"))
+    p.getFileName.toString.endsWith(".bench.scala") || (!underSrcMain && segments.exists(s => s == "bench" || s == "benches"))
+
+  /** (main, test): benchmarks are in neither. */
   def partitionSources(sources: List[Path]): (List[Path], List[Path]) =
-    sources.partition(s => !isTestSource(s))
+    sources.filterNot(isBenchSource).partition(s => !isTestSource(s))
 
   // Compile + link, mirroring bin/scalino-bootstrap with directive-resolved deps on the classpath.
 
@@ -3132,7 +3140,7 @@ object ScalinoCli:
       case _ => fail(s"expected one linked JavaScript module, scalino-jslink reported ${modules.size}")
 
   /** `--js-runtime node|deno|bun`, set from the command line by the build entry points. */
-  private var jsRuntime = "node"
+  var jsRuntime = "node"
   /** Whether the program is linked to WebAssembly (set by `resolveJsOpts`): node then has to be 24 or later. */
   private var jsWasm = false
   private var nodeChecked = false
@@ -3741,6 +3749,50 @@ object ScalinoCli:
        |                             (test only); the rest are left out of the linked binary entirely
        |""".stripMargin
 
+  private def oBench: String =
+    s"""|  --only <pattern>           only the benchmarks whose id (`Group/name`) contains <pattern>, or
+       |                             matches it when it has `*` or `?` (bench only)
+       |  --save <name>              keep the results as the baseline <name> (bench only)
+       |  --compare <name>           compare with the baseline <name>; `last` is the previous run (bench only)
+       |  --fail-on-regression       with --compare: exit with 1 when a benchmark got slower (bench only)
+       |  --time <duration>          time spent measuring each benchmark: 1s by default (bench only)
+       |  --warmup <duration>        time spent warming each one up first: 300ms by default, 1s on
+       |                             Scala.js (bench only)
+       |  --samples <n>              samples per benchmark: 20 by default (bench only)
+       |  --noise <percent>          a change smaller than this is no change: 2 by default (bench only)
+       |  --format json              the results as JSON on stdout, the table on stderr (bench only)
+       |  --list                     print the benchmark ids, run nothing (bench only)
+       |""".stripMargin
+
+  private def benchNote: String =
+    s"""|`bench` builds the main sources with the benchmark ones: `<name>.bench.scala` files and
+       |the files under a `bench/` or `benches/` directory, which `run`, `test` and `package`
+       |leave out. A benchmark group is an object extending scalino.bench.Benchmarks (the
+       |small library `bench` compiles in with them):
+       |
+       |  object Sorting extends scalino.bench.Benchmarks:
+       |    val data = Array.fill(10_000)(scala.util.Random.nextInt())
+       |    bench("sorted")(data.sorted)
+       |    bench("sort in place", data.clone())(a => java.util.Arrays.sort(a))
+       |
+       |The second form builds a fresh input for each call, outside the timing. What a body
+       |returns is kept, so the optimizer can't skip the work; inside a body,
+       |scalino.bench.Blackhole.consume(x) does the same for a value. The program is linked
+       |in release-fast mode (Scala.js: fullLinkJS) unless `--native-mode`, `--js-mode` or their
+       |directives say otherwise.
+       |
+       |Each benchmark is warmed up, then timed in samples; the table shows the median time per
+       |call, the spread of the samples (standard deviation) and the bytes allocated per call.
+       |Results are kept in .scalino-build/bench/: `last` is always the previous run, `--save`
+       |names one. A change against `--compare` counts when it is bigger than `--noise` and the
+       |samples of the two runs differ (a Mann-Whitney U test, 95%); `--fail-on-regression`
+       |then fails the command when one got slower, for CI. Under `-w` each run is compared with
+       |the one before. A baseline belongs to the platform it was measured on: a Scala.js run
+       |can't be compared with a Scala Native one. Scala.js runs on node (`--js-runtime`), each
+       |benchmark in a process of its own (V8 would otherwise optimize a benchmark's code with
+       |what it saw in the earlier ones), and has no allocation column.
+       |""".stripMargin
+
   private def oCoverage: String =
     s"""|  --coverage                 build with coverage instrumentation, run, and print a coverage
        |                             table (`run` and `test`; see "coverage" below)
@@ -4064,6 +4116,8 @@ object ScalinoCli:
        |`<name>.test.scala` are test scope
        |and excluded from `run`/`compile` -- scala-cli's convention. `test`
        |compiles both scopes together (test sources depend on main scope).
+       |files called `<name>.bench.scala` and files under `bench/` or `benches/`
+       |are benchmarks: only `bench` builds them, with the main scope.
        |""".stripMargin
 
   private def incrementalNote: String =
@@ -4152,6 +4206,7 @@ object ScalinoCli:
          |  scalino <sources...>     run (the default command): `scalino Hello.scala`, `scalino .`
          |  scalino run              compile and run
          |  scalino test             compile and run the tests
+         |  scalino bench            compile and run the benchmarks (release build)
          |  scalino repl             interactive Scala REPL
          |  scalino compile          compile only
          |  scalino package          link a native binary (`-o <out>`), or package it (`--format deb,rpm,docker,tar,brew`)
@@ -4202,6 +4257,7 @@ object ScalinoCli:
          |  scalino compile [options]               compile only, no link (see build output)
          |  scalino package <sources...> [options] -o <out>   compile and link a native binary
          |  scalino test [options] [-- <framework args>]   compile and run tests in the current directory
+         |  scalino bench [options]                compile, link (release-fast) and run the benchmarks
          |  scalino repl [sources...] [options]    interactive Scala REPL (interpreted, no linking)
          |  scalino setup-ide <sources...> [options]   write .scalino-build/scalino-lsp.json for editor LSP support
          |  scalino lock <sources...> [options]    resolve dependencies and write scalino.lock.json
@@ -4229,11 +4285,12 @@ object ScalinoCli:
          |$sourcesNote
          |$incrementalNote
          |${Color.bold("options:", out)}
-         |$oMain$oDeps$oRepo$oScala$oScalac$oWatch$oInterpret$oArgsFile$oOut$oVerbose$oQuiet$oColor$oTestFw$oTestOnly$oCoverage$oNoInc$oOffline$oProgArgs$oRepl
+         |$oMain$oDeps$oRepo$oScala$oScalac$oWatch$oInterpret$oArgsFile$oOut$oVerbose$oQuiet$oColor$oTestFw$oTestOnly$oCoverage$oBench$oNoInc$oOffline$oProgArgs$oRepl
          |$nativeHeader$nativeOpts
          |$directivesBlock
          |$lockNote
          |$testNote
+         |$benchNote
          |$coverageNote
          |$scriptsNote
          |$replNote
@@ -4241,7 +4298,7 @@ object ScalinoCli:
          |$completionsNote""".stripMargin, out))
 
   val HelpCommands: Set[String] =
-    Set("run", "compile", "package", "test", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version", "fmt")
+    Set("run", "compile", "package", "test", "bench", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version", "fmt")
 
   /** `scalino <command> --help`: usage plus only the options/notes that apply to
    *  that command. */
@@ -4271,6 +4328,11 @@ object ScalinoCli:
           sourcesNote + "\n" + incrementalNote + "\n" +
           opts(common + oWatch + oTestFw + oTestOnly + oCoverage + oProgArgs) +
           nativeHeader + nativeOpts + "\n" + directivesBlock + "\n" + testNote + "\n" + coverageNote
+      case "bench" =>
+        head("scalino bench [options]", "Compile, link (release-fast or fullLinkJS) and run the benchmarks in the current directory.") +
+          sourcesNote + "\n" + incrementalNote + "\n" +
+          opts(common + oWatch + oBench) +
+          nativeHeader + nativeOpts + "\n" + jsHeader + "\n" + directivesBlock + "\n" + benchNote
       case "repl" =>
         head("scalino repl [sources...] [options]", "Start an interactive Scala REPL.") +
           opts(common + oRepl) + directivesBlock + "\n" + replNote
@@ -4920,12 +4982,30 @@ object ScalinoCli:
       sys.exit(runInherited(cmd, extraEnv = runEnvOf(directives, o)))
     catch case BuildFailed(msg) => exitBuildFailure(msg)
 
+  /** `test` and `bench` run what they build here: only a triple this machine runs, built like `package`
+   *  builds it (the sysroot, its static C-library addons, lld), e.g. to test against the sysroot's OpenSSL.
+   *  A musl binary is static: it also runs on a glibc machine of the same architecture, which is how a CI
+   *  runner tests what it deploys. */
+  def runnableHere(n: NativeOpts, classpath: String, cmd: String, what: String): NativeOpts =
+    if n.targetTriples.isEmpty then n
+    else
+      val host = Packaging.detectHost()
+      def runsHere(t: String): Boolean =
+        val target = Packaging.hostFromTriple(t)
+        target == host || (target.os == "linux" && host.os == "linux" && target.arch == host.arch && target.isMusl) || runsHereToo(t)
+      if n.targetTriples.size > 1 || !n.targetTriples.forall(runsHere) then
+        fail(s"$cmd: can't run $what built for ${n.targetTriples.mkString(", ")} on this machine (${host.triple}) -- only a triple it can run works")
+      n.copy(
+        sysroots = Sysroot.resolve(n.targetTriples, n.sysroots),
+        libAddons = Sysroot.resolveAddons(n.targetTriples, classpath),
+        ldPath = Sysroot.ensureLld(n.targetTriples))
+
   /** `scalino test`; approach in the design note above `readAllBytes`/`ClassInfo`. Unlike
    *  `run`/`compile`, compiles main *and* test scope together in one pass (no `partitionSources`). */
   def handleTest(args: Array[String]): Unit =
     val o = defaultToCwd(parseRunOpts(args))
     o.sources.find(!Files.exists(_)).foreach(p => fileNotFound(p))
-    val expanded = expandSources(o.sources)
+    val expanded = expandSources(o.sources).filterNot(isBenchSource)
     if expanded.isEmpty then die("no .scala files found")
 
     def attempt(expandedIn: List[Path]): Int =
@@ -4985,23 +5065,7 @@ object ScalinoCli:
       // lazy: runs pkg-config, needed only by a probe that isn't cached or by a link
       lazy val testNativeOpts =
         val n0 = resolveNativeOpts(directives, o)
-        val n = if clientResources.nonEmpty then n0.copy(embedResources = true) else n0
-        if n.targetTriples.isEmpty then n
-        else
-          // The tests run here: only a triple this machine runs, built like `package` builds it (the
-          // sysroot, its static C-library addons, lld), e.g. to test against the sysroot's OpenSSL.
-          // A musl binary is static: it also runs on a glibc machine of the same architecture, which is
-          // how a CI runner tests what it deploys.
-          val host = Packaging.detectHost()
-          def runsHere(t: String): Boolean =
-            val target = Packaging.hostFromTriple(t)
-            target == host || (target.os == "linux" && host.os == "linux" && target.arch == host.arch && target.isMusl) || runsHereToo(t)
-          if n.targetTriples.size > 1 || !n.targetTriples.forall(runsHere) then
-            fail(s"test: can't run tests built for ${n.targetTriples.mkString(", ")} on this machine (${host.triple}) -- only a triple it can run works")
-          n.copy(
-            sysroots = Sysroot.resolve(n.targetTriples, n.sysroots),
-            libAddons = Sysroot.resolveAddons(n.targetTriples, testClasspath),
-            ldPath = Sysroot.ensureLld(n.targetTriples))
+        runnableHere(if clientResources.nonEmpty then n0.copy(embedResources = true) else n0, testClasspath, "test", "tests")
       val probeCacheDir = Paths.get(".scalino-build").resolve("test-probe-cache")
       val specs = probeFingerprints(frameworkFqcns, testClasspath, cc, classesDir, probeCacheDir, o.logLevel, testNativeOpts)
       if specs.isEmpty then
@@ -5062,7 +5126,7 @@ object ScalinoCli:
 
     if o.watch then
       def resolve() =
-        val srcs = try expandSources(o.sources.filter(Files.exists(_))) catch case _: java.io.IOException => Nil
+        val srcs = try expandSources(o.sources.filter(Files.exists(_))).filterNot(isBenchSource) catch case _: java.io.IOException => Nil
         (srcs, try Modules.watchedSources(parseDirectives(srcs)) catch case _: java.io.IOException => Nil)
       watchLoop(resolve) { current =>
         try attempt(current)
@@ -5170,6 +5234,18 @@ object ScalinoCli:
           mainProject,
           project("test", "main" :: moduleIds(ownDirectives, modules), testSources, testCp,
             allDirectives.options ++ o.cliOptions ++ allDirectives.testOptions))
+    // Benchmarks see main and the `scalino.bench` library `bench` compiles in with them.
+    val benchSources = allExpanded.filter(isBenchSource)
+    val benchProjects =
+      if benchSources.isEmpty then Nil
+      else
+        val benchDirectives = Modules.withUpstream(parseDirectives(benchSources), modules)
+        val benchCp =
+          if jsPlatform then resolveJsDeps((jsBaseDeps ++ mainDirectives.deps ++ benchDirectives.deps ++ o.cliDeps).distinct, depsCache, repos)
+          else resolveDeps((mainDirectives.deps ++ benchDirectives.deps ++ o.cliDeps).distinct, depsCache, repos)
+        List(project("bench", "main" :: moduleIds(ownDirectives, modules), benchSources :+ Bench.writeApiSource(js = jsPlatform),
+          List(benchCp) ++ mainDirectives.jars ++ mainDirectives.resourceDirs ++ benchDirectives.jars ++ benchDirectives.resourceDirs,
+          mainDirectives.options ++ benchDirectives.options ++ o.cliOptions))
     val clientProjects = clients.flatMap { c =>
       val saved = jsPlatform
       jsPlatform = true
@@ -5180,7 +5256,7 @@ object ScalinoCli:
           moduleProjects(c.modules)
       finally jsPlatform = saved
     }
-    val json = (projects ++ moduleProjects(modules) ++ clientProjects).mkString("[\n", ",\n", "\n]\n")
+    val json = (projects ++ benchProjects ++ moduleProjects(modules) ++ clientProjects).mkString("[\n", ",\n", "\n]\n")
 
     // Inside .scalino-build/ (patches/scala3-0015) rather than dotty's ".dotty-ide.json" at the
     // root, so one .gitignore entry covers it.
@@ -5203,7 +5279,7 @@ object ScalinoCli:
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test repl setup-ide lock publish publish-local clean sysroot daemon coverage init add remove outdated update fmt doctor upgrade version completions help"
+  private val completionSubcommands = "run compile package test bench repl setup-ide lock publish publish-local clean sysroot daemon coverage init add remove outdated update fmt doctor upgrade version completions help"
   private val completionSysrootActions = "build list path"
   private val completionDaemonActions = "status stop"
   private val completionCompletionsActions = "bash zsh fish install"
@@ -5232,7 +5308,7 @@ object ScalinoCli:
     "--main-class --dep --dependency --compile-dep --compile-only-dependency " +
     "-r --repo --repository -S --scala --scala-version -O --scalac-option --scalac-opt " +
     "-w --watch --watching --watching-path --args-file -o --output --format --pkg-name --pkg-version --release-url -v --verbose -q --quiet " +
-    "--color --test-framework --test-only --coverage --coverage-report --coverage-dir --coverage-fail-under --coverage-fail-under-branches --coverage-fail-under-file --no-incremental --no-daemon --offline --interpret --repl-init-script --repl-quit-after-init --native-mode --native-gc --native-lto " +
+    "--color --test-framework --test-only --only --fail-on-regression --save --compare --time --warmup --samples --noise --list --coverage --coverage-report --coverage-dir --coverage-fail-under --coverage-fail-under-branches --coverage-fail-under-file --no-incremental --no-daemon --offline --interpret --repl-init-script --repl-quit-after-init --native-mode --native-gc --native-lto " +
     "--native-target-triple --native-sysroot --native-clang --native-clangpp --native-linking --post-link --run-env --native-compile --native-c-compile " +
     "--native-cpp-compile --native-pkg-config --native-prune --native-target --embed-resources --native-multithreading " +
     "--native-gc-stw-sweep --native-heap-histogram --native-debug-info --native-optimize " +
@@ -5548,8 +5624,9 @@ object ScalinoCli:
       if !prev.contains(stamp) then
         System.err.println("scalino: .scalino-build was made by another scalino build -- rebuilding from scratch")
         DotcDaemon.stopUnder(buildDir)
-        // the IDE's project file is not a cache: `setup-ide` wrote it, and scalino-lsp refreshes it by itself
-        val keep = Set("scalino-lsp.json")
+        // the IDE's project file is not a cache: `setup-ide` wrote it, and scalino-lsp refreshes it by itself;
+        // nor are the benchmark baselines, which say how fast the program was with the scalino before
+        val keep = Set("scalino-lsp.json", "bench")
         val st = Files.list(buildDir)
         val entries =
           try
@@ -5564,7 +5641,7 @@ object ScalinoCli:
   // Boolean flags are also accepted before the sub-command (`scalino -w compile`, mill/bun-style)
   // and hoisted after it. Value-taking flags aren't: their value looks like the sub-command.
   private val HoistableFlags = Set("-w", "--watch", "-v", "--verbose", "-q", "--quiet", "--no-incremental", "--no-daemon", "--offline")
-  private val HoistTargets = Set("run", "compile", "package", "test", "setup-ide", "lock", "publish", "publish-local", "repl")
+  private val HoistTargets = Set("run", "compile", "package", "test", "bench", "setup-ide", "lock", "publish", "publish-local", "repl")
 
   def hoistLeadingFlags(args: Array[String]): Array[String] =
     val lead = args.takeWhile(HoistableFlags.contains)
@@ -5602,7 +5679,7 @@ object ScalinoCli:
     Completions.check(args(0))
     // commands that build into ./.scalino-build
     val builds = args(0) match
-      case "run" | "compile" | "package" | "test" | "repl" | "console" | "publish-local" | "publish" => true
+      case "run" | "compile" | "package" | "test" | "bench" | "repl" | "console" | "publish-local" | "publish" => true
       case "-h" | "--help" | "--help-full" | "--full-help" | "--version" => false
       case first => first.startsWith("-") || (!KnownCommands.contains(first) && Files.exists(Paths.get(first)))
     if builds then resetBuildDirIfToolchainChanged()
@@ -5618,6 +5695,7 @@ object ScalinoCli:
       case "compile" => handleRunOrCompile("compile", args.drop(1))
       case "package" => handleRunOrCompile("package", args.drop(1))
       case "test" => handleTest(args.drop(1))
+      case "bench" => Bench.handle(args.drop(1))
       case "repl" | "console" => handleRepl(args.drop(1))
       case "setup-ide" => handleSetupIde(args.drop(1))
       case "completions" => handleCompletions(args.drop(1))
