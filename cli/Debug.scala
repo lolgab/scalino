@@ -311,6 +311,13 @@ object Debug:
             case _ => Map.empty) ++ (args.get("env") match
             case Some(m: Map[String, Any] @unchecked) => m
             case _ => Map.empty)
+          // The debug info names the sources by their real path: when the editor's differs (a
+          // link in the way, like macOS's /var -> /private/var), map one to the other
+          val asGiven = cwd.toAbsolutePath.normalize
+          val real = try asGiven.toRealPath() catch case _: java.io.IOException => asGiven
+          val sourceMap =
+            if real == asGiven || args.contains("sourceMap") then Map.empty
+            else Map("sourceMap" -> List(List(real.toString, asGiven.toString)))
           val ours = Set("sources", "mainClass", "test", "testOnly", "scalinoArgs", "args", "env", "cwd", "program", "initCommands")
           val passed = args.filterNot((k, _) => ours(k))
           Right(request + ("arguments" -> (passed ++ Map(
@@ -319,7 +326,7 @@ object Debug:
             "cwd" -> built.getOrElse("cwd", cwd.toString),
             // "K=V" strings: what every version of lldb-dap (and lldb-vscode) takes
             "env" -> env.toList.map((k, v) => s"$k=$v"),
-            "initCommands" -> (initCommands ++ strings(args.getOrElse("initCommands", Nil)))) ++
+            "initCommands" -> (initCommands ++ strings(args.getOrElse("initCommands", Nil)))) ++ sourceMap ++
             // Scala names in the call stack, as `bt` shows them (lldb-dap 17 and later)
             (if args.contains("customFrameFormat") || !Files.isRegularFile(formatterPath) then Map.empty
              else Map("customFrameFormat" -> "${script.frame:ScalaNativeLLDBFormatter.frame_function_name}")))))
