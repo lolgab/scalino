@@ -1,0 +1,259 @@
+diff --git a/nativelib/src/main/resources/scala-native/sanitizerOptions.c b/nativelib/src/main/resources/scala-native/sanitizerOptions.c
+new file mode 100644
+index 0000000..e87b906
+--- /dev/null
++++ b/nativelib/src/main/resources/scala-native/sanitizerOptions.c
+@@ -0,0 +1,32 @@
++// Default runtime options of the sanitizers, for binaries built with
++// NativeConfig.sanitizer. ASAN_OPTIONS, TSAN_OPTIONS and UBSAN_OPTIONS still
++// override them. abort_on_error=0: exit with the sanitizer's exit code, as on
++// Linux, not SIGABRT (macOS's default).
++#if defined(__has_feature)
++
++#define SANITIZER_HOOK __attribute__((visibility("default"), used))
++
++#if __has_feature(address_sanitizer)
++// Fake stacks move locals off the thread stack, where the GC no longer sees
++// them. The GC's safepoint traps and stack guards are its own SIGSEGV/SIGBUS.
++// The GC heap is not malloc's: leak checking would report what it points to.
++SANITIZER_HOOK const char *__asan_default_options(void) {
++    return "detect_stack_use_after_return=0:"
++           "allow_user_segv_handler=1:handle_segv=0:handle_sigbus=0:"
++           "detect_leaks=0:abort_on_error=0";
++}
++#endif
++
++#if __has_feature(thread_sanitizer)
++SANITIZER_HOOK const char *__tsan_default_options(void) {
++    return "handle_segv=0:handle_sigbus=0:abort_on_error=0";
++}
++#endif
++
++#if __has_feature(undefined_behavior_sanitizer)
++SANITIZER_HOOK const char *__ubsan_default_options(void) {
++    return "print_stacktrace=1:abort_on_error=0";
++}
++#endif
++
++#endif
+diff --git a/tools/src/main/scala/scala/scalanative/build/LLVM.scala b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
+index 56779ba..86cd975 100644
+--- a/tools/src/main/scala/scala/scalanative/build/LLVM.scala
++++ b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
+@@ -179,6 +179,7 @@ private[scalanative] object LLVM {
+ 
+     val flags: Seq[String] =
+       buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
++        (if (isIR) irSanitizerFlags else sanitizerIgnorelist) ++
+         target ++ langOptions ++ platformFlags ++ debugFlags ++
+         configFlags ++ Seq("-fvisibility=hidden", opt) ++
+         framePointerFlags ++
+@@ -664,6 +665,44 @@ private[scalanative] object LLVM {
+       case _ => Seq.empty
+     }
+ 
++  /** AddressSanitizer: no redzones between the generated globals. The runtime
++   *  walks some of them as arrays (a section of class references, for one).
++   */
++  private def irSanitizerFlags(implicit config: Config): Seq[String] =
++    config.compilerConfig.sanitizer match {
++      case Some(Sanitizer.AddressSanitizer) => Seq("-mllvm", "-asan-globals=0")
++      case _                                => Nil
++    }
++
++  /** The C code the sanitizer leaves alone. ThreadSanitizer: the GC's plain
++   *  accesses to its metadata and to object headers, its atomics still
++   *  synchronize. UndefinedBehaviorSanitizer: Scala Native's own libraries,
++   *  so that it reports the program's C code.
++   */
++  private def sanitizerIgnorelist(implicit config: Config): Seq[String] = {
++    // src: is the file compiled, not a header: objectHeader.h by name
++    val entries = config.compilerConfig.sanitizer match {
++      case Some(Sanitizer.ThreadSanitizer) =>
++        Seq("src:*/scala-native/gc/*", "fun:Object_*", "fun:ObjectHeader_*")
++      case Some(Sanitizer.UndefinedBehaviourSanitizer) =>
++        Seq("nativelib", "javalib", "clib", "posixlib", "windowslib", "auxlib")
++          .map(lib => s"src:*/dependencies/${lib}_native*")
++      case _ => Nil
++    }
++    if (entries.isEmpty) Nil
++    else {
++      val file = config.workDir.resolve("sanitizer-ignorelist.txt")
++      val content = entries.mkString("", "\n", "\n")
++      // files compile in parallel
++      synchronized {
++        val upToDate = Files.exists(file) &&
++          new String(Files.readAllBytes(file), "UTF-8") == content
++        if (!upToDate) Files.write(file, content.getBytes("UTF-8"))
++      }
++      Seq(s"-fsanitize-ignorelist=${file.abs}")
++    }
++  }
++
+   private def target(implicit config: Config): Seq[String] =
+     config.llvmTargetTriple match {
+       case Some(tt) => Seq("-target", tt)
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+index 0f48732..d1682d9 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+@@ -69,6 +69,12 @@ private[scalanative] object Lower {
+     import meta._
+     import meta.layouts.{ArrayHeader, ClassRtti, ITable, Rtti}
+ 
++    // Fields and array elements are unordered atomics, which never tear. ThreadSanitizer
++    // takes atomics for synchronization, so with it they are plain accesses it checks.
++    private val plainAccessOrder: Option[nir.MemoryOrder] =
++      if (config.sanitizer.contains(build.Sanitizer.ThreadSanitizer)) None
++      else Some(nir.MemoryOrder.Unordered)
++
+     private trait Extractor[T] {
+       def unapply(name: nir.Global): Option[T]
+       def unapply(ty: nir.Type): Option[T] = ty match {
+@@ -1473,8 +1479,8 @@ private[scalanative] object Lower {
+       // No explicit memory order for load of final field,
+       // all final fields are loaded after a acquire fence
+       val memoryOrder =
+-        if (field.attrs.isVolatile) nir.MemoryOrder.SeqCst
+-        else nir.MemoryOrder.Unordered
++        if (field.attrs.isVolatile) Some(nir.MemoryOrder.SeqCst)
++        else plainAccessOrder
+ 
+       // Acquire memory fence before loading a final field
+       if (field.attrs.isFinal && {
+@@ -1483,7 +1489,7 @@ private[scalanative] object Lower {
+           }) buf.fence(nir.MemoryOrder.Acquire)
+ 
+       val elem = genFieldElemOp(buf, genVal(buf, obj), name)
+-      genLoadOp(buf, n, nir.Op.Load(ty, elem, Some(memoryOrder)))
++      genLoadOp(buf, n, nir.Op.Load(ty, elem, memoryOrder))
+     }
+ 
+     def genFieldstoreOp(
+@@ -1501,10 +1507,10 @@ private[scalanative] object Lower {
+       // No explicit memory order for store of final field,
+       // all final fields are published with release fence when existing the constructor
+       val memoryOrder =
+-        if (field.attrs.isVolatile) nir.MemoryOrder.SeqCst
+-        else nir.MemoryOrder.Unordered
++        if (field.attrs.isVolatile) Some(nir.MemoryOrder.SeqCst)
++        else plainAccessOrder
+       val elem = genFieldElemOp(buf, genVal(buf, obj), name)
+-      genStoreOp(buf, n, nir.Op.Store(ty, elem, value, Some(memoryOrder)))
++      genStoreOp(buf, n, nir.Op.Store(ty, elem, value, memoryOrder))
+     }
+ 
+     def genFieldOp(
+@@ -3294,7 +3300,7 @@ private[scalanative] object Lower {
+ 
+       val arrTy = arrayMemoryLayout(arr.ty, ty)
+       val elemPtr = buf.elem(arrTy, arr, arrayValuePath(idx), unwind)
+-      genLoadOp(buf, n, nir.Op.Load(ty, elemPtr, Some(nir.MemoryOrder.Unordered)))
++      genLoadOp(buf, n, nir.Op.Load(ty, elemPtr, plainAccessOrder))
+     }
+ 
+     def genArraystoreOp(
+@@ -3311,7 +3317,7 @@ private[scalanative] object Lower {
+ 
+       val arrTy = arrayMemoryLayout(arr.ty, ty)
+       val elemPtr = buf.elem(arrTy, arr, arrayValuePath(idx), unwind)
+-      genStoreOp(buf, n, nir.Op.Store(ty, elemPtr, value, Some(nir.MemoryOrder.Unordered)))
++      genStoreOp(buf, n, nir.Op.Store(ty, elemPtr, value, plainAccessOrder))
+     }
+ 
+     def genArraylengthOp(
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala b/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala
+index c4b9000..18beaa1 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala
+@@ -22,7 +22,24 @@ private[scalanative] class Metadata(
+    *  IncrementalCodeGenContext.
+    */
+   def emissionFacts: Seq[Any] =
+-    Seq(keepFramePointers, usesCompactClassRefs, usesCompactHeaders, usesTinyHeaders)
++    Seq(keepFramePointers, usesCompactClassRefs, usesCompactHeaders, usesTinyHeaders, sanitizerAttr)
++
++  /** The function attribute that makes LLVM's sanitizer pass instrument the generated code, if any */
++  final val sanitizerAttr: Option[llvm.ir.AttributeKind] =
++    config.sanitizer.collect {
++      case build.Sanitizer.AddressSanitizer => llvm.ir.AttributeKind.SanitizeAddress
++      case build.Sanitizer.ThreadSanitizer  => llvm.ir.AttributeKind.SanitizeThread
++    }
++
++  /** Whether the sanitizer checks the body of `name`. ThreadSanitizer leaves out the runtime's
++   *  threads, monitors and String's hash cache: they race on purpose. Their atomics are still
++   *  seen, so what they synchronize stays synchronized.
++   */
++  def sanitizes(name: nir.Global): Boolean =
++    sanitizerAttr.isDefined && {
++      config.sanitizer != Some(build.Sanitizer.ThreadSanitizer) ||
++      !Metadata.racesOnPurpose(name.top.id)
++    }
+ 
+   /** See ClassReference */
+   final val usesCompactHeaders = ClassReference.usesCompactHeaders(config)
+@@ -236,3 +253,18 @@ private[scalanative] class Metadata(
+     }
+   }
+ }
++
++private[scalanative] object Metadata {
++
++  /** Classes whose plain fields are read and written by several threads on purpose */
++  private val racyPrefixes = Seq(
++    "scala.scalanative.runtime.",
++    "java.lang.Thread",
++    "java.lang.PlatformThreadContext",
++    "java.lang.impl.",
++    "java.lang.String"
++  )
++
++  def racesOnPurpose(owner: String): Boolean =
++    racyPrefixes.exists(owner.startsWith)
++}
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
+index a169f0a..7101a1f 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
+@@ -362,7 +362,8 @@ private[codegen] abstract class AbstractCodeGen(
+   private def functionAttrs(
+       attrs: nir.Attrs,
+       retty: nir.Type,
+-      isDecl: Boolean
++      isDecl: Boolean,
++      sanitize: Boolean = false
+   ): ir.AttributeListId = {
+     val fn = mutable.ArrayBuffer.empty[ir.Attribute]
+     def add(kind: ir.AttributeKind): Unit = fn += ir.Attribute.Enum(kind)
+@@ -381,6 +382,9 @@ private[codegen] abstract class AbstractCodeGen(
+     // See Metadata.keepFramePointers
+     if (meta.keepFramePointers && !isDecl)
+       fn += ir.Attribute.Str("frame-pointer", "non-leaf")
++    // Sanitizer passes skip functions without these: clang adds them to C
++    // functions, but not to the bitcode it is given
++    if (sanitize) meta.sanitizerAttr.foreach(add)
+     moduleBuilder.attributes.list(
+       fn = moduleBuilder.attributes.set(fn.toSeq: _*),
+       ret = returnAttrs(retty)
+@@ -956,7 +960,7 @@ private[codegen] abstract class AbstractCodeGen(
+         mn,
+         functionType(sig),
+         ir.CallingConv.C,
+-        functionAttrs(attrs, retty, isDecl),
++        functionAttrs(attrs, retty, isDecl, sanitize = !isDecl && meta.sanitizes(name)),
+         // Only with landing pads, or the unwinder calls it in every frame
+         defn match {
+           case defn: nir.Defn.Define if defn.hasUnwind => os.personality
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/ir/Attributes.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/ir/Attributes.scala
+index 30508ad..aed9fcb 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/llvm/ir/Attributes.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/ir/Attributes.scala
+@@ -76,6 +76,8 @@ private[scalanative] object AttributeKind {
+   val AllocatedPointer = kind("allocptr", Code.AttributeKind.AllocatedPointer, Form.Enum)
+   val AllocKind = kind("allockind", Code.AttributeKind.AllocKind, Form.Int)
+   val Memory = kind("memory", Code.AttributeKind.Memory, Form.Int, since = 16)
++  val SanitizeAddress = kind("sanitize_address", Code.AttributeKind.SanitizeAddress, Form.Enum)
++  val SanitizeThread = kind("sanitize_thread", Code.AttributeKind.SanitizeThread, Form.Enum)
+ }
+ 
+ /** An attribute of a function, of its result or of a parameter. */
