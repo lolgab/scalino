@@ -17,7 +17,7 @@
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, Paths}
 import scala.collection.mutable
-import ScalinoCli.{BuildFailed, Color, die, fail}
+import ScalinoCli.{BuildFailed, Color, die, fail, unknownOption}
 
 object Profile:
 
@@ -263,12 +263,11 @@ object Profile:
     root
 
   /** Reads the raw profile the program left and writes the reports. Returns false when there is none. */
-  def report(flags: Flags, quiet: Boolean): Boolean =
-    val raw0 = rawPath
-    if !Files.exists(raw0) then
+  def report(flags: Flags, quiet: Boolean, from: Path = rawPath): Boolean =
+    if !Files.exists(from) then
       System.err.println(Color.warn("scalino: the program wrote no profile (killed by a signal, or it called _exit?)"))
       return false
-    val raw = parse(new String(Files.readAllBytes(raw0), UTF_8))
+    val raw = parse(new String(Files.readAllBytes(from), UTF_8))
     val mode = raw.mode
     val dir = flags.dir
     Files.createDirectories(dir)
@@ -284,6 +283,30 @@ object Profile:
     println(s"Flamegraph: $shown/$mode.html")
     if !quiet then println(Color.gray(s"Also $shown/$mode.speedscope.json (speedscope.app) and $shown/$mode.folded", System.out))
     true
+
+  /** `scalino profile [file]`: the reports again, from the last `--profile` run or from the file a
+   *  program wrote with SCALANATIVE_PROFILE set (a packaged binary, say). */
+  def handle(args: Array[String]): Unit =
+    var flags = Flags(mode = Some("cpu"))
+    var file: Option[Path] = None
+    var quiet = false
+    var i = 0
+    while i < args.length do
+      args(i) match
+        case a if a == "--profile-dir" || a.startsWith("--profile-dir=") =>
+          val (f, used) = parseFlag(args, i, flags); flags = f; i += used
+        case "-q" | "--quiet" => quiet = true
+        case a if a.startsWith("-") => unknownOption(a)
+        case a if file.isEmpty => file = Some(Paths.get(a))
+        case a => die(s"profile: one file at a time, not $a too")
+      i += 1
+    val from = file.getOrElse(rawPath)
+    if !Files.exists(from) then
+      die(if file.isDefined then s"profile: no such file: $from" else "profile: no profile yet, run `scalino run --profile` first")
+    val ok =
+      try report(flags, quiet, from)
+      catch case BuildFailed(msg) => ScalinoCli.exitBuildFailure(msg)
+    sys.exit(if ok then 0 else 1)
 
   def printSummary(raw: Raw, root: Node): Unit =
     val total = root.total.toDouble

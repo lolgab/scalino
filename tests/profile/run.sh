@@ -7,6 +7,7 @@
 # - `--profile=alloc` attributes allocated bytes to the functions that allocate them;
 # - the profile is written when the program calls System.exit, and its exit code is kept;
 # - a program started from a profiled one is not profiled into the same file;
+# - a packaged binary run with SCALANATIVE_PROFILE writes a profile `scalino profile` reports;
 # - `test --profile` profiles the test run.
 # Needs network (munit) and python3.
 #
@@ -158,6 +159,16 @@ echo "$out"
 expect "$out" "child env: none"
 expect "$out" "Flamegraph: ./prof/cpu.html"
 [[ -s prof/cpu.speedscope.json ]] || fail "missing prof/cpu.speedscope.json"
+
+echo "== a packaged binary, profiled by the environment, reported by \`scalino profile\`"
+cd "$WORK/cpu"
+"$SCALINO" package . -o prog --native-mode release-fast >/dev/null 2>&1 || fail "package failed"
+SCALANATIVE_PROFILE="$WORK/cpu/raw.txt" ./prog >/dev/null
+head -1 raw.txt | grep -q '^scalino-profile 1$' || fail "unexpected raw profile: $(head -1 raw.txt)"
+out="$("$SCALINO" profile raw.txt --profile-dir packaged 2>&1)" || fail "scalino profile failed: $out"
+echo "$out"
+expect "$out" "Main\$.fib"
+[[ -s packaged/cpu.html ]] || fail "missing packaged/cpu.html"
 
 echo "== test --profile"
 mkdir -p "$WORK/tests/test" && cd "$WORK/tests"

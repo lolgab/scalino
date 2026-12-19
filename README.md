@@ -583,6 +583,76 @@ statements as on Scala Native. Under `run -w --coverage` the table is printed
 each time the program ends: on its own, when it is stopped for a rebuild, or on
 Ctrl+C, which suits a server you poke at by hand. `--interpret` isn't supported.
 
+### Profiling
+
+`--profile` runs the program with Scala Native's sampling profiler switched on
+and writes a flamegraph when it exits. Nothing else to install, and no root:
+
+```console
+$ scalino run . --profile
+...
+done 322140144
+
+CPU profile: 2.01 s on 8 threads, 1766 samples
+    self   total  function
+   69.7%   69.7%  Main$.fib(Int)
+   12.7%   22.4%  java.util.ArraysSpecializedMethods.pdqPartitionRight(Array[Int], Int, Int, Ptr, Ptr)
+    8.1%    8.1%  scala.scalanative.unsafe.Ptr.rawptr
+    6.5%   28.9%  java.util.ArraysSpecializedMethods.pdqLoop(Array[Int], Int, Int, Int, Boolean, Ptr, Ptr)
+    1.1%    1.1%  scala.runtime.ScalaRunTime$.array_update(Object, Int, Object)
+    0.8%    1.2%  scalanative_GC_alloc_small
+...
+Flamegraph: ./profile/cpu.html
+Also ./profile/cpu.speedscope.json (speedscope.app) and ./profile/cpu.folded
+```
+
+`profile/cpu.html` is a self-contained flamegraph: click a frame to zoom in,
+type a regex to see how much time matches it. The same samples go to
+`cpu.speedscope.json`, which [speedscope](https://www.speedscope.app) opens
+with its time-order and left-heavy views, and to `cpu.folded`, the collapsed
+stacks `flamegraph.pl` and inferno read. `--profile-dir` puts them somewhere
+else.
+
+About a thousand times a second of CPU time, the profiler records the stack of
+every thread that is running, weighing each sample by the CPU time the thread
+used since its last one. Threads that are blocked don't show up, so this is
+where the CPU goes, not where the program waits. The program is built in
+`release-fast` unless `--native-mode` says otherwise: a debug build's profile
+says little about the optimized one. Inlined methods are part of their
+caller's frame.
+
+`--profile=alloc` records where memory is allocated instead, about every
+512 KiB a thread allocates, and the table and flamegraph count bytes:
+
+```console
+$ scalino run . --profile=alloc
+...
+Allocation profile: 1.91 GiB allocated on 1 thread, sampled every 512.0 KiB (3877 samples)
+    self   total  function
+   80.7%   80.7%  Main$.big
+   19.2%   19.2%  Main$.small
+```
+
+`scalino test --profile` profiles the test run. The profile is written when
+the program exits: at the end of `main`, on `System.exit`, or on Ctrl+C; a
+program killed with SIGKILL leaves none. Under `run -w` you get one each time
+the program ends, also when it is restarted after an edit.
+
+The profiler is part of the runtime and starts when `SCALANATIVE_PROFILE`
+names a file, so a binary from `scalino package` can be profiled too, wherever
+it runs:
+
+```console
+$ SCALANATIVE_PROFILE=prof.txt ./myapp
+$ scalino profile prof.txt
+```
+
+`scalino profile` with no file reports the last `--profile` run again.
+`SCALANATIVE_PROFILE_HZ` changes the rate (pass it with `--run-env`), and
+`SCALANATIVE_PROFILE_ALLOC=<bytes>` samples allocations. It works on macOS and Linux, on arm64 and x86_64. Not on
+Windows, Cosmopolitan binaries or Scala.js; for the latter, node's
+`--cpu-prof` writes a profile Chrome's DevTools open.
+
 ### Toolkits
 
 `//> using toolkit default` adds the [Scala Toolkit](https://docs.scala-lang.org/toolkit/introduction.html)

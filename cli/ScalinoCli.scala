@@ -4292,6 +4292,7 @@ object ScalinoCli:
          |  scalino publish          publish the library to Maven Central
          |  scalino publish-local    publish the library to ~/.ivy2/local
          |  scalino coverage         reports from the last `--coverage` run
+         |  scalino profile          the flamegraph from the last `--profile` run, or from a file
          |  scalino setup-ide        set the project up for the editor (scalino-lsp)
          |
          |${Color.bold("toolchain:", out)}
@@ -4341,6 +4342,7 @@ object ScalinoCli:
          |  scalino clean                         delete the .scalino-build directory
          |  scalino daemon [status|stop [all]]    list or stop the background compilers (see --no-daemon)
          |  scalino coverage [options]             coverage reports from the last `test --coverage` / `run --coverage`
+         |  scalino profile [file] [options]       profile reports from the last `--profile` run, or from a SCALANATIVE_PROFILE file
          |  scalino init [dir] [-t <template>]     the files of a new project (templates: ${Init.templates.map(_.name).mkString(", ")})
          |  scalino add <dep>... [--test]          add `//> using dep` lines, at the latest stable version when none is given
          |  scalino remove <dep>...                remove them
@@ -4371,7 +4373,7 @@ object ScalinoCli:
          |$completionsNote""".stripMargin, out))
 
   val HelpCommands: Set[String] =
-    Set("run", "compile", "package", "test", "bench", "debug", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version", "fmt")
+    Set("run", "compile", "package", "test", "bench", "debug", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version", "fmt")
 
   /** `scalino <command> --help`: usage plus only the options/notes that apply to
    *  that command. */
@@ -4470,6 +4472,9 @@ object ScalinoCli:
       case "coverage" =>
         head("scalino coverage [report] [options]", "Print and write coverage reports from the last instrumented run, without building or running.") +
           opts(oCoverage.linesIterator.drop(2).mkString("", "\n", "\n") + oQuiet) + coverageNote
+      case "profile" =>
+        head("scalino profile [file] [options]", "Print and write the profile reports again: from the last `--profile` run, or from the file a program wrote with SCALANATIVE_PROFILE set.") +
+          opts(oProfile.linesIterator.drop(3).mkString("", "\n", "\n") + oQuiet) + profileNote
       case "init" =>
         head("scalino init [dir] [-t <template>] [-y]", "Write the files of a new project, here or in a new directory.") +
           s"""|On a terminal it asks which template; -t names one, and -y takes the first.
@@ -5410,7 +5415,7 @@ object ScalinoCli:
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test bench debug repl setup-ide lock publish publish-local clean sysroot daemon coverage init add remove outdated update fmt doctor upgrade version completions help"
+  private val completionSubcommands = "run compile package test bench debug repl setup-ide lock publish publish-local clean sysroot daemon coverage profile init add remove outdated update fmt doctor upgrade version completions help"
   private val completionSysrootActions = "build list path"
   private val completionDaemonActions = "status stop"
   private val completionCompletionsActions = "bash zsh fish install"
@@ -5792,7 +5797,7 @@ object ScalinoCli:
       safe(e.printStackTrace(), ())
       sys.exit(1)
 
-  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "lock", "upgrade", "help", "init", "add", "remove", "outdated", "update", "doctor", "fmt")
+  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "lock", "upgrade", "help", "init", "add", "remove", "outdated", "update", "doctor", "fmt")
 
   /** A command that is not a build: what the shared code reports with `fail` (a directive it cannot
    *  read, a tool missing from the PATH) is this command's error message, not an unexpected one. */
@@ -5835,6 +5840,7 @@ object ScalinoCli:
       case "sysroot" => Sysroot.handle(args.drop(1))
       case "daemon" => DotcDaemon.handle(args.drop(1))
       case "coverage" => Coverage.handle(args.drop(1))
+      case "profile" => Profile.handle(args.drop(1))
       case "upgrade" => plain(Upgrade.handle(args.drop(1)))
       case "init" => plain(Init.handle(args.drop(1)))
       case "add" => plain(Deps.add(args.drop(1)))
