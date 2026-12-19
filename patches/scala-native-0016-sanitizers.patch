@@ -36,8 +36,25 @@ index 0000000..e87b906
 +#endif
 +
 +#endif
+diff --git a/tools/src/main/scala/scala/scalanative/build/Config.scala b/tools/src/main/scala/scala/scalanative/build/Config.scala
+index 39a6555..f3b40fc 100644
+--- a/tools/src/main/scala/scala/scalanative/build/Config.scala
++++ b/tools/src/main/scala/scala/scalanative/build/Config.scala
+@@ -279,7 +279,11 @@ sealed trait Config {
+             .resolve(compilerConfig)
+             .values
+             .trapBasedYieldPoints
+-            .getOrElse(compilerConfig.mode.isInstanceOf[Mode.Release])
++            .getOrElse(
++              // a trap is a signal, and sanitizers make each one slow
++              compilerConfig.mode.isInstanceOf[Mode.Release] &&
++                compilerConfig.sanitizer.isEmpty
++            )
+         }
+       case _ => false
+     }
 diff --git a/tools/src/main/scala/scala/scalanative/build/LLVM.scala b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
-index 56779ba..86cd975 100644
+index 56779ba..28e06e1 100644
 --- a/tools/src/main/scala/scala/scalanative/build/LLVM.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
 @@ -179,6 +179,7 @@ private[scalanative] object LLVM {
@@ -48,7 +65,7 @@ index 56779ba..86cd975 100644
          target ++ langOptions ++ platformFlags ++ debugFlags ++
          configFlags ++ Seq("-fvisibility=hidden", opt) ++
          framePointerFlags ++
-@@ -664,6 +665,44 @@ private[scalanative] object LLVM {
+@@ -664,6 +665,47 @@ private[scalanative] object LLVM {
        case _ => Seq.empty
      }
  
@@ -71,6 +88,9 @@ index 56779ba..86cd975 100644
 +    val entries = config.compilerConfig.sanitizer match {
 +      case Some(Sanitizer.ThreadSanitizer) =>
 +        Seq("src:*/scala-native/gc/*", "fun:Object_*", "fun:ObjectHeader_*")
++      // it touches the stack below the current frame to grow it
++      case Some(Sanitizer.AddressSanitizer) =>
++        Seq("src:*/stackOverflowGuards.c")
 +      case Some(Sanitizer.UndefinedBehaviourSanitizer) =>
 +        Seq("nativelib", "javalib", "clib", "posixlib", "windowslib", "auxlib")
 +          .map(lib => s"src:*/dependencies/${lib}_native*")
