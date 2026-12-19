@@ -2901,6 +2901,7 @@ object ScalinoCli:
         tmp.toFile.setExecutable(true)
         Files.move(tmp, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
       finally Files.deleteIfExists(tmp)
+      Debug.copySymbols(actual, out)
       // `actual` stays the untouched link output (the copy above is what the hooks modify), so the next
       // build starts from an unhooked binary whether or not it relinked. A failed hook leaves no binary.
       try runPostLink(nativeOpts.postLink, out.toAbsolutePath.normalize)

@@ -633,6 +633,16 @@ Binaries carry no source-level debug info (DWARF) unless you ask. Pass
 `--native-debug-info` or `//> using nativeDebugInfo true` and lldb, gdb and
 profilers show Scala sources and line numbers.
 
+On macOS the debug info is not in the binary but in a `.dSYM` directory next
+to it: `scalino package -o app --native-debug-info` writes `app` and
+`app.dSYM`, and the two go together. The dSYM also carries Scala Native's LLDB
+script, which LLDB offers to load when it opens `app`; say yes once with
+`settings set target.load-script-from-symbol-file true` in `~/.lldbinit`. On
+Linux the debug info stays inside the binary, and the script is
+`share/lldb/ScalaNativeLLDBFormatter.py` in the scalino installation:
+`command script import` it. The `tar`, `deb`, `rpm` and other `--format`
+archives hold the binary only.
+
 ### Debugging
 
 `scalino debug` builds with debug info, in debug mode and without the

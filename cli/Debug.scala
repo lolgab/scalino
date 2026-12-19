@@ -70,12 +70,55 @@ object Debug:
       else "install LLDB, e.g. apt install lldb, dnf install lldb"
     s"$what not found -- $how, or set ${if what == "lldb" then "SCALINO_LLDB" else "SCALINO_LLDB_DAP"} to its path"
 
-  /** LLDB commands that load the script. */
+  /** LLDB commands that load the script. A dSYM next to the program has a copy too (see
+   *  `copySymbols`): LLDB is told not to offer it, this one is already loaded. */
   def initCommands: List[String] =
-    if Files.isRegularFile(formatterPath) then List(s"command script import \"$formatterPath\"")
+    if Files.isRegularFile(formatterPath) then
+      List("settings set target.load-script-from-symbol-file false", s"command script import \"$formatterPath\"")
     else
       System.err.println(Color.warn(s"scalino: warning: $formatterPath is missing: values and backtraces show as Scala Native compiles them"))
       Nil
+
+  // ---- debug symbols next to a built binary ------------------------------------------------------
+
+  /** LLDB names a dSYM's script after the program, as a Python module (see Scala Native's
+   *  LLVM.embedLLDBScript). */
+  private def scriptModule(program: String): String =
+    val keywords = Set("False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+      "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
+      "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield")
+    val sanitized = program.map(c => if c == '.' || c == '-' || c == ' ' then '_' else c)
+    if keywords(sanitized) then "_" + sanitized else sanitized
+
+  /** On macOS the debug info of a binary linked with it is not in the binary but in `<binary>.dSYM`,
+   *  which the link writes next to the link output. Puts a copy next to `out`, the binary built
+   *  from it, renamed after it, and with the LLDB script that LLDB loads from there; removes a
+   *  stale one when the build has none. Elsewhere the debug info stays in the binary. */
+  def copySymbols(linked: Path, out: Path): Unit =
+    val from = linked.resolveSibling(linked.getFileName.toString + ".dSYM")
+    val to = out.resolveSibling(out.getFileName.toString + ".dSYM")
+    if from.toAbsolutePath.normalize == to.toAbsolutePath.normalize then return
+    deleteRecursively(to)
+    if Files.isDirectory(from) then
+      val linkedName = linked.getFileName.toString
+      val outName = out.getFileName.toString
+      Files.walk(from).iterator().asScala.foreach { src =>
+        val rel = from.relativize(src)
+        val parts = rel.iterator().asScala.map(_.toString).toList
+        // Contents/Resources/DWARF/<program> and Contents/Resources/Python/<module>.py
+        val renamed = parts match
+          case List("Contents", "Resources", "DWARF", `linkedName`) => List("Contents", "Resources", "DWARF", outName)
+          case List("Contents", "Resources", "Python", _) => Nil
+          case other => other
+        if renamed.nonEmpty || parts.isEmpty then
+          val dst = renamed.foldLeft(to)(_.resolve(_))
+          if Files.isDirectory(src) then Files.createDirectories(dst)
+          else copyBinary(src, dst)
+      }
+      if Files.isRegularFile(formatterPath) then
+        val python = to.resolve("Contents").resolve("Resources").resolve("Python")
+        Files.createDirectories(python)
+        Files.copy(formatterPath, python.resolve(scriptModule(outName) + ".py"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
 
   // ---- the command ---------------------------------------------------------------------------------
 
@@ -153,7 +196,9 @@ object Debug:
     // With breakpoints there is nothing to do before running it
     val start = if breaks.nonEmpty then List("run") else Nil
     val commands = initCommands ++ breaks ++ start ++ f.commands
-    val lldbCmd = List(lldb) ++ (if f.batch then List("--batch") else Nil) ++
+    // Before the program is loaded, or LLDB already offered its dSYM's copy of the script
+    val before = List("-O", "settings set target.load-script-from-symbol-file false")
+    val lldbCmd = List(lldb) ++ (if f.batch then List("--batch") else Nil) ++ before ++
       commands.flatMap(c => List("-o", c)) ++ List("--", cmd.head) ++ cmd.tail
     if !f.batch then
       val hint = if breaks.isEmpty then "`b File.scala:<line>` or `sn break <Class.method>`, then `run`" else "`c` continues"
