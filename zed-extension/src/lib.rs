@@ -11,12 +11,14 @@
 //
 // The "scalino" debug adapter is `scalino debug --dap` (cli/Debug.scala): it builds the program a
 // debug scenario names, then hands over to lldb-dap. Its configuration is documented in
-// debug_adapter_schemas/scalino.json.
+// debug_adapter_schemas/scalino.json. The "scalino" locator turns the `scalino run` and `scalino
+// test` tasks of the gutter's buttons (languages/scala/runnables.scm and tasks.json) into debug
+// scenarios for it.
 
 use zed_extension_api::{
     self as zed, serde_json, settings::LspSettings, DebugAdapterBinary, DebugConfig, DebugRequest,
     DebugScenario, DebugTaskDefinition, Result, StartDebuggingRequestArguments,
-    StartDebuggingRequestArgumentsRequest,
+    StartDebuggingRequestArgumentsRequest, TaskTemplate,
 };
 
 const SERVER_ID: &str = "scalino-lsp";
@@ -154,6 +156,64 @@ impl zed::Extension for ScalinoLspExtension {
             config: configuration.to_string(),
             tcp_connection: None,
         })
+    }
+
+    // `scalino run|test <sources> [options] [-- args]` as a debug scenario: the
+    // adapter builds the program itself, so there is no build step.
+    fn dap_locator_create_scenario(
+        &mut self,
+        _locator_name: String,
+        build_task: TaskTemplate,
+        resolved_label: String,
+        _debug_adapter_name: String,
+    ) -> Option<DebugScenario> {
+        let command = std::path::Path::new(&build_task.command).file_name()?.to_str()?;
+        if command != "scalino" && command != "scalino.exe" {
+            return None;
+        }
+        let mut args = build_task.args.iter();
+        let test = match args.next()?.as_str() {
+            "run" => false,
+            "test" => true,
+            _ => return None,
+        };
+        let mut configuration = serde_json::json!({ "request": "launch", "test": test });
+        let (mut sources, mut extra, mut program_args) = (vec![], vec![], vec![]);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--" => {
+                    program_args.extend(args.by_ref().cloned());
+                }
+                "--main-class" => configuration["mainClass"] = args.next()?.clone().into(),
+                "--test-only" => configuration["testOnly"] = args.next()?.clone().into(),
+                // `-w` rebuilds and reruns: one debug session is one run
+                "-w" | "--watch" => {}
+                other if other.starts_with('-') => extra.push(other.to_string()),
+                other if extra.is_empty() => sources.push(other.to_string()),
+                other => extra.push(other.to_string()),
+            }
+        }
+        configuration["sources"] = sources.into();
+        configuration["scalinoArgs"] = extra.into();
+        configuration["args"] = program_args.into();
+        if let Some(cwd) = build_task.cwd {
+            configuration["cwd"] = cwd.into();
+        }
+        Some(DebugScenario {
+            label: resolved_label.replacen("scalino", "Debug", 1),
+            adapter: ADAPTER.into(),
+            build: None,
+            config: configuration.to_string(),
+            tcp_connection: None,
+        })
+    }
+
+    fn run_dap_locator(
+        &mut self,
+        _locator_name: String,
+        _build_task: TaskTemplate,
+    ) -> Result<DebugRequest, String> {
+        Err("the scalino debug adapter builds the program itself".into())
     }
 }
 

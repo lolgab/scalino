@@ -1529,6 +1529,19 @@ object ScalinoCli:
         case many => fail(s"multiple possible entry points found (${many.sorted.mkString(", ")}) -- pass --main-class to pick one (`package` takes several: --main-class ${many.sorted.mkString(",")})")
     }
 
+  /** `--main-class Main` for `app.Main`: a name without a package picks the entry point of that
+   *  name when there is a single one (editors' run buttons know the name, not the package). */
+  def resolveMainClassName(classesDir: Path, name: String): String =
+    if name.contains('.') then name
+    else
+      val candidates =
+        if walkClassFiles(classesDir).nonEmpty then findMainClasses(classesDir)
+        else findMainClassesNir(classesDir)
+      if candidates.contains(name) then name
+      else candidates.filter(_.endsWith("." + name)) match
+        case List(one) => one
+        case _ => name
+
   /** `explicit` as given to `--main-class`/`//> using mainClass`, possibly a comma-separated list. */
   def splitMainClasses(explicit: Option[String]): List[String] =
     explicit.toList.flatMap(_.split(",")).map(_.trim).filter(_.nonEmpty).distinct
@@ -1962,6 +1975,12 @@ object ScalinoCli:
 
   /** Translates a scala-cli-style glob (`*` within a path segment, `**` across segments, `?` one
    *  char) to an anchored regex; `getPathMatcher("glob:...")` is unverified in this javalib port. */
+  /** `--test-only`: a glob over the fully-qualified name; one without a dot also matches the bare
+   *  class name (`CalcSuite` selects `app.CalcSuite`). */
+  def testOnlyMatches(glob: String, className: String): Boolean =
+    val re = globToRegex(glob)
+    re.matches(className) || (!glob.contains('.') && re.matches(className.substring(className.lastIndexOf('.') + 1)))
+
   def globToRegex(glob: String): scala.util.matching.Regex =
     val sb = new StringBuilder("^")
     var i = 0
@@ -2845,7 +2864,7 @@ object ScalinoCli:
 
     val mainClasses = splitMainClasses(explicitMainClass) match
       case Nil => List(detectMainClass(compiledDir, None))
-      case some => some
+      case some => some.map(resolveMainClassName(compiledDir, _))
     // Same check as handleRunOrCompile's, for the default name (no -o) that
     // is only known now -- still before the (slow) link step.
     for mainClass <- mainClasses do
@@ -3608,9 +3627,7 @@ object ScalinoCli:
     val local = jsClassTable(List(classesDir.toString)).values.toList
     val discovered = matchTestClasses(local, specs, table.get)
     val matches = o.testOnly match
-      case Some(glob) =>
-        val re = globToRegex(glob)
-        discovered.filter(m => re.matches(m.className))
+      case Some(glob) => discovered.filter(m => testOnlyMatches(glob, m.className))
       case None => discovered
     if matches.isEmpty then
       if !o.quiet then
@@ -5129,9 +5146,7 @@ object ScalinoCli:
 
       val discovered = discoverTestClasses(classesDir, specs, testJars)
       val matches = o.testOnly match
-        case Some(glob) =>
-          val re = globToRegex(glob)
-          discovered.filter(m => re.matches(m.className))
+        case Some(glob) => discovered.filter(m => testOnlyMatches(glob, m.className))
         case None => discovered
       // A selected test's ancestors must stay linkable even if they are discovered test classes
       // themselves (e.g. a concrete base suite).
