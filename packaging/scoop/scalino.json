@@ -1,19 +1,19 @@
 {
-    "version": "0.0.40",
+    "version": "0.0.41",
     "description": "Scala 3 toolchain that compiles straight to native binaries, no JVM at any step",
     "homepage": "https://github.com/lolgab/scalino",
     "license": "Apache-2.0",
     "notes": "The first build downloads the C toolchain it links with (llvm-mingw's clang and lld, about 190 MB).",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/lolgab/scalino/releases/download/v0.0.40/scalino-v0.0.40-windows-x86_64.zip",
-            "hash": "cd687ad49fb1aa961b97ae540346eb39daa3ab497c144c6f098bf369529784ad",
-            "extract_dir": "scalino-v0.0.40-windows-x86_64"
+            "url": "https://github.com/lolgab/scalino/releases/download/v0.0.41/scalino-v0.0.41-windows-x86_64.zip",
+            "hash": "7415677e351cfecf1bf7a57f7f74627ad240080618a25d5d0b7009089fd3b3ee",
+            "extract_dir": "scalino-v0.0.41-windows-x86_64"
         },
         "arm64": {
-            "url": "https://github.com/lolgab/scalino/releases/download/v0.0.40/scalino-v0.0.40-windows-arm64.zip",
-            "hash": "a37abc5bedb162512ed843f45546d392d729b6fe673ceb157d038e72f6fd9222",
-            "extract_dir": "scalino-v0.0.40-windows-arm64"
+            "url": "https://github.com/lolgab/scalino/releases/download/v0.0.41/scalino-v0.0.41-windows-arm64.zip",
+            "hash": "81385fbc7256e489d95c53c3f6a3b69cd971141943e67db191a65d2281fc6d23",
+            "extract_dir": "scalino-v0.0.41-windows-arm64"
         }
     },
     "bin": [
