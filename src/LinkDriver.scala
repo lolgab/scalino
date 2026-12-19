@@ -241,8 +241,12 @@ object LinkDriver:
           .withMultithreading(if opts.multithreading then Some(true) else None)
           .withGCStwSweep(opts.gcStwSweep)
           // Opt-in (`--debug-info`): off by default.
+          // The compiler records source paths relative to its working directory, the
+          // project's, which is this one: the debug info then names the files there.
           .withSourceLevelDebuggingConfig(
-            if opts.debugInfo then SourceLevelDebuggingConfig.enabled else SourceLevelDebuggingConfig.disabled
+            if opts.debugInfo then
+              SourceLevelDebuggingConfig.enabled.withCustomSourceRoots(Seq(Paths.get("").toAbsolutePath.normalize))
+            else SourceLevelDebuggingConfig.disabled
           )
           .withIncrementalCompilation(opts.incrementalCompilation)
           .withOptimize(opts.optimize)
