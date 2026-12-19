@@ -79,7 +79,17 @@ object Profile:
 
   // ---- the runtime's output -----------------------------------------------------------------------
 
-  final case class Stack(thread: Long, weight: Long, frames: Array[Int]) // innermost frame first
+  private def baseName(file: String): String = file.substring(math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1)
+
+  /** A frame of a sample: a function and, when the executable has debug info, where the function
+   *  starts (`file`, `start`) and the line the sample is at (`lineFile`, `line`), which can be in
+   *  another file when code was inlined. Empty and 0 when unknown. */
+  final case class Frame(name: String, file: String = "", start: Int = 0, lineFile: String = "", line: Int = 0):
+    /** What the reports show: `Main$.fib(Int) Main.scala:3` */
+    def label: String = if file.isEmpty then name else s"$name ${baseName(file)}:$start"
+    def lineLabel: String = if lineFile.isEmpty || line <= 0 then "" else s"${baseName(lineFile)}:$line"
+
+  final case class Stack(thread: Long, weight: Long, frames: Array[Int]) // addresses, innermost first
 
   final case class Raw(
     mode: String,
@@ -87,9 +97,14 @@ object Profile:
     interval: Long,
     dropped: Long,
     mainThread: Long,
-    names: Array[String], // demangled
-    modules: Array[String],
-    stacks: Array[Stack]
+    executable: String,
+    names: Array[String], // demangled, per symbol
+    starts: Array[Long], // where each symbol's function starts in the executable's file, or -1
+    symbols: Array[Int], // per address
+    fileAddresses: Array[Long], // per address: in the executable's file, or -1
+    stacks: Array[Stack],
+    // per address, innermost first: more than one when the debug info has inlined functions there
+    frames: Array[Array[Frame]]
   )
 
   def parse(text: String): Raw =
@@ -100,30 +115,162 @@ object Profile:
       val l = lines(i); i += 1; l
     def field(name: String): String =
       val l = next()
-      if !l.startsWith(name + " ") then fail(s"unexpected line in the profile: $l")
+      if !l.startsWith(name + " ") && l != name then fail(s"unexpected line in the profile: $l")
       l.drop(name.length + 1)
-    if next() != "scalino-profile 1" then fail("not a profile this version of scalino can read")
+    def hex(s: String): Long = if s == "-" || s.isEmpty then -1L else java.lang.Long.parseUnsignedLong(s, 16)
+    if next() != "scalino-profile 2" then fail("not a profile this version of scalino can read")
     val mode = field("mode")
     var hz = 0L
     var interval = 0L
     if mode == "cpu" then hz = field("hz").toLong else interval = field("interval").toLong
     val dropped = field("dropped").toLong
     val mainThread = field("main").toLong
+    val executable = field("executable")
     val n = field("symbols").toInt
     val names = new Array[String](n)
-    val modules = new Array[String](n)
+    val starts = new Array[Long](n)
     for k <- 0 until n do
-      val l = next()
-      val tab = l.indexOf('\t')
-      names(k) = demangle(if tab < 0 then l else l.substring(0, tab))
-      modules(k) = if tab < 0 then "" else l.substring(tab + 1)
+      val parts = next().split('\t')
+      names(k) = demangle(parts(0))
+      starts(k) = if parts.length > 2 then hex(parts(2)) else -1L
+    val a = field("addresses").toInt
+    val symbols = new Array[Int](a)
+    val fileAddresses = new Array[Long](a)
+    for k <- 0 until a do
+      val parts = next().split('\t')
+      symbols(k) = parts(0).toInt
+      fileAddresses(k) = if parts.length > 1 then hex(parts(1)) else -1L
     val m = field("stacks").toInt
     val stacks = new Array[Stack](m)
     for k <- 0 until m do
       val parts = next().split('\t')
       val frames = if parts.length < 3 || parts(2).isEmpty then Array.emptyIntArray else parts(2).split(' ').map(_.toInt)
       stacks(k) = Stack(parts(0).toLong, parts(1).toLong, frames)
-    Raw(mode, hz, interval, dropped, mainThread, names, modules, stacks)
+    val frames = symbols.map(sym => Array(Frame(names(sym))))
+    Raw(mode, hz, interval, dropped, mainThread, executable, names, starts, symbols, fileAddresses, stacks, frames)
+
+  // ---- file and line numbers ----------------------------------------------------------------------
+
+  /** What a symbolizer says of an address, innermost first: (function, file, line) */
+  private type Located = List[(String, String, Int)]
+
+  private def runTool(cmd: List[String], input: String): Option[String] =
+    val in = Files.createTempFile("scalino-symbolize", ".txt")
+    try
+      Files.write(in, input.getBytes(UTF_8))
+      val pb = new java.lang.ProcessBuilder(cmd*)
+      pb.redirectInput(in.toFile)
+      pb.redirectError(java.lang.ProcessBuilder.Redirect.DISCARD)
+      val proc = pb.start()
+      val out = new String(proc.getInputStream.readAllBytes(), UTF_8)
+      if proc.waitFor() == 0 then Some(out) else None
+    catch case _: java.io.IOException => None
+    finally Files.deleteIfExists(in)
+
+  /** Splits a symbolizer's output into one group of lines per address. */
+  private def groups(out: String, startsGroup: String => Boolean): List[List[String]] =
+    val all = mutable.ListBuffer.empty[List[String]]
+    var cur = mutable.ListBuffer.empty[String]
+    def flush(): Unit = if cur.nonEmpty then { all += cur.toList; cur = mutable.ListBuffer.empty }
+    for l <- out.split('\n') do
+      if l.isEmpty then flush()
+      else
+        if startsGroup(l) then flush()
+        cur += l
+    flush()
+    all.toList
+
+  private def knownFile(f: String): Boolean = f.nonEmpty && !f.startsWith("??")
+
+  private val WithColumn = """^(.*):(\d+):\d+$""".r
+  private val WithLine = """^(.*):(\d+)$""".r
+
+  /** `/src/Main.scala:3:7` or `/src/Main.scala:3` -> (file, line) */
+  private def fileLine(s: String): (String, Int) =
+    s.replaceAll(" \\(discriminator \\d+\\)$", "") match
+      case WithColumn(f, l) => (f, l.toInt)
+      case WithLine(f, l) => (f, l.toInt)
+      case t => (t, 0)
+
+  private def llvmSymbolizer(tool: String, exe: String, addrs: Seq[Long]): Option[Seq[Located]] =
+    runTool(List(tool, s"--obj=$exe", "--functions=linkage", "--no-demangle", "--inlines"),
+      addrs.map(a => f"0x$a%x").mkString("", "\n", "\n")).map { out =>
+      groups(out, _ => false).map(_.grouped(2).collect { case List(fn, loc) =>
+        val (file, line) = fileLine(loc)
+        (fn, file, line)
+      }.toList)
+    }.filter(_.length == addrs.length)
+
+  private val AtosLine = """^(.*) \(in [^)]*\)(?: \+ \d+)? \((.*):(\d+)\)$""".r
+
+  private def atos(exe: String, addrs: Seq[Long]): Option[Seq[Located]] =
+    val in = Files.createTempFile("scalino-atos", ".txt")
+    try
+      Files.write(in, addrs.map(a => f"0x$a%x").mkString("", "\n", "\n").getBytes(UTF_8))
+      runTool(List("atos", "-o", exe, "-i", "-f", in.toString), "").map { out =>
+        groups(out, _ => false).map(_.collect { case AtosLine(fn, file, line) => (fn, file, line.toInt) })
+      }.filter(_.length == addrs.length)
+    finally Files.deleteIfExists(in)
+
+  private def addr2line(exe: String, addrs: Seq[Long]): Option[Seq[Located]] =
+    runTool(List("addr2line", "-a", "-f", "-i", "-e", exe), addrs.map(a => f"0x$a%x").mkString("", "\n", "\n")).map { out =>
+      groups(out, _.matches("0x[0-9a-fA-F]+")).map(_.drop(1).grouped(2).collect { case List(fn, loc) =>
+        val (file, line) = fileLine(loc)
+        (fn, file, line)
+      }.toList)
+    }.filter(_.length == addrs.length)
+
+  /** llvm-symbolizer on the PATH or next to clang. */
+  private def findLlvmSymbolizer: Option[String] =
+    ScalinoCli.findOnPathOpt("llvm-symbolizer").orElse {
+      ScalinoCli.findOnPathOpt("clang").flatMap { clang =>
+        val dir = Paths.get(clang).toRealPath().getParent
+        Some(dir.resolve("llvm-symbolizer")).filter(Files.isExecutable).map(_.toString)
+      }
+    }
+
+  /** Looks up file and line numbers in the executable's debug info: with llvm-symbolizer, with atos
+   *  on macOS (it also reads the debug info a link leaves in the object files, where there is no
+   *  dSYM), or with addr2line. Without debug info, or without any of them, the frames keep the
+   *  names the runtime gave them. */
+  def withLines(raw: Raw): Raw =
+    val exe = raw.executable
+    if exe.isEmpty || !Files.isRegularFile(Paths.get(exe)) then return raw
+    val wanted = (raw.fileAddresses.iterator ++ raw.starts.iterator).filter(_ >= 0).toArray.distinct.sorted
+    if wanted.isEmpty then return raw
+    val mac = sys.props.getOrElse("os.name", "").toLowerCase.contains("mac")
+    val llvm = findLlvmSymbolizer
+    def resolved(r: Seq[Located]): Boolean = r.exists(_.exists((_, f, _) => knownFile(f)))
+    val tries: List[() => Option[Seq[Located]]] =
+      llvm.map(t => () => llvmSymbolizer(t, exe, wanted.toSeq)).toList ++
+        (if mac then List(() => atos(exe, wanted.toSeq)) else List(() => addr2line(exe, wanted.toSeq)))
+    val results = tries.iterator.map(t => t()).collectFirst { case Some(r) if resolved(r) => r }
+    results match
+      case None => raw
+      case Some(r) =>
+        val byAddress = wanted.zip(r).toMap
+        def outer(a: Long): Option[(String, String, Int)] = byAddress.get(a).flatMap(_.lastOption).filter((_, f, _) => knownFile(f))
+        // Where each function starts: its symbol's start address, looked up like the samples
+        val startOf = mutable.HashMap.empty[String, (String, Int)]
+        for k <- raw.names.indices if raw.starts(k) >= 0 do
+          outer(raw.starts(k)).filter(_._3 > 0).foreach((_, f, l) => startOf.getOrElseUpdate(raw.names(k), (f, l)))
+        val frames = raw.symbols.indices.map { k =>
+          val sym = raw.symbols(k)
+          val located = if raw.fileAddresses(k) >= 0 then byAddress.getOrElse(raw.fileAddresses(k), Nil) else Nil
+          if !located.exists(l => knownFile(l._2)) then
+            raw.frames(k).map(f => startOf.get(f.name).fold(f)((file, start) => f.copy(file = file, start = start)))
+          else
+            val n = located.length
+            located.zipWithIndex.map { case ((fn, file, line), i) =>
+              // the outermost is the function the address is in, named as the runtime named it
+              val name =
+                if i == n - 1 || fn.isEmpty || fn.startsWith("??") then raw.names(sym) else demangle(fn)
+              val (defFile, start) = startOf.getOrElse(name, ("", 0))
+              if !knownFile(file) then Frame(name, defFile, start)
+              else Frame(name, defFile, start, file, line)
+            }.toArray
+        }.toArray
+        raw.copy(frames = frames)
 
   // ---- names --------------------------------------------------------------------------------------
 
@@ -149,7 +296,11 @@ object Profile:
   /** `_SM5Main$D3fibiiEO` -> `Main$.fib(Int)`, following Scala Native's mangling grammar
    *  (docs/contrib/mangling.md). Names that are not Scala Native's are returned as they are. */
   def demangle(symbol: String): String =
-    val s = if symbol.startsWith("__S") then symbol.drop(1) else symbol
+    // atos leaves out the leading underscore
+    val s =
+      if symbol.startsWith("__S") then symbol.drop(1)
+      else if symbol.startsWith("SM") then "_" + symbol
+      else symbol
     if !s.startsWith("_S") then return symbol
     var pos = 2
     def peek: Char = if pos < s.length then s.charAt(pos) else '\u0000'
@@ -234,15 +385,16 @@ object Profile:
       // the runtime's helpers that `new` and array creation call, e.g. IntArray$.alloc
       n.startsWith("scala.scalanative.runtime.")
 
-  /** Root-first frame names of a sample, without the start-up frames (and in allocation profiles,
+  /** Root-first frames of a sample, without the start-up frames (and in allocation profiles,
    *  without the allocator's). */
-  def rootFirst(raw: Raw, stack: Stack): Array[String] =
-    var frames = stack.frames.map(raw.names)
+  def rootFirst(raw: Raw, stack: Stack): Array[Frame] =
+    var frames = stack.frames.flatMap(raw.frames)
     if raw.mode == "alloc" then
-      val keep = frames.indexWhere(n => !isAllocator(n))
+      val keep = frames.indexWhere(f => !isAllocator(f.name))
       frames = if keep < 0 then frames else frames.drop(keep)
     val rooted = frames.reverse
-    val start = rooted.indexWhere(n => !StartFrames.contains(n))
+    // and the unnamed ones of the C library that starts threads
+    val start = rooted.indexWhere(f => !StartFrames.contains(f.name) && !f.name.startsWith("0x"))
     if start < 0 then rooted else rooted.drop(start)
 
   // ---- reports ------------------------------------------------------------------------------------
@@ -272,7 +424,7 @@ object Profile:
       root.total += s.weight
       node.total += s.weight
       for f <- rootFirst(raw, s) do
-        node = node.child(f)
+        node = node.child(f.label)
         node.total += s.weight
       node.self += s.weight
     root
@@ -282,7 +434,7 @@ object Profile:
     if !Files.exists(from) then
       System.err.println(Color.warn("scalino: the program wrote no profile (killed by a signal, or it called _exit?)"))
       return false
-    val raw = parse(new String(Files.readAllBytes(from), UTF_8))
+    val raw = withLines(parse(new String(Files.readAllBytes(from), UTF_8)))
     val mode = raw.mode
     val dir = flags.dir
     Files.createDirectories(dir)
@@ -297,6 +449,10 @@ object Profile:
     val shown = if dir.isAbsolute || dir.startsWith("..") then dir.toString else "./" + dir
     println(s"Flamegraph: $shown/$mode.html")
     if !quiet then println(Color.gray(s"Also $shown/$mode.speedscope.json (speedscope.app) and $shown/$mode.folded", System.out))
+    if !quiet && !raw.frames.exists(_.exists(_.file.nonEmpty)) then
+      println(Color.gray("For file and line numbers, build with --native-debug-info", System.out))
+    if !quiet && mode == "cpu" && raw.stacks.length < 100 && raw.hz < Profile.MaxRate then
+      println(Color.gray(s"Few samples: --profile-rate ${math.min(raw.hz * 10, Profile.MaxRate)} takes more", System.out))
     true
 
   /** `scalino profile [file]`: the reports again, from the last `--profile` run or from the file a
@@ -337,14 +493,24 @@ object Profile:
     if samples == 0 then return
     val self = mutable.HashMap.empty[String, Long].withDefaultValue(0L)
     val incl = mutable.HashMap.empty[String, Long].withDefaultValue(0L)
+    // the hottest lines: where the innermost frames are
+    val lines = mutable.HashMap.empty[(String, String), Long].withDefaultValue(0L)
     for s <- raw.stacks do
       val frames = rootFirst(raw, s)
-      if frames.nonEmpty then self(frames.last) += s.weight
-      for f <- frames.distinct do incl(f) += s.weight
+      if frames.nonEmpty then
+        self(frames.last.label) += s.weight
+        if frames.last.lineLabel.nonEmpty then lines((frames.last.lineLabel, frames.last.name)) += s.weight
+      for f <- frames.map(_.label).distinct do incl(f) += s.weight
     val top = self.toList.sortBy(-_._2).take(10)
     println(f"${"self"}%8s ${"total"}%7s  function")
     for (name, v) <- top do
       println(f"${100.0 * v / total}%7.1f%% ${100.0 * incl(name) / total}%6.1f%%  $name")
+    if lines.nonEmpty then
+      val hot = lines.toList.sortBy(-_._2).take(5)
+      val width = hot.map(_._1._1.length).max
+      println(f"${"self"}%8s  line")
+      for ((line, fn), v) <- hot do
+        println(f"${100.0 * v / total}%7.1f%%  ${line.padTo(width, ' ')}  $fn")
 
   private def esc(s: String): String =
     val sb = new StringBuilder("\"")
@@ -361,14 +527,15 @@ object Profile:
   def foldedReport(raw: Raw): String =
     val counts = mutable.LinkedHashMap.empty[String, Long]
     for s <- raw.stacks do
-      val line = (threadName(raw, s.thread) +: rootFirst(raw, s)).map(_.replace(';', ',')).mkString(";")
+      val line = (threadName(raw, s.thread) +: rootFirst(raw, s).map(_.label)).map(_.replace(';', ',')).mkString(";")
       // microseconds or bytes: flamegraph.pl counts integers
       counts(line) = counts.getOrElse(line, 0L) + (if raw.mode == "cpu" then s.weight / 1000 else s.weight)
     counts.iterator.map((k, v) => s"$k $v").mkString("", "\n", "\n")
 
   def speedscopeReport(raw: Raw): String =
     val frameIndex = mutable.LinkedHashMap.empty[String, Int]
-    def idx(n: String): Int = frameIndex.getOrElseUpdate(n, frameIndex.size)
+    val frameOf = mutable.HashMap.empty[String, Frame]
+    def idx(f: Frame): Int = frameIndex.getOrElseUpdate(f.label, { frameOf(f.label) = f; frameIndex.size })
     val byThread = raw.stacks.groupBy(_.thread).toList.sortBy((_, ss) => -ss.map(_.weight).sum)
     val unit = if raw.mode == "cpu" then "nanoseconds" else "bytes"
     val profiles = byThread.map { (t, ss) =>
@@ -377,7 +544,11 @@ object Profile:
       val end = ss.map(_.weight).sum
       s"""{"type":"sampled","name":${esc(threadName(raw, t))},"unit":"$unit","startValue":0,"endValue":$end,"samples":$samples,"weights":$weights}"""
     }
-    val frames = frameIndex.keys.map(n => s"""{"name":${esc(n)}}""").mkString("[", ",", "]")
+    val frames = frameIndex.keys.map { l =>
+      val f = frameOf(l)
+      val where = if f.file.isEmpty then "" else s""","file":${esc(f.file)}""" + (if f.start > 0 then s""","line":${f.start}""" else "")
+      s"""{"name":${esc(f.name)}$where}"""
+    }.mkString("[", ",", "]")
     s"""{"$$schema":"https://www.speedscope.app/file-format-schema.json","exporter":"scalino","name":"${raw.mode} profile","activeProfileIndex":0,"shared":{"frames":$frames},"profiles":${profiles.mkString("[", ",", "]")}}"""
 
   /** The tree as nested arrays `[name index, total, self, [children]]`, with the names apart. */

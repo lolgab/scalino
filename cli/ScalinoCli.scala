@@ -3869,6 +3869,8 @@ object ScalinoCli:
        |  The profile is written at exit: System.exit, the end of main, or Ctrl+C;
        |  not when the program is killed. Not on Windows, Cosmopolitan or Scala.js.
        |  A short run gives few samples: raise the rate with `--profile-rate 1000`.
+       |  With --native-debug-info, functions and the hottest lines get file and line
+       |  numbers (from llvm-symbolizer, atos or addr2line).
        |
        |  scalino run . --profile
        |  scalino test --profile=alloc --test-only MySuite

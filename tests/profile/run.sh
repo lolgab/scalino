@@ -3,9 +3,11 @@
 # scala-native-0015), run against dist/ (build/07 first):
 # - a program that spends a known share of its CPU time in each of two functions is profiled in
 #   about those shares, with demangled names, and the three report files are written and parse;
-# - every busy thread of a multithreaded program is sampled;
+# - with debug info, frames and the hottest lines have file and line numbers;
+# - every busy thread of a multithreaded program is sampled, at the same rate;
 # - `--profile=alloc` attributes allocated bytes to the functions that allocate them;
 # - the profile is written when the program calls System.exit, and its exit code is kept;
+# - --profile-rate sets the rate;
 # - a program started from a profiled one is not profiled into the same file;
 # - a packaged binary run with SCALANATIVE_PROFILE writes a profile `scalino profile` reports;
 # - `test --profile` profiles the test run.
@@ -89,6 +91,33 @@ echo "fib $fib%, sortRounds $sort%"
 # The folded stacks start at the thread, then the program's own frames
 head -1 profile/cpu.folded | grep -q '^main thread;Main' || fail "unexpected folded stack: $(head -1 profile/cpu.folded)"
 
+echo "== CPU: file and line numbers from the debug info"
+set +e
+out="$("$SCALINO" run . --profile --native-debug-info 2>&1)"
+code=$?
+set -e
+if [[ $code != 0 && "$out" == *"MatchError"*"linking failed"* ]]; then
+  # Scala Native's debug info did not link with 4-byte object headers before patch 0014
+  echo "SKIP: this toolchain can't link with --native-debug-info"
+else
+[[ $code == 0 ]] || fail "run --profile --native-debug-info failed: $out"
+echo "$out"
+expect "$out" "Main\$.fib(Int) Main.scala:10"
+expect "$out" "  line"
+# the hottest line is in fib
+echo "$out" | grep -A1 '  line$' | tail -1 | grep -q 'Main.scala:10  *Main\$.fib(Int)' || fail "expected Main.scala:10 as the hottest line"
+grep -q 'Main\$.fibRounds Main.scala:13' profile/cpu.folded || fail "no Main.scala:13 for fibRounds in the folded stacks"
+"$PY" - profile/cpu.speedscope.json <<'PY' || fail "speedscope frames have no file and line"
+import json, sys
+d = json.load(open(sys.argv[1]))
+f = [f for f in d["shared"]["frames"] if f["name"] == "Main$.fibRounds"]
+assert f and f[0]["file"].endswith("Main.scala") and f[0]["line"] == 13, f
+PY
+read -r fib sort <<<"$(shares profile/cpu.speedscope.json 'Main\$\.fibRounds' 'Main\$\.sortRounds')"
+echo "fib $fib%, sortRounds $sort%"
+(( fib >= 60 && fib <= 80 && sort >= 20 && sort <= 40 )) || fail "fib $fib% / sortRounds $sort%: expected about 70% / 30%"
+fi
+
 echo "== CPU: every busy thread is sampled"
 mkdir -p "$WORK/threads" && cd "$WORK/threads"
 cat > Main.scala <<'SCALA'
@@ -118,6 +147,46 @@ threads="$("$PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(
 read -r a b <<<"$(shares profile/cpu.speedscope.json 'spinA' 'spinB')"
 echo "spinA $a%, spinB $b%"
 (( a >= 50 && b >= 20 )) || fail "spinA $a% / spinB $b%: expected about 2/3 and 1/3"
+
+echo "== CPU: eight busy threads are sampled at the same rate"
+mkdir -p "$WORK/fair" && cd "$WORK/fair"
+cat > Main.scala <<'SCALA'
+import scala.scalanative.unsafe.*
+import scala.scalanative.posix.time.*
+
+object Main:
+  @volatile var sink = 0L
+  def cpuNanos(): Long =
+    val ts = stackalloc[timespec]()
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, ts)
+    ts._1.toLong * 1000000000L + ts._2.toLong
+  // 400 ms of the thread's own CPU time, however many cores there are
+  @noinline def burn(): Unit =
+    val start = cpuNanos()
+    var x = 1L
+    while cpuNanos() - start < 400000000L do
+      var i = 0
+      while i < 10000 do { x = x * 31 + i; i += 1 }
+    sink += x
+  def main(args: Array[String]): Unit =
+    val ts = List.fill(8)(new Thread(() => burn()))
+    ts.foreach(_.start())
+    ts.foreach(_.join())
+    println("joined")
+SCALA
+out="$("$SCALINO" run . --profile 2>&1)" || fail "run --profile (fair) failed: $out"
+echo "$out"
+"$PY" - profile/cpu.speedscope.json <<'PY' || fail "the threads are not sampled alike"
+import json, sys
+d = json.load(open(sys.argv[1]))
+ps = [p for p in d["profiles"] if p["name"] != "main thread" and sum(p["weights"]) > 100e6]
+counts = sorted(len(p["samples"]) for p in ps)
+cpu = sorted(round(sum(p["weights"]) / 1e6) for p in ps)
+print("samples per thread:", counts, " CPU ms per thread:", cpu)
+assert len(ps) == 8, len(ps)
+assert counts[0] >= 15 and counts[0] >= 0.6 * counts[-1], counts
+assert cpu[0] >= 300 and cpu[-1] <= 500, cpu
+PY
 
 echo "== alloc: bytes go to the functions that allocate them"
 mkdir -p "$WORK/alloc" && cd "$WORK/alloc"
@@ -151,7 +220,7 @@ object Main:
     System.exit(3)
 SCALA
 set +e
-out="$("$SCALINO" run . --profile --profile-dir prof 2>&1)"
+out="$("$SCALINO" run . --profile --profile-dir prof --profile-rate 1000 2>&1)"
 code=$?
 set -e
 echo "$out"
@@ -159,12 +228,15 @@ echo "$out"
 expect "$out" "child env: none"
 expect "$out" "Flamegraph: ./prof/cpu.html"
 [[ -s prof/cpu.speedscope.json ]] || fail "missing prof/cpu.speedscope.json"
+grep -qx 'hz 1000' .scalino-build/profile/raw.txt || fail "--profile-rate 1000 did not set the rate"
+out="$("$SCALINO" run . --profile=alloc --profile-rate 10 2>&1)" && fail "--profile=alloc --profile-rate should fail"
+expect "$out" "--profile-rate sets the rate of CPU samples"
 
 echo "== a packaged binary, profiled by the environment, reported by \`scalino profile\`"
 cd "$WORK/cpu"
 "$SCALINO" package . -o prog --native-mode release-fast >/dev/null 2>&1 || fail "package failed"
 SCALANATIVE_PROFILE="$WORK/cpu/raw.txt" ./prog >/dev/null
-head -1 raw.txt | grep -q '^scalino-profile 1$' || fail "unexpected raw profile: $(head -1 raw.txt)"
+head -1 raw.txt | grep -q '^scalino-profile 2$' || fail "unexpected raw profile: $(head -1 raw.txt)"
 out="$("$SCALINO" profile raw.txt --profile-dir packaged 2>&1)" || fail "scalino profile failed: $out"
 echo "$out"
 expect "$out" "Main\$.fib"
@@ -181,7 +253,7 @@ object Work:
 SCALA
 cat > test/WorkTest.scala <<'SCALA'
 class WorkTest extends munit.FunSuite:
-  test("fib") { assertEquals(Work.fib(32), 2178309) }
+  test("fib") { assertEquals(Work.fib(38), 39088169) }
 SCALA
 out="$("$SCALINO" test --profile 2>&1)" || fail "test --profile failed: $out"
 echo "$out"

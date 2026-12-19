@@ -591,19 +591,19 @@ and writes a flamegraph when it exits. Nothing else to install, and no root:
 ```console
 $ scalino run . --profile
 ...
-done 322140144
+done 332946716
 
-CPU profile: 2.01 s on 8 threads, 1766 samples
+CPU profile: 1.99 s on 4 threads, 262 samples
     self   total  function
-   69.7%   69.7%  Main$.fib(Int)
-   12.7%   22.4%  java.util.ArraysSpecializedMethods.pdqPartitionRight(Array[Int], Int, Int, Ptr, Ptr)
-    8.1%    8.1%  scala.scalanative.unsafe.Ptr.rawptr
-    6.5%   28.9%  java.util.ArraysSpecializedMethods.pdqLoop(Array[Int], Int, Int, Int, Boolean, Ptr, Ptr)
-    1.1%    1.1%  scala.runtime.ScalaRunTime$.array_update(Object, Int, Object)
-    0.8%    1.2%  scalanative_GC_alloc_small
+   69.3%   69.3%  Main$.fib(Int)
+   12.4%   21.6%  java.util.ArraysSpecializedMethods.pdqPartitionRight(Array[Int], Int, Int, Ptr, Ptr)
+    8.4%   30.1%  java.util.ArraysSpecializedMethods.pdqLoop(Array[Int], Int, Int, Int, Boolean, Ptr, Ptr)
+    5.7%    5.7%  scala.scalanative.unsafe.Ptr.rawptr
+    1.5%    2.3%  scalanative_GC_alloc_small
 ...
 Flamegraph: ./profile/cpu.html
 Also ./profile/cpu.speedscope.json (speedscope.app) and ./profile/cpu.folded
+For file and line numbers, build with --native-debug-info
 ```
 
 `profile/cpu.html` is a self-contained flamegraph: click a frame to zoom in,
@@ -615,12 +615,36 @@ else.
 
 Every 10 ms of CPU time a thread uses, the profiler records its stack,
 weighing the sample by the CPU time the thread used since its last one. That
-is Go's rate, 100 a second, cheap enough to leave on; for a short run that
-gives too few samples, `--profile-rate 1000` takes ten times as many. Threads that are blocked don't show up, so this is
-where the CPU goes, not where the program waits. The program is built in
-`release-fast` unless `--native-mode` says otherwise: a debug build's profile
-says little about the optimized one. Inlined methods are part of their
-caller's frame.
+is Go's rate, 100 a second, and costs one or two percent; for a short run that
+gives too few samples, `--profile-rate 1000` takes ten times as many. Threads
+that are blocked don't show up, so this is where the CPU goes, not where the
+program waits. The program is built in `release-fast` unless `--native-mode`
+says otherwise: a debug build's profile says little about the optimized one.
+Without debug info, inlined methods are part of their caller's frame.
+
+With `--native-debug-info` the functions get the file and line they start
+at, and a second table shows the lines the samples are on. Methods inlined
+by LLVM come back as frames of their own:
+
+```console
+$ scalino run . --profile --native-debug-info
+...
+CPU profile: 1.99 s on 8 threads, 277 samples
+    self   total  function
+   69.7%   69.7%  Main$.fib(Int) Main.scala:10
+    9.9%   28.9%  java.util.ArraysSpecializedMethods.pdqLoop(Array[Int], Int, Int, Int, Boolean, Ptr, Ptr) ArraysSpecializedMethods.scala:2951
+    9.3%   19.0%  java.util.ArraysSpecializedMethods.pdqPartitionRight(Array[Int], Int, Int, Ptr, Ptr) ArraysSpecializedMethods.scala:2846
+    7.8%    7.8%  scala.scalanative.unsafe.Ptr.rawptr Ptr.scala:21
+...
+    self  line
+   69.7%  Main.scala:10                        Main$.fib(Int)
+    3.9%  Ptr.scala:25                         scala.scalanative.unsafe.Ptr.rawptr
+    3.9%  ArraysSpecializedMethods.scala:2700  java.util.ArraysSpecializedMethods.pdqLoop(Array[Int], Int, Int, Int, Boolean, Ptr, Ptr)
+```
+
+The lines come from `llvm-symbolizer`, or from `atos` on macOS and
+`addr2line` on Linux when it isn't installed. Debug info makes the link
+slower (by about half on a small program), so `--profile` doesn't turn it on.
 
 `--profile=alloc` records where memory is allocated instead, about every
 512 KiB a thread allocates, and the table and flamegraph count bytes:

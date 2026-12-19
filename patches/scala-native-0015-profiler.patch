@@ -42,6 +42,34 @@ index 583da5c50..8fe9cd06a 100644
      // additional things used for Allocator_newBlock
      // Recycled blocks taken off a shared list that still have free lines.
      // Owned by this mutator until the next collection.
+diff --git a/nativelib/src/main/resources/scala-native/gc/commix/GCThread.c b/nativelib/src/main/resources/scala-native/gc/commix/GCThread.c
+index 2a7c38be0..43f95891a 100644
+--- a/nativelib/src/main/resources/scala-native/gc/commix/GCThread.c
++++ b/nativelib/src/main/resources/scala-native/gc/commix/GCThread.c
+@@ -7,6 +7,7 @@
+ #include "Phase.h"
+ #include "WeakReferences.h"
+ #include "shared/Log.h"
++#include "profiler.h"
+ #include <errno.h>
+ #include <stdlib.h>
+ #include "State.h"
+@@ -125,6 +126,7 @@ static void GCThread_blockShutdownSignals(void) {
+ 
+ void *GCThread_loop(void *arg) {
+     GCThread_blockShutdownSignals();
++    scalanative_profiler_thread_start();
+     GCThread *thread = (GCThread *)arg;
+     Heap *heap = thread->heap;
+     semaphore_t start = heap->gcThreads.startWorkers;
+@@ -165,6 +167,7 @@ void *GCThread_loop(void *arg) {
+ 
+ void *GCThread_loopMaster(void *arg) {
+     GCThread_blockShutdownSignals();
++    scalanative_profiler_thread_start();
+     GCThread *thread = (GCThread *)arg;
+     Heap *heap = thread->heap;
+     semaphore_t start = heap->gcThreads.startMaster;
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/LargeAllocator.c b/nativelib/src/main/resources/scala-native/gc/commix/LargeAllocator.c
 index 8b1660fbe..6501e5c75 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/LargeAllocator.c
@@ -90,6 +118,27 @@ index b0c4f1964..9c5dab720 100644
      // additional things used for Allocator_newBlock
      BlockList recycledBlocks;
      word_t *blockMetaStart;
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix/GCWorkers.c b/nativelib/src/main/resources/scala-native/gc/immix/GCWorkers.c
+index 6584763ae..3062068c1 100644
+--- a/nativelib/src/main/resources/scala-native/gc/immix/GCWorkers.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix/GCWorkers.c
+@@ -11,6 +11,7 @@
+ #include "shared/Log.h"
+ #include "shared/Parsing.h"
+ #include "shared/ThreadUtil.h"
++#include "profiler.h"
+ #include <assert.h>
+ #include <stdatomic.h>
+ #include <stdbool.h>
+@@ -193,6 +194,8 @@ static void *GCWorkers_loop(void *arg) {
+     pthread_setname_np(pthread_self(), name);
+ #endif
+ #endif
++    // After the signal mask: the profiler unblocks SIGPROF when it samples
++    scalanative_profiler_thread_start();
+     // The generation when the leader created this thread, between runs: that
+     // dispatch is complete (after fork the child's pool still holds the
+     // parent's last one) and the next is not. Reading pool.generation here
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c b/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c
 index d23555b77..ec158a00e 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c
@@ -104,15 +153,14 @@ index d23555b77..ec158a00e 100644
              return object;
          }
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/AllocatedBytes.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/AllocatedBytes.h
-index 834d2a625..387599161 100644
+index 834d2a625..5e03b18bf 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/AllocatedBytes.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/AllocatedBytes.h
-@@ -73,4 +73,68 @@ static inline uint64_t Allocator_getAllocatedBytesRacy(Allocator *allocator) {
+@@ -73,4 +73,67 @@ static inline uint64_t Allocator_getAllocatedBytesRacy(Allocator *allocator) {
      return counted;
  }
  
-+size_t scalanative_profiler_alloc_interval(void);
-+void scalanative_profiler_sample_alloc(size_t bytes);
++#include "profiler.h"
 +
 +/* Allocation profiling, see profiler.c, by the owner. Spans are sampled in the
 + * slow path, which comes at least once per span: a sample stands for the span
@@ -176,12 +224,68 @@ index 834d2a625..387599161 100644
 +}
 +
  #endif // IMMIX_COMMIX_ALLOCATED_BYTES_H
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c
+index 59ce16869..443f298b2 100644
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c
+@@ -1,6 +1,7 @@
+ #if defined(SCALANATIVE_GC_IMMIX) || defined(SCALANATIVE_GC_COMMIX)
+ 
+ #include "immix_commix/CollectorState.h"
++#include "profiler.h"
+ #include <stdlib.h>
+ #include <string.h>
+ #include <stdatomic.h>
+@@ -123,6 +124,7 @@ bool MutatorThread_init(Field_t *stackbottom) {
+     if (!MutatorThread_register(stackbottom))
+         return false;
+     MutatorThread_admit(currentMutatorThread);
++    scalanative_profiler_thread_start();
+     return true;
+ }
+ 
+@@ -155,6 +157,7 @@ bool MutatorThread_rebind(word_t **stackBottom, ThreadInfo *info) {
+ #endif
+ 
+ void MutatorThread_delete(MutatorThread *self) {
++    scalanative_profiler_thread_end();
+     // An unmanaged thread's published snapshot may be under scan already.
+     if (atomic_load_explicit(&self->state, memory_order_relaxed) !=
+         GC_MutatorThreadState_Unmanaged)
+diff --git a/nativelib/src/main/resources/scala-native/gc/shared/ThreadUtil.c b/nativelib/src/main/resources/scala-native/gc/shared/ThreadUtil.c
+index 096a0d70f..7fa201b38 100644
+--- a/nativelib/src/main/resources/scala-native/gc/shared/ThreadUtil.c
++++ b/nativelib/src/main/resources/scala-native/gc/shared/ThreadUtil.c
+@@ -1,6 +1,9 @@
+ #include "shared/ThreadUtil.h"
+ #include <stdio.h>
+ #include <limits.h>
++#ifndef _WIN32
++#include <errno.h>
++#endif
+ 
+ INLINE
+ bool thread_create(thread_t *ref, routine_fn routine, void *data) {
+@@ -104,7 +107,12 @@ bool semaphore_wait(semaphore_t ref) {
+ #ifdef _WIN32
+     return WaitForSingleObject(ref, INFINITE) == WAIT_OBJECT_0;
+ #else
+-    return sem_wait(ref) == 0;
++    // A signal handler (the profiler's SIGPROF) interrupts sem_wait even
++    // under SA_RESTART
++    while (sem_wait(ref) != 0)
++        if (errno != EINTR)
++            return false;
++    return true;
+ #endif
+ }
+ 
 diff --git a/nativelib/src/main/resources/scala-native/profiler.c b/nativelib/src/main/resources/scala-native/profiler.c
 new file mode 100644
-index 000000000..9c7f8ed4b
+index 000000000..e32fdcb89
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/profiler.c
-@@ -0,0 +1,796 @@
+@@ -0,0 +1,992 @@
 +/*
 + * Sampling profiler, started by the environment:
 + *
@@ -192,22 +296,29 @@ index 000000000..9c7f8ed4b
 + *   SCALANATIVE_PROFILE_ALLOC=<bytes> sample allocations instead, about one
 + *                                     every <bytes> allocated by each thread
 + *
-+ * CPU samples come from ITIMER_PROF: the kernel sends SIGPROF to the thread
-+ * whose CPU time used up the interval. The handler walks the frame pointers
-+ * of the interrupted thread, staying within its stack, and appends the return
-+ * addresses to a buffer. Allocation samples walk the allocating thread's own
-+ * stack. At exit the addresses are named, with the symbol table on ELF and
-+ * dladdr on Apple, and written as text for `scalino` to read:
++ * CPU samples: on Linux every thread has a timer on its own CPU-time clock
++ * that sends it SIGPROF, and the handler walks the frame pointers of the
++ * interrupted code, staying within the thread's stack. On macOS a thread of
++ * ours suspends the others in turn and walks their stacks. Each sample weighs
++ * the CPU time its thread used since its last one. Allocation samples walk
++ * the allocating thread's own stack. At exit the addresses are named, with
++ * the symbol table on ELF and dladdr on Apple, and written as text for
++ * `scalino`, which also looks up file and line numbers in the debug info:
 + *
-+ *   scalino-profile 1
++ *   scalino-profile 2
 + *   mode cpu|alloc
 + *   hz <n> | interval <bytes>
 + *   dropped <samples that did not fit>
 + *   main <the main thread's id>
++ *   executable <path>
 + *   symbols <count>
-+ *   <name>\t<module>               one line per symbol, numbered from 0
++ *   <name>\t<module>\t<hex address in the executable's file, or ->
++ *                                  one line per symbol, numbered from 0
++ *   addresses <count>
++ *   <symbol>\t<hex address in the executable's file, or ->
++ *                                  one line per address, numbered from 0
 + *   stacks <count>
-+ *   <thread>\t<weight>\t<symbol> ...  innermost frame first; the weight is
++ *   <thread>\t<weight>\t<address> ... innermost frame first; the weight is
 + *                                     CPU nanoseconds or allocated bytes
 + */
 +
@@ -241,6 +352,7 @@ index 000000000..9c7f8ed4b
 +#if defined(__APPLE__)
 +// Not nativeThreadTLS.h: its ThreadUtil.h typedefs collide with Mach's, see
 +// YieldPointTrap_mach.c
++#include <mach-o/dyld.h>
 +#include <mach/mach.h>
 +#include <mach/mach_vm.h>
 +uint64_t scalanative_currentOSThreadId(void);
@@ -248,6 +360,7 @@ index 000000000..9c7f8ed4b
 +#include "nativeThreadTLS.h"
 +#include "stackOverflowGuards.h"
 +#endif
++#include "profiler.h"
 +#include "symbolTable.h"
 +
 +#define MAX_FRAMES 256
@@ -282,6 +395,12 @@ index 000000000..9c7f8ed4b
 +#endif
 +}
 +
++#if !defined(__APPLE__)
++// The stack of a thread without a ThreadInfo (a GC worker), from
++// scalanative_profiler_thread_start
++static SN_ThreadLocal uintptr_t threadStackLow, threadStackHigh;
++#endif
++
 +/* The range a frame record of the current thread may be in: its stack above
 + * the interrupted stack pointer. */
 +static bool stackRange(uintptr_t sp, uintptr_t *low, uintptr_t *high) {
@@ -296,11 +415,17 @@ index 000000000..9c7f8ed4b
 +    return true;
 +#else
 +    ThreadInfo *info = &currentThreadInfo;
-+    if (info->stackBottom == NULL || !isOnThreadStack(info, (void *)sp))
-+        return false;
-+    *low = sp;
-+    *high = (uintptr_t)info->stackBottom;
-+    return true;
++    if (info->stackBottom != NULL && isOnThreadStack(info, (void *)sp)) {
++        *low = sp;
++        *high = (uintptr_t)info->stackBottom;
++        return true;
++    }
++    if (sp >= threadStackLow && sp < threadStackHigh) {
++        *low = sp;
++        *high = threadStackHigh;
++        return true;
++    }
++    return false;
 +#endif
 +}
 +
@@ -498,11 +623,116 @@ index 000000000..9c7f8ed4b
 +        pthread_join(sampler, NULL);
 +}
 +
++// The sampler finds the threads itself
++void scalanative_profiler_thread_start(void) {}
++void scalanative_profiler_thread_end(void) {}
++
 +#else
 +
++/* Every thread has a timer of its own on its CPU-time clock, as in Go: it
++ * sends the thread SIGPROF after each 1/hz seconds of the thread's CPU time,
++ * so every busy thread is sampled at the same rate. (ITIMER_PROF has one timer
++ * for the whole process, and its signal goes to whichever thread the kernel
++ * picks.) The GC registers its threads as they start and end, see
++ * scalanative_profiler_thread_start. Timers are system calls rather than
++ * timer_create, which older glibc keeps in librt. */
++#include <sys/syscall.h>
++
++#ifndef SIGEV_THREAD_ID
++#define SIGEV_THREAD_ID 4
++#endif
++#ifndef sigev_notify_thread_id
++#define sigev_notify_thread_id _sigev_un._tid
++#endif
++
++typedef struct ThreadTimer {
++    int id; // the kernel's timer id
++    struct ThreadTimer *next;
++} ThreadTimer;
++
++static pthread_mutex_t timersLock = PTHREAD_MUTEX_INITIALIZER;
++static ThreadTimer *timers; // of the threads registered
++static bool timersStopped;
++static SN_ThreadLocal ThreadTimer *threadTimer;
++
++static int setTimer(int id, long nanoseconds) {
++    struct itimerspec spec;
++    memset(&spec, 0, sizeof(spec));
++    spec.it_interval.tv_sec = nanoseconds / 1000000000;
++    spec.it_interval.tv_nsec = nanoseconds % 1000000000;
++    spec.it_value = spec.it_interval;
++    return (int)syscall(SYS_timer_settime, id, 0, &spec, NULL);
++}
++
++/* Starts sampling the calling thread. */
++void scalanative_profiler_thread_start(void) {
++    if (!atomic_load_explicit(&active, memory_order_relaxed) ||
++        allocInterval > 0 || threadTimer != NULL)
++        return;
++    ThreadTimer *timer = malloc(sizeof(ThreadTimer));
++    if (timer == NULL)
++        return;
++    struct sigevent event;
++    memset(&event, 0, sizeof(event));
++    event.sigev_notify = SIGEV_THREAD_ID;
++    event.sigev_signo = SIGPROF;
++    event.sigev_notify_thread_id = (pid_t)syscall(SYS_gettid);
++    pthread_mutex_lock(&timersLock);
++    if (timersStopped ||
++        syscall(SYS_timer_create, CLOCK_THREAD_CPUTIME_ID, &event,
++                &timer->id) != 0) {
++        pthread_mutex_unlock(&timersLock);
++        free(timer);
++        return;
++    }
++    if (setTimer(timer->id, 1000000000 / hz) != 0) {
++        syscall(SYS_timer_delete, timer->id);
++        pthread_mutex_unlock(&timersLock);
++        free(timer);
++        return;
++    }
++    timer->next = timers;
++    timers = timer;
++    threadTimer = timer;
++    pthread_mutex_unlock(&timersLock);
++
++    pthread_attr_t attributes;
++    if (pthread_getattr_np(pthread_self(), &attributes) == 0) {
++        void *address;
++        size_t size;
++        if (pthread_attr_getstack(&attributes, &address, &size) == 0) {
++            threadStackLow = (uintptr_t)address;
++            threadStackHigh = (uintptr_t)address + size;
++        }
++        pthread_attr_destroy(&attributes);
++    }
++    // GC workers block every signal they do not need
++    sigset_t profiling;
++    sigemptyset(&profiling);
++    sigaddset(&profiling, SIGPROF);
++    pthread_sigmask(SIG_UNBLOCK, &profiling, NULL);
++}
++
++/* Stops sampling the calling thread, which is about to end. */
++void scalanative_profiler_thread_end(void) {
++    ThreadTimer *timer = threadTimer;
++    if (timer == NULL)
++        return;
++    threadTimer = NULL;
++    pthread_mutex_lock(&timersLock);
++    for (ThreadTimer **at = &timers; *at != NULL; at = &(*at)->next)
++        if (*at == timer) {
++            *at = timer->next;
++            syscall(SYS_timer_delete, timer->id);
++            free(timer);
++            break;
++        }
++    pthread_mutex_unlock(&timersLock);
++}
++
 +/* The weight of a CPU sample: the thread's CPU time since its previous one,
-+ * in nanoseconds. Signals that arrive while one is pending are lost, more of
-+ * them at high rates; the next sample accounts for their time. */
++ * in nanoseconds. A signal that comes while the previous one is pending is
++ * lost; the next sample accounts for its time. */
 +static SN_ThreadLocal uint64_t lastCpuTime;
 +
 +static uintptr_t cpuTimeSinceLastSample(void) {
@@ -561,17 +791,20 @@ index 000000000..9c7f8ed4b
 +    action.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
 +    sigemptyset(&action.sa_mask);
 +    sigaction(SIGPROF, &action, NULL);
-+    struct itimerval timer;
-+    timer.it_interval.tv_sec = 0;
-+    timer.it_interval.tv_usec = hz >= 1000000 ? 1 : 1000000 / hz;
-+    timer.it_value = timer.it_interval;
-+    setitimer(ITIMER_PROF, &timer, NULL);
++    // The main thread; the GC registers the others
++    scalanative_profiler_thread_start();
 +}
 +
 +static void stopCpuSampling(void) {
-+    struct itimerval off;
-+    memset(&off, 0, sizeof(off));
-+    setitimer(ITIMER_PROF, &off, NULL);
++    pthread_mutex_lock(&timersLock);
++    timersStopped = true;
++    while (timers != NULL) {
++        ThreadTimer *timer = timers;
++        timers = timer->next;
++        // Threads still running keep the memory: they read threadTimer
++        syscall(SYS_timer_delete, timer->id);
++    }
++    pthread_mutex_unlock(&timersLock);
 +    // Handlers already running finish their sample
 +    for (int i = 0; i < 1000 && atomic_load(&inFlight) > 0; i++)
 +        usleep(100);
@@ -614,11 +847,13 @@ index 000000000..9c7f8ed4b
 +}
 +
 +typedef struct {
-+    char **names; // "name\tmodule"
++    char **names;      // "name\tmodule"
++    uintptr_t *starts; // where each function starts, 0 if unknown
 +    size_t count, capacity;
 +} Symbols;
 +
-+static uint32_t intern(Symbols *symbols, const char *name, const char *module) {
++static uint32_t intern(Symbols *symbols, const char *name, const char *module,
++                       uintptr_t start) {
 +    size_t length = strlen(name) + strlen(module) + 2;
 +    char *line = malloc(length);
 +    snprintf(line, length, "%s\t%s", name, module);
@@ -632,8 +867,11 @@ index 000000000..9c7f8ed4b
 +        symbols->capacity = symbols->capacity ? 2 * symbols->capacity : 256;
 +        symbols->names =
 +            realloc(symbols->names, symbols->capacity * sizeof(char *));
++        symbols->starts =
++            realloc(symbols->starts, symbols->capacity * sizeof(uintptr_t));
 +    }
 +    symbols->names[symbols->count] = line;
++    symbols->starts[symbols->count] = start;
 +    return (uint32_t)symbols->count++;
 +}
 +
@@ -729,7 +967,7 @@ index 000000000..9c7f8ed4b
 +    fclose(file);
 +}
 +
-+static const char *elfName(uintptr_t pc) {
++static const char *elfName(uintptr_t pc, uintptr_t *start) {
 +    if (elfSymbolCount == 0 || pc < elfBias)
 +        return NULL;
 +    uintptr_t address = pc - elfBias;
@@ -746,9 +984,48 @@ index 000000000..9c7f8ed4b
 +    ElfSymbol *symbol = &elfSymbols[low - 1];
 +    if (address - symbol->start >= (symbol->size ? symbol->size : 1))
 +        return NULL;
++    *start = symbol->start + elfBias;
 +    return elfStrings + symbol->name;
 +}
 +#endif
++
++/* The program's executable, for `scalino` to look up file and line numbers
++ * in its debug info: an address in it less `executableBias` is the address
++ * in the file. */
++static char executablePath[4096];
++static uintptr_t executableBase, executableBias;
++
++static void findExecutable(void) {
++    Dl_info self;
++    if (!dladdr((void *)&findExecutable, &self) || self.dli_fbase == NULL)
++        return;
++#if defined(__APPLE__)
++    char path[4096];
++    uint32_t size = sizeof(path);
++    if (_NSGetExecutablePath(path, &size) != 0 ||
++        realpath(path, executablePath) == NULL)
++        return;
++    for (uint32_t i = 0; i < _dyld_image_count(); i++)
++        if ((const void *)_dyld_get_image_header(i) == self.dli_fbase) {
++            executableBase = (uintptr_t)self.dli_fbase;
++            executableBias = (uintptr_t)_dyld_get_image_vmaddr_slide(i);
++        }
++#else
++    if (realpath("/proc/self/exe", executablePath) == NULL)
++        return;
++    executableBase = (uintptr_t)self.dli_fbase;
++    executableBias = elfBias;
++#endif
++}
++
++/* The address of `pc` in the executable's file, or 0 for another module. */
++static uintptr_t fileAddress(uintptr_t pc) {
++    Dl_info info;
++    if (executableBase == 0 || !dladdr((void *)pc, &info) ||
++        (uintptr_t)info.dli_fbase != executableBase)
++        return 0;
++    return pc - executableBias;
++}
 +
 +/* Names the function holding `pc`, an instruction address. */
 +static uint32_t name(Symbols *symbols, uintptr_t pc) {
@@ -758,32 +1035,35 @@ index 000000000..9c7f8ed4b
 +    int found = dladdr((void *)pc, &info);
 +    const char *module = found ? baseName(info.dli_fname) : "?";
 +#if defined(__linux__)
-+    const char *fromElf = elfName(pc);
++    uintptr_t start;
++    const char *fromElf = elfName(pc, &start);
 +    if (fromElf != NULL)
-+        return intern(symbols, fromElf, elfModule);
++        return intern(symbols, fromElf, elfModule, start);
 +#endif
 +#ifdef SCALANATIVE_SYMBOL_TABLE
 +    size_t offset;
 +    if (scalanative_symbol_table_lookup(pc, 0, buffer, sizeof(buffer),
 +                                        &offset) == 0)
-+        return intern(symbols, buffer, module);
++        return intern(symbols, buffer, module, pc - offset);
 +#endif
 +    if (found && info.dli_sname != NULL)
-+        return intern(symbols, info.dli_sname, module);
++        return intern(symbols, info.dli_sname, module,
++                      (uintptr_t)info.dli_saddr);
 +    if (found && info.dli_fbase != NULL) {
 +        snprintf(buffer, sizeof(buffer), "0x%lx",
 +                 (unsigned long)(pc - (uintptr_t)info.dli_fbase));
-+        return intern(symbols, buffer, module);
++        return intern(symbols, buffer, module, 0);
 +    }
 +    snprintf(buffer, sizeof(buffer), "0x%lx", (unsigned long)pc);
-+    return intern(symbols, buffer, module);
++    return intern(symbols, buffer, module, 0);
 +}
 +
++/* The index of `pc` in `addresses`, which has every sampled address. */
 +static uint32_t lookup(Address *addresses, size_t count, uintptr_t pc) {
 +    Address key = {pc, 0};
 +    Address *found =
 +        bsearch(&key, addresses, count, sizeof(Address), compareAddress);
-+    return found ? found->symbol : 0;
++    return found ? (uint32_t)(found - addresses) : 0;
 +}
 +
 +/* The address to name for frames[i]: return addresses point after the call,
@@ -839,26 +1119,43 @@ index 000000000..9c7f8ed4b
 +        if (distinct == 0 || pcs[distinct - 1] != pcs[i])
 +            pcs[distinct++] = pcs[i];
 +    Address *addresses = malloc((distinct + 1) * sizeof(Address));
-+    Symbols symbols = {NULL, 0, 0};
++    Symbols symbols = {NULL, NULL, 0, 0};
 +#if defined(__linux__)
 +    loadElfSymbols();
 +#endif
++    findExecutable();
 +    for (size_t i = 0; i < distinct; i++) {
 +        addresses[i].pc = pcs[i];
 +        addresses[i].symbol = name(&symbols, pcs[i]);
 +    }
 +    free(pcs);
 +
-+    fprintf(out, "scalino-profile 1\n");
++    fprintf(out, "scalino-profile 2\n");
 +    if (allocInterval == 0)
 +        fprintf(out, "mode cpu\nhz %ld\n", hz);
 +    else
 +        fprintf(out, "mode alloc\ninterval %ld\n", allocInterval);
 +    fprintf(out, "dropped %zu\n", atomic_load(&dropped));
 +    fprintf(out, "main %llu\n", (unsigned long long)mainThread);
++    fprintf(out, "executable %s\n", executablePath);
 +    fprintf(out, "symbols %zu\n", symbols.count);
-+    for (size_t i = 0; i < symbols.count; i++)
-+        fprintf(out, "%s\n", symbols.names[i]);
++    for (size_t i = 0; i < symbols.count; i++) {
++        uintptr_t start =
++            symbols.starts[i] ? fileAddress(symbols.starts[i]) : 0;
++        if (start != 0)
++            fprintf(out, "%s\t%lx\n", symbols.names[i], (unsigned long)start);
++        else
++            fprintf(out, "%s\t-\n", symbols.names[i]);
++    }
++    fprintf(out, "addresses %zu\n", distinct);
++    for (size_t i = 0; i < distinct; i++) {
++        uintptr_t inFile = fileAddress(addresses[i].pc);
++        if (inFile != 0)
++            fprintf(out, "%u\t%lx\n", addresses[i].symbol,
++                    (unsigned long)inFile);
++        else
++            fprintf(out, "%u\t-\n", addresses[i].symbol);
++    }
 +    fprintf(out, "stacks %zu\n", sampleCount);
 +    for (size_t at = 0; at < end;) {
 +        uintptr_t header = samples[at];
@@ -870,12 +1167,13 @@ index 000000000..9c7f8ed4b
 +                (unsigned long long)samples[at + 2]);
 +        uint32_t previous = UINT32_MAX;
 +        for (int i = 0; i < count; i++) {
-+            uint32_t symbol =
++            uint32_t address =
 +                lookup(addresses, distinct, instruction(frames, i));
++            uint32_t symbol = addresses[address].symbol;
 +            // A link register in the interrupted function itself is stale
 +            if (i == 1 && (header & HAS_LINK_REGISTER) && symbol == previous)
 +                continue;
-+            fprintf(out, i == 0 ? "%u" : " %u", symbol);
++            fprintf(out, i == 0 ? "%u" : " %u", address);
 +            previous = symbol;
 +        }
 +        fputc('\n', out);
@@ -976,5 +1274,29 @@ index 000000000..9c7f8ed4b
 +
 +void scalanative_profiler_sample_alloc(size_t bytes) {}
 +size_t scalanative_profiler_alloc_interval(void) { return 0; }
++void scalanative_profiler_thread_start(void) {}
++void scalanative_profiler_thread_end(void) {}
++
++#endif
+diff --git a/nativelib/src/main/resources/scala-native/profiler.h b/nativelib/src/main/resources/scala-native/profiler.h
+new file mode 100644
+index 000000000..1561275ae
+--- /dev/null
++++ b/nativelib/src/main/resources/scala-native/profiler.h
+@@ -0,0 +1,16 @@
++#ifndef SCALANATIVE_PROFILER_H
++#define SCALANATIVE_PROFILER_H
++
++#include <stddef.h>
++
++/* The runtime's sampling profiler, see profiler.c. */
++
++// Bytes between allocation samples, 0 when allocations are not sampled
++size_t scalanative_profiler_alloc_interval(void);
++// Records the allocating thread's stack, standing for `bytes` allocated
++void scalanative_profiler_sample_alloc(size_t bytes);
++// Called by every thread the GC knows of when it starts and before it ends
++void scalanative_profiler_thread_start(void);
++void scalanative_profiler_thread_end(void);
 +
 +#endif
