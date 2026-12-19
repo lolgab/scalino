@@ -532,6 +532,13 @@ jobs:
         shell: bash
         run: ./tests/coverage/run.sh dist/scalino
 
+      - name: Smoke test -- bench
+        if: matrix.test == 'js'
+        # `scalino bench`: bench scope, discovery, filters, JSON, baselines, a failing benchmark, and
+        # that a benchmark's result is not optimized away. See tests/bench/run.sh.
+        shell: bash
+        run: ./tests/bench/run.sh dist/scalino
+
       - name: Smoke test -- stack-allocated objects (escape analysis)
         if: matrix.test == 'escape'
         # Every release mode stack-allocates objects the escape analysis
