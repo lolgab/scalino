@@ -533,12 +533,14 @@ jobs:
         run: ./tests/coverage/run.sh dist/scalino
 
       - name: Smoke test -- debugger
-        if: matrix.test == 'trampoline' && startsWith(matrix.target, 'macos')
+        if: matrix.test == 'trampoline'
         # `scalino debug` with batch LLDB: breakpoints, values, `sn bt`, tests, a release-fast
-        # program stopped for GCs, and the debug adapter. See tests/debug/run.sh. macOS only for
-        # now: LLDB comes with the Command Line Tools there; Linux is not verified yet.
+        # program stopped for GCs, and the debug adapter. See tests/debug/run.sh. LLDB comes with
+        # the Command Line Tools on macOS; Ubuntu's lldb package (LLVM 18) has lldb-dap too.
         shell: bash
-        run: ./tests/debug/run.sh dist/scalino
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo apt-get install -y lldb; fi
+          ./tests/debug/run.sh dist/scalino
 
       - name: Smoke test -- stack-allocated objects (escape analysis)
         if: matrix.test == 'escape'
