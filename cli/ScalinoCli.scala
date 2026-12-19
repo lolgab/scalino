@@ -2397,8 +2397,16 @@ object ScalinoCli:
         def markInvalid(p: String): Unit = if invalid.add(p) then queue.enqueue(p)
         changed.foreach(p => markInvalid(p.toString))
         removedNames.foreach(n => dependentsOf(n).foreach(markInvalid))
+        // Files of one package whose outputs share names (`<File>$package` of `Fib.scala` and
+        // `test/Fib.scala`; `object Fib`, whose purge takes every `Fib$*`, and `Fib$package`) lose
+        // each other's outputs when one is purged: they recompile together.
+        def overlap(a: String, b: String) = a == b || a.startsWith(b + "$") || b.startsWith(a + "$")
+        def sameOutputs(p: String): Iterable[String] =
+          val names = (curDeclared.getOrElse(p, Nil) ++ m.files.get(p).toList.flatMap(_.declaredNames)).distinct
+          curDeclared.collect { case (q, ns) if q != p && curPkg(q) == curPkg(p) && ns.exists(n => names.exists(overlap(n, _))) => q }
         while queue.nonEmpty do
           val p = queue.dequeue()
+          sameOutputs(p).foreach(markInvalid)
           curMentionable.getOrElse(p, Nil).foreach(n => dependentsOf(n).foreach(markInvalid))
 
         (sources.filter(p => invalid(p.toString)), removed.toList)
