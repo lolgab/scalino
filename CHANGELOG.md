@@ -2,6 +2,39 @@
 
 What changed in each scalino release. The section for a version is the body of its GitHub release.
 
+## v0.0.41 (2026-12-19)
+
+### Scala Native's main branch
+
+scalino now builds on Scala Native's main branch (0.5.14-SNAPSHOT) instead of 0.5.13. Lightweight locking and the single-word object header were merged there, so scalino's own versions are gone; scalino still shrinks the header to 4 bytes on top of upstream's.
+
+- Code generation is upstream's: it writes LLVM bitcode for clang. scalino's in-process code generator is gone, and so are `--native-direct-codegen` and `--native-compact-headers`. On an http4s + circe app (24k methods) a release-fast link takes 18.5s instead of 25.9s, and a debug link takes as long as before. The linker binary is 34 MB instead of 132 MB, since it no longer carries LLVM.
+- `File.lastModified` has millisecond resolution. With one-second resolution, the lower cache could reuse a stale object file when a source changed twice within a second.
+
+### Scala 3.10.1, Scala.js 1.23 and WebAssembly
+
+- Scala 3.10.1 and Scala.js 1.23.0.
+- `--js-emit-wasm` (`//> using jsEmitWasm true`) links to WebAssembly behind an ES module loader. `--js-module-kind wasm` links a standalone module with no JS interop, the only kind where `@WasmImport` and `@WasmExport` link. `run` runs both on node; `package` writes the `.wasm`, plus the loader for the first. Scala.js's WebAssembly needs Node.js 24, and `run` and `test` say so when node is older.
+
+### Cosmopolitan libc 5.1.0
+
+`--native-target-triple cosmo` now uses Cosmopolitan 5.1.0 (it was 4.0.2). What that took, and what it fixed:
+
+- The collector's safepoints work in release modes. In a release mode a thread checks for a safepoint by reading a page the collector protects, and the fault it gets is handled as the safepoint. A cosmo binary built in a release mode died as soon as the collector stopped the world:
+  - on macOS, which reports that fault as `SIGBUS`, and only `SIGSEGV` was handled;
+  - on Windows, where the main thread's stack was guessed from `RLIMIT_STACK` and the guess ended 116 KiB past its real top: the collector scanned from there and crashed with `SIGSEGV` at `0x6ffffffe3000`. Cosmopolitan records each thread's stack, and scalino now asks it for the exact bounds.
+  `tests/cosmo` builds a release-fast stress test and runs it on Linux, macOS (also under Rosetta 2) and Windows, x86_64 and ARM64; on Windows it runs it five times.
+- On x86_64, Cosmopolitan 5 no longer rewrites thread-local accesses when the program starts, so they must be rewritten at compile time. scalino does that itself, what cosmocc's `tlscc` does, instead of running `tlscc`, which can't open its own temp files on a Windows host.
+- On Windows, every cosmo program would stop at startup with "Cannot setup StackOverflowGuards handler": Cosmopolitan 5 reports the stack limit as unlimited there, and the main thread's stack size was taken from it. It now uses the stack Cosmopolitan allocated.
+- On Windows, Cosmopolitan 5 starts every child process detached from the console when it thinks it has none, which is also the case in a hidden console such as a CI runner's. A program run through `cmd /c` then got a console of its own and never read the pipe it was given as stdin. A child is now detached only when there really is no console.
+
+### Fixes
+
+- `run -w` on Scala.js could link the old code after an edit, about half the time on macOS: the linker compared an IR file's modification time and size, and a recompile can write a file of the same size within the same tick. It now compares the bytes.
+- The compiler daemon is now one per working directory. A project deleted and cloned again at the same path reached the old daemon, whose working directory was gone, and every compile failed with "'.scalino-build/_scratch/classes' does not exist" until it idled out.
+- A macro that calls `toString` or `productPrefix` on an enum value got `$anon()` instead of the value's name. Every benchmark binary of Scala Native's own suite failed with it.
+- Nix: `mkScalinoApp` builds an app's sysroots with the scalino that builds the app, not with the latest release's.
+
 ## v0.0.40 (2026-12-12)
 
 ### More macros compile
