@@ -444,6 +444,14 @@ jobs:
         shell: bash
         run: ./tests/smi-boxes/run.sh dist/scalino
 
+      - name: Smoke test -- profiler
+        if: matrix.test == 'native'
+        # `run --profile`, `--profile=alloc`, `test --profile`, `scalino profile`: the runtime's
+        # sampler (SIGPROF on Linux, a Mach sampler thread on macOS) and the reports. See
+        # tests/profile/run.sh.
+        shell: bash
+        run: ./tests/profile/run.sh dist/scalino
+
       - name: Smoke test -- jsoniter-scala byte arrays
         if: matrix.test == 'native'
         # jsoniter-scala-core reads byte arrays through raw pointers: the compact header layout
