@@ -38,18 +38,19 @@ index 0000000..39a2f10
 +
 +#endif
 diff --git a/tools/src/main/scala/scala/scalanative/build/Config.scala b/tools/src/main/scala/scala/scalanative/build/Config.scala
-index 39a6555..42622f6 100644
+index 39a6555..f495ba7 100644
 --- a/tools/src/main/scala/scala/scalanative/build/Config.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/Config.scala
-@@ -279,7 +279,11 @@ sealed trait Config {
+@@ -279,7 +279,12 @@ sealed trait Config {
              .resolve(compilerConfig)
              .values
              .trapBasedYieldPoints
 -            .getOrElse(compilerConfig.mode.isInstanceOf[Mode.Release])
 +            .getOrElse(
-+              // on Linux a sanitizer makes each trap (a signal) slow
++              // on Linux, AddressSanitizer makes each trap (a signal) slow
 +              compilerConfig.mode.isInstanceOf[Mode.Release] &&
-+                !(targetsLinux && compilerConfig.sanitizer.isDefined)
++                !(targetsLinux && compilerConfig.sanitizer
++                  .contains(Sanitizer.AddressSanitizer))
 +            )
          }
        case _ => false
@@ -114,75 +115,6 @@ index 56779ba..28e06e1 100644
    private def target(implicit config: Config): Seq[String] =
      config.llvmTargetTriple match {
        case Some(tt) => Seq("-target", tt)
-diff --git a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
-index 0f48732..d1682d9 100644
---- a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
-+++ b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
-@@ -69,6 +69,12 @@ private[scalanative] object Lower {
-     import meta._
-     import meta.layouts.{ArrayHeader, ClassRtti, ITable, Rtti}
- 
-+    // Fields and array elements are unordered atomics, which never tear. ThreadSanitizer
-+    // takes atomics for synchronization, so with it they are plain accesses it checks.
-+    private val plainAccessOrder: Option[nir.MemoryOrder] =
-+      if (config.sanitizer.contains(build.Sanitizer.ThreadSanitizer)) None
-+      else Some(nir.MemoryOrder.Unordered)
-+
-     private trait Extractor[T] {
-       def unapply(name: nir.Global): Option[T]
-       def unapply(ty: nir.Type): Option[T] = ty match {
-@@ -1473,8 +1479,8 @@ private[scalanative] object Lower {
-       // No explicit memory order for load of final field,
-       // all final fields are loaded after a acquire fence
-       val memoryOrder =
--        if (field.attrs.isVolatile) nir.MemoryOrder.SeqCst
--        else nir.MemoryOrder.Unordered
-+        if (field.attrs.isVolatile) Some(nir.MemoryOrder.SeqCst)
-+        else plainAccessOrder
- 
-       // Acquire memory fence before loading a final field
-       if (field.attrs.isFinal && {
-@@ -1483,7 +1489,7 @@ private[scalanative] object Lower {
-           }) buf.fence(nir.MemoryOrder.Acquire)
- 
-       val elem = genFieldElemOp(buf, genVal(buf, obj), name)
--      genLoadOp(buf, n, nir.Op.Load(ty, elem, Some(memoryOrder)))
-+      genLoadOp(buf, n, nir.Op.Load(ty, elem, memoryOrder))
-     }
- 
-     def genFieldstoreOp(
-@@ -1501,10 +1507,10 @@ private[scalanative] object Lower {
-       // No explicit memory order for store of final field,
-       // all final fields are published with release fence when existing the constructor
-       val memoryOrder =
--        if (field.attrs.isVolatile) nir.MemoryOrder.SeqCst
--        else nir.MemoryOrder.Unordered
-+        if (field.attrs.isVolatile) Some(nir.MemoryOrder.SeqCst)
-+        else plainAccessOrder
-       val elem = genFieldElemOp(buf, genVal(buf, obj), name)
--      genStoreOp(buf, n, nir.Op.Store(ty, elem, value, Some(memoryOrder)))
-+      genStoreOp(buf, n, nir.Op.Store(ty, elem, value, memoryOrder))
-     }
- 
-     def genFieldOp(
-@@ -3294,7 +3300,7 @@ private[scalanative] object Lower {
- 
-       val arrTy = arrayMemoryLayout(arr.ty, ty)
-       val elemPtr = buf.elem(arrTy, arr, arrayValuePath(idx), unwind)
--      genLoadOp(buf, n, nir.Op.Load(ty, elemPtr, Some(nir.MemoryOrder.Unordered)))
-+      genLoadOp(buf, n, nir.Op.Load(ty, elemPtr, plainAccessOrder))
-     }
- 
-     def genArraystoreOp(
-@@ -3311,7 +3317,7 @@ private[scalanative] object Lower {
- 
-       val arrTy = arrayMemoryLayout(arr.ty, ty)
-       val elemPtr = buf.elem(arrTy, arr, arrayValuePath(idx), unwind)
--      genStoreOp(buf, n, nir.Op.Store(ty, elemPtr, value, Some(nir.MemoryOrder.Unordered)))
-+      genStoreOp(buf, n, nir.Op.Store(ty, elemPtr, value, plainAccessOrder))
-     }
- 
-     def genArraylengthOp(
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala b/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala
 index c4b9000..18beaa1 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala
@@ -233,7 +165,7 @@ index c4b9000..18beaa1 100644
 +    racyPrefixes.exists(owner.startsWith)
 +}
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
-index a169f0a..7101a1f 100644
+index a169f0a..a897617 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
 @@ -362,7 +362,8 @@ private[codegen] abstract class AbstractCodeGen(
@@ -265,6 +197,26 @@ index a169f0a..7101a1f 100644
          // Only with landing pads, or the unwinder calls it in every frame
          defn match {
            case defn: nir.Defn.Define if defn.hasUnwind => os.personality
+@@ -1605,10 +1609,19 @@ private[codegen] abstract class AbstractCodeGen(
+   private def atomicOrdering(
+       order: Option[nir.MemoryOrder]
+   ): ir.AtomicOrdering = order match {
++    case Some(nir.MemoryOrder.Unordered) if plainUnordered =>
++      ir.AtomicOrdering.NotAtomic
+     case Some(order) if isMultithreadingEnabled => ordering(order)
+     case _                                      => ir.AtomicOrdering.NotAtomic
+   }
+ 
++  // Fields, array elements and Ptr accesses are unordered atomics, which never
++  // tear. ThreadSanitizer takes them for synchronization, and they cost it more
++  // than plain accesses it checks for races.
++  private lazy val plainUnordered: Boolean =
++    meta.config.sanitizer
++      .contains(scala.scalanative.build.Sanitizer.ThreadSanitizer)
++
+   private def ordering(value: nir.MemoryOrder): ir.AtomicOrdering =
+     value match {
+       case nir.MemoryOrder.Unordered => ir.AtomicOrdering.Unordered
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/ir/Attributes.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/ir/Attributes.scala
 index 30508ad..aed9fcb 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/llvm/ir/Attributes.scala
