@@ -741,18 +741,20 @@ at 1345334 instead of 2000000. `scalino test --sanitize thread` runs the
 suites the same way, so a race in the code under test fails the build in CI
 even when the assertions pass.
 
-What they cost, on an allocation-heavy program with four threads (Apple M-series,
-and Linux arm64 under Docker on the same machine):
+What they cost in CPU time, on a program with four threads that allocates,
+sorts arrays and fills `malloc`ed memory (Apple M-series, and Linux arm64 under
+Docker on the same machine):
 
 | | debug | release-fast |
 |---|---|---|
-| address | 1.1x (macOS), 1.6x (Linux) | 2x (macOS), 4x (Linux) |
-| undefined | no difference | 1.2x |
-| thread | 8x | 35-50x |
+| address | 1.4x (macOS), 1.6x (Linux) | 1.8x (macOS), 3.7x (Linux) |
+| undefined | no difference | 1.1-1.2x |
+| thread | 10x | 30-50x |
 
-Thread is slow on code that allocates a lot: the GC's own work is left out of
-its checks, but everything around it is not. `ASAN_OPTIONS`, `TSAN_OPTIONS` and `UBSAN_OPTIONS` work as
-usual. `//> using nativeSanitize thread` does the same as the flag. Builds are
+Thread costs the most where a release build is fastest: in a tight loop over
+an array each element access becomes a call into the sanitizer's runtime.
+
+`ASAN_OPTIONS`, `TSAN_OPTIONS` and `UBSAN_OPTIONS` work as usual. `//> using nativeSanitize thread` does the same as the flag. Builds are
 for this machine only (no `--native-target-triple`), not on Windows, and not
 for Scala.js. On Linux, clang's sanitizer runtimes are a separate package on
 some distributions: `apt install libclang-rt-18-dev` on Ubuntu 24.04.

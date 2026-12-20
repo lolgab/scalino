@@ -4102,7 +4102,7 @@ object ScalinoCli:
        |             objects and arrays are bounds-checked already. Exits with 1.
        |  thread     data races on fields and array elements between threads, in Scala
        |             and C code. `@volatile`, atomics, `synchronized` and locks count as
-       |             synchronization. Exits with 66. Expect it to run 10-50x slower.
+       |             synchronization. Exits with 66. Uses 10-50x the CPU time.
        |  undefined  undefined behavior in the program's C code (signed overflow, bad
        |             shifts, misaligned pointers...); Scala code has none to check.
        |             Stops at the first error and exits with 1.
