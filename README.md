@@ -713,7 +713,9 @@ each one is good for:
   ordering. Exits with 66.
 - **undefined** checks the project's own C code (signed overflow, shifts out of
   range, misaligned pointers and the rest of clang's list). Scala code has
-  nothing for it to check, and Scala Native's runtime C is left out.
+  nothing for it to check, and Scala Native's runtime C is left out. It stops
+  at the first error and exits with 1; `UBSAN_OPTIONS=halt_on_error=0` reports
+  each one and goes on.
 
 ```console
 $ scalino run --sanitize thread Main.scala

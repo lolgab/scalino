@@ -1,9 +1,9 @@
 diff --git a/nativelib/src/main/resources/scala-native/sanitizerOptions.c b/nativelib/src/main/resources/scala-native/sanitizerOptions.c
 new file mode 100644
-index 0000000..e87b906
+index 0000000..39a2f10
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/sanitizerOptions.c
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,33 @@
 +// Default runtime options of the sanitizers, for binaries built with
 +// NativeConfig.sanitizer. ASAN_OPTIONS, TSAN_OPTIONS and UBSAN_OPTIONS still
 +// override them. abort_on_error=0: exit with the sanitizer's exit code, as on
@@ -30,8 +30,9 @@ index 0000000..e87b906
 +#endif
 +
 +#if __has_feature(undefined_behavior_sanitizer)
++// Stop at the first error, like the other two: exit code 1.
 +SANITIZER_HOOK const char *__ubsan_default_options(void) {
-+    return "print_stacktrace=1:abort_on_error=0";
++    return "print_stacktrace=1:halt_on_error=1:abort_on_error=0";
 +}
 +#endif
 +

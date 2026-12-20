@@ -4100,6 +4100,7 @@ object ScalinoCli:
        |             synchronization. Exits with 66. Expect it to run 10-50x slower.
        |  undefined  undefined behavior in the program's C code (signed overflow, bad
        |             shifts, misaligned pointers...); Scala code has none to check.
+       |             Stops at the first error and exits with 1.
        |The *SAN_OPTIONS environment variables still work (ASAN_OPTIONS, TSAN_OPTIONS,
        |UBSAN_OPTIONS). Builds for this machine only, not on Windows, not with --js.
        |  scalino run --sanitize address

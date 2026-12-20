@@ -8,8 +8,8 @@
 #  - thread: two threads bumping a plain field race and are reported (exit 66); AtomicInteger,
 #    synchronized and a GC-heavy program with no shared state report nothing; a munit suite reports
 #    the race in the code under test
-#  - undefined: signed overflow and a bad shift in the project's C code are reported, the Scala
-#    Native runtime's own C code is not
+#  - undefined: signed overflow in the project's C code is reported and stops the program (exit 1),
+#    UBSAN_OPTIONS=halt_on_error=0 goes on to the bad shift; the runtime's own C code is not checked
 #  - --sanitize refuses Scala.js, --interpret and an unknown name; the directive works
 # Needs network (munit). Linux needs clang's sanitizer runtimes (libclang-rt-<N>-dev on Debian/Ubuntu).
 #
@@ -199,11 +199,16 @@ object Main:
     println(List.fill(100000)("x").mkString.length)
 SCALA
 run run -q Main.scala
+[[ $code == 1 ]] || fail "ubsan: exit $code, expected 1: $out"
 expect "$out" "mathlib.c:1:"
 expect "$out" "signed integer overflow: 2147483647 + 1"
-expect "$out" "shift exponent 40 is too large"
+reject "$out" "shift exponent"   # stopped at the first error
 reject "$out" "scala-native/gc/"
 reject "$out" "nativelib_native"
+# UBSAN_OPTIONS still wins: report everything and go on
+set +e; out="$(UBSAN_OPTIONS=halt_on_error=0 "$SCALINO" run -q Main.scala 2>&1)"; code=$?; set -e
+[[ $code == 0 ]] || fail "ubsan halt_on_error=0: exit $code: $out"
+expect "$out" "shift exponent 40 is too large"
 echo "ok: undefined"
 
 # ---- refused ---------------------------------------------------------------------------------
