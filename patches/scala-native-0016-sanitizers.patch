@@ -115,6 +115,23 @@ index 56779ba..28e06e1 100644
    private def target(implicit config: Config): Seq[String] =
      config.llvmTargetTriple match {
        case Some(tt) => Seq("-target", tt)
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+index 0f48732..6a3cf99 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+@@ -878,7 +878,11 @@ private[scalanative] object Lower {
+         // scalino's 32-bit header: the class reference and the lock state in one word, which other
+         // threads CAS while they lock the object. An unordered atomic load: it never tears, and the
+         // class bits it reads never change.
+-        val word = buf.let(nir.Op.Load(nir.Type.Int, obj, Some(nir.MemoryOrder.Unordered)), unwind)
++        // ThreadSanitizer: monotonic, unordered loads become plain ones there (see AbstractCodeGen).
++        val order =
++          if (config.sanitizer.contains(build.Sanitizer.ThreadSanitizer)) nir.MemoryOrder.Monotonic
++          else nir.MemoryOrder.Unordered
++        val word = buf.let(nir.Op.Load(nir.Type.Int, obj, Some(order)), unwind)
+         buf.let(nir.Op.Bin(nir.Bin.And, nir.Type.Int, word, nir.Val.Int(ClassReference.TinyClassRefMask)), unwind)
+       } else {
+         val offset = nir.Val.Long(ClassReference.ReferenceOffset)
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala b/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala
 index c4b9000..18beaa1 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala
