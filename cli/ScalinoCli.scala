@@ -2674,8 +2674,10 @@ object ScalinoCli:
       // its static table would add ~7.5MB to every binary.
       heapHistogram = directives.nativeHeapHistogram.getOrElse(false) || o.cliNativeHeapHistogram,
       // Opt-in: source-level debug info (DWARF line/variable info) makes every
-      // binary noticeably bigger and slower to link, so it is only emitted on request.
-      debugInfo = o.cliNativeDebugInfo.orElse(directives.nativeDebugInfo).getOrElse(false),
+      // binary noticeably bigger and slower to link, so it is only emitted on request,
+      // or with --sanitize, whose reports then point at file:line.
+      debugInfo = o.cliNativeDebugInfo.orElse(directives.nativeDebugInfo)
+        .getOrElse(o.cliSanitize.orElse(directives.nativeSanitize).isDefined),
       // Default-on, same opt-out shape as multithreading above.
       optimize = o.cliNativeOptimize.orElse(directives.nativeOptimize).getOrElse(true),
       sanitize = o.cliSanitize.orElse(directives.nativeSanitize),
@@ -4085,13 +4087,16 @@ object ScalinoCli:
        |  --native-optimize[=true|false]  Scala Native's Interflow NIR optimizer pass
        |                                  (on by default; pass =false to skip it, e.g. for
        |                                  faster iterative builds or clearer debug binaries)
-       |  --sanitize <address|thread|undefined>  build with one of clang's sanitizers
+       |  --sanitize <address|thread|undefined>  build with one of clang's sanitizers, and
+       |                             with debug info unless --native-debug-info=false
        |                             (see "sanitizers" below)
        |""".stripMargin
 
   private def sanitizeNote: String =
     """|`--sanitize` builds the program with one of clang's sanitizers. `run` and
-       |`test` print their reports with Scala names (`Main$.fill(Ptr, Int)`).
+       |`test` print their reports with Scala names (`Main$.fill(Ptr, Int)`), and
+       |file:line from the debug info --sanitize turns on (--native-debug-info=false
+       |to leave it out).
        |  address    out-of-bounds and use-after-free on memory from malloc, stackalloc
        |             and C code, through `Ptr` or `@extern` calls. Not the GC heap: Scala
        |             objects and arrays are bounds-checked already. Exits with 1.

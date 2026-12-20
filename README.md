@@ -682,7 +682,9 @@ Windows, Cosmopolitan binaries or Scala.js; for the latter, node's
 
 `--sanitize address`, `--sanitize thread` and `--sanitize undefined` build the
 program with one of clang's sanitizers, for `run`, `test` and `package`.
-`run` and `test` print the reports with Scala names:
+`run` and `test` print the reports with Scala names. `--sanitize` also turns on
+debug info, so the reports point at file and line (`--native-debug-info=false`
+leaves it out):
 
 ```console
 $ scalino run --sanitize address Main.scala
