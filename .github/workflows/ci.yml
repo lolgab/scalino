@@ -585,6 +585,13 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then sudo apt-get install -y libclang-rt-20-dev; fi
           ./tests/sanitize/run.sh dist/scalino
 
+      - name: Smoke test -- lint and migrate
+        if: matrix.test == 'js'
+        # `scalino lint`: -Wall warnings, exit codes, @nowarn and lint.options, --fix (scripts too),
+        # GitHub annotations; `scalino migrate` from Scala 2 syntax. See tests/lint/run.sh.
+        shell: bash
+        run: ./tests/lint/run.sh dist/scalino
+
       - name: Smoke test -- stack-allocated objects (escape analysis)
         if: matrix.test == 'escape'
         # Every release mode stack-allocates objects the escape analysis
