@@ -551,6 +551,13 @@ jobs:
         shell: bash
         run: ./tests/directives/run.sh dist/scalino
 
+      - name: Smoke test -- test dependencies resolved with the main ones
+        if: matrix.test == 'js'
+        # One version of a library on a Scala Native test class path, setup-ide's test project and
+        # the lockfile included. See tests/test-deps/run.sh.
+        shell: bash
+        run: ./tests/test-deps/run.sh dist/scalino
+
       - name: Smoke test -- coverage
         if: matrix.test == 'js'
         # `test --coverage` / `run --coverage`: what is measured, incremental statement maps, every
