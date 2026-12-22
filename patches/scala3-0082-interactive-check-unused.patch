@@ -1,0 +1,44 @@
+diff --git a/compiler/src/dotty/tools/dotc/interactive/InteractiveCompiler.scala b/compiler/src/dotty/tools/dotc/interactive/InteractiveCompiler.scala
+--- a/compiler/src/dotty/tools/dotc/interactive/InteractiveCompiler.scala
++++ b/compiler/src/dotty/tools/dotc/interactive/InteractiveCompiler.scala
+@@ -15,6 +15,9 @@
+   override def phases: List[List[Phase]] = List(
+     List(new Parser),
+     List(new TyperPhase),
++    // -Wunused warnings and their fixes (e.g. removing an unused import)
++    List(transform.CheckUnused.PostTyper()),
++    List(transform.CheckUnused.Interactive()),
+     List(new transform.SetRootTree),
+     List(new transform.CookComments)
+   )
+diff --git a/compiler/src/dotty/tools/dotc/transform/CheckUnused.scala b/compiler/src/dotty/tools/dotc/transform/CheckUnused.scala
+--- a/compiler/src/dotty/tools/dotc/transform/CheckUnused.scala
++++ b/compiler/src/dotty/tools/dotc/transform/CheckUnused.scala
+@@ -29,7 +29,7 @@
+ 
+ /** A compiler phase that checks for unused imports or definitions.
+  */
+-class CheckUnused private (phaseMode: PhaseMode, suffix: String) extends MiniPhase:
++class CheckUnused private (phaseMode: PhaseMode, suffix: String, afterTyper: Boolean = false) extends MiniPhase:
+ 
+   override def phaseName: String = s"checkUnused$suffix"
+ 
+@@ -39,7 +39,7 @@
+     phaseMode match
+     case PhaseMode.Aggregate => TyperPhase.name
+     case PhaseMode.Resolve => Inlining.name
+-    case PhaseMode.Report => PatternMatcher.name
++    case PhaseMode.Report => if afterTyper then TyperPhase.name else PatternMatcher.name
+ 
+   override def isEnabled(using Context): Boolean = ctx.settings.WunusedHas.any
+ 
+@@ -564,6 +564,9 @@
+ 
+   def PostPatMat() = CheckUnused(PhaseMode.Report, "PostPatMat")
+ 
++  /** Reports right after typer, for the interactive compiler, which runs no later phase. */
++  def Interactive() = CheckUnused(PhaseMode.Report, "Interactive", afterTyper = true)
++
+   class RefInfos:
+     val defs = mutable.Set.empty[(Symbol, SrcPos)]    // definitions with tree pos
+     val pats = mutable.Set.empty[(Symbol, SrcPos)]    // pattern variables with tree pos

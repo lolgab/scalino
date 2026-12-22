@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Smoke test for scalino-lsp on a Scala.js project (build/lsp-js-fixture, after
 `scalino setup-ide App.scala Union.scala` there): the config must carry platform js and `-scalajs`, the
-Scala.js library types must resolve (no diagnostics on valid code), a real error must still be reported,
+Scala.js library types must resolve (no errors on valid code), a real error must still be reported,
 hover and go-to-definition must work on a Scala.js type, and Union.scala must report that
 `(1: Int | Int).merge` is not a member: only with -scalajs selecting the Scala.js platform is `js.|` a
 plain union (a plain platform treats it as js.|'s class, which has `merge`).
@@ -37,7 +37,8 @@ try:
     client.notify("textDocument/didOpen", {"textDocument": {"uri": union_uri, "languageId": "scala", "version": 1, "text": open(union).read()}})
     d = diagnostics(app_uri)
     print("diagnostics on valid JS code:", d)
-    ok &= d == []
+    # no errors; setup-ide's lint options (-Wall) may add warnings
+    ok &= d is not None and all(x.get("severity") != 1 for x in d)
     d = diagnostics(union_uri)
     print("diagnostics on Union.scala:", [x["message"].splitlines()[0] for x in d or []])
     ok &= any("merge" in x["message"] for x in d or [])
