@@ -1,0 +1,550 @@
+Debugging scalino programs (`scalino debug`, patches/scala-native-0014)
+
+- MetadataCodeGen: the array header has a 4th field under tiny headers
+  (padding), and byte arrays keep their elements after a longer header:
+  --native-debug-info failed with `MatchError: 3` on every link.
+- SourceCodeCache: a custom source root resolves a bare file name
+  (`Main.scala`), as the compiler records files at the project's root.
+- javalib Files.newDirectoryStream(dir, glob): match the glob against the
+  entry's file name, as the JDK does. It matched the whole path, so `*.scala`
+  matched nothing in an absolute directory, and the native linkdriver found
+  no sources: the debug info named every file "unknown".
+- ScalaNativeLLDBFormatter.py: tiny (4 byte) object headers, Smi and PtrTag
+  tagged references (boxed primitives, Some, Right, Success, ArraySeq,
+  HashSet), scalino's Long field name, byte arrays' longer header, and
+  resuming threads stopped at the aarch64 safepoint trampoline's `brk`
+  (restoring the registers from the saved machine context, as the program's
+  SIGTRAP handler does) once per stop, as LLDB runs a stop hook for every
+  stopped thread.
+
+diff --git a/ScalaNativeLLDBFormatter.py b/ScalaNativeLLDBFormatter.py
+index d4971d9c2..8f77de715 100644
+--- a/ScalaNativeLLDBFormatter.py
++++ b/ScalaNativeLLDBFormatter.py
+@@ -467,6 +467,54 @@ CLASS_RTTI_SYMBOL = '_SM15java.lang.ClassG4type'
+ # first header word: the offset from the symbol to the runtime type information
+ CLASS_BASE_SYMBOL = '__scalanative_class_base'
+ CLASS_REFERENCE_SHIFT = 32
++# scalino: a 4-byte header holds the class reference with the lock state in
++# its 3 lowest bits, see codegen.ClassReference.usesTinyHeaders
++TINY_HEADER_LOCK_BITS = 7
++
++# scalino: tagged references, on 64-bit targets only (runtime.TaggedRef). A
++# reference with the top bit set is a boxed primitive kept in the reference
++# (runtime.SmiBox): 5 bits name the class, the low 58 bits are the value.
++SMI_TAG = 1 << 63
++SMI_DISCRIMINANT_SHIFT = 58
++SMI_PAYLOAD_MASK = (1 << SMI_DISCRIMINANT_SHIFT) - 1
++_SMI_CLASSES = {
++    0: ('java.lang.Boolean', 'bool', 1),
++    1: ('java.lang.Byte', 'byte', 1),
++    2: ('java.lang.Short', 'short', 2),
++    3: ('java.lang.Character', 'char', 2),
++    4: ('java.lang.Integer', 'int', 4),
++    5: ('java.lang.Float', 'float', 4),
++    6: ('scala.scalanative.unsigned.UByte', 'unsigned', 1),
++    7: ('scala.scalanative.unsigned.UShort', 'unsigned', 2),
++    8: ('scala.scalanative.unsigned.UInt', 'unsigned', 4),
++    9: ('java.lang.Long', 'long', None),
++}
++# Any of the 3 lowest bits set: a pointer tag (nir.Type.PtrTag). Kind 1 is a
++# boxed Ptr, kinds 2-7 an instance of a class with a single reference field
++# (scala.Some, ...) that is the reference without its tag. The class of a
++# kind is in this table.
++PTR_TAG_MASK = 7
++PTR_TAG_PTR = 1
++PTR_TAG_RTTI_SYMBOL = 'scalanative_ptrtag_rtti'
++
++
++def smi_value(word):
++    '''The class name and the text of a tagged boxed primitive, None when unknown.'''
++    entry = _SMI_CLASSES.get((word >> SMI_DISCRIMINANT_SHIFT) & 0x1F)
++    if entry is None:
++        return None
++    name, kind, size = entry
++    payload = word & SMI_PAYLOAD_MASK
++    if kind == 'long':
++        if payload >> (SMI_DISCRIMINANT_SHIFT - 1):
++            payload -= 1 << SMI_DISCRIMINANT_SHIFT
++        return name, str(payload)
++    if kind == 'unsigned':
++        return name, str(payload & ((1 << (8 * size)) - 1))
++    if kind == 'bool':
++        return name, 'true' if payload & 1 else 'false'
++    data = (payload & ((1 << (8 * size)) - 1)).to_bytes(size, 'little')
++    return name, format_primitive(kind, data)
+ 
+ # Runtime array classes: kind of the elements, as named in `scala.Array[kind]`.
+ _ARRAY_CLASSES = {
+@@ -501,14 +549,19 @@ class Field(object):
+ 
+ 
+ class Slot(object):
+-    '''A named location in the memory of the process, shown as a child value.'''
+-    __slots__ = ('name', 'addr', 'type', 'format')
++    '''A named location in the memory of the process, shown as a child value.
++
++    A slot of a tagged reference has no location: its `value` is the word
++    the reference holds, see `TaggedObj`.
++    '''
++    __slots__ = ('name', 'addr', 'type', 'format', 'value')
+ 
+-    def __init__(self, name, addr, sbtype, fmt=None):
++    def __init__(self, name, addr, sbtype, fmt=None, value=None):
+         self.name = name
+         self.addr = addr
+         self.type = sbtype
+         self.format = fmt
++        self.value = value
+ 
+ 
+ class ClassInfo(object):
+@@ -622,8 +675,43 @@ class Obj(object):
+         field = self.field(*names)
+         if field is None:
+             return '<unavailable>'
++        return self.field_summary(field, depth)
++
++    def field_summary(self, field, depth):
+         return self.rt.slot_summary(self.addr + field.offset, field.type, depth)
+ 
++    def field_slot(self, field, name=None):
++        return Slot(name or field.name, self.addr + field.offset, field.type)
++
++
++class TaggedObj(Obj):
++    '''scalino: an instance of a class with a single reference field that the
++    program keeps in the reference itself, see `Runtime.object`. Every field
++    of it reads as that reference.'''
++    __slots__ = ('payload',)
++
++    def __init__(self, rt, addr, info, payload):
++        Obj.__init__(self, rt, addr, info)
++        self.payload = payload
++
++    def slot(self, *names):
++        field = self.field(*names)
++        if field is None:
++            return None
++        return self.field_slot(field)
++
++    def ptr(self, *names):
++        return self.payload if self.field(*names) is not None else 0
++
++    def int(self, *names):
++        return None
++
++    def field_summary(self, field, depth):
++        return self.rt.summary(self.payload, depth)
++
++    def field_slot(self, field, name=None):
++        return Slot(name or field.name, None, field.type, value=self.payload)
++
+ 
+ class ArrayView(object):
+     '''The elements of a Scala array.'''
+@@ -635,7 +723,7 @@ class ArrayView(object):
+         layout = rt.array_layout
+         self.length = max(rt.read_int(addr + layout.length, 4) or 0, 0)
+         self.stride = rt.read_int(addr + layout.stride, 4) or 0
+-        self.data = addr + layout.size
++        self.data = addr + rt.array_data_offset(self.kind)
+         self.is_object = self.kind == 'java.lang.Object'
+         if self.is_object:
+             self.stride = rt.ptr_size
+@@ -713,6 +801,7 @@ class Runtime(object):
+             return False
+         header = self.find_type(OBJECT_HEADER)
+         self.header_size = header.GetByteSize() if header else self.ptr_size
++        self.tiny_headers = self.ptr_size == 8 and self.header_size == 4
+         self.header_layout = layout = Layout()
+         layout.lock_word = None
+         if header is not None:
+@@ -743,6 +832,23 @@ class Runtime(object):
+                 self.string_layout.value is not None and
+                 self.string_layout.count is not None)
+ 
++    def array_data_offset(self, kind):
++        '''Where the elements of an array start: later in a byte array (scalino).'''
++        offset = self.array_offsets.get(kind) if hasattr(self, 'array_offsets') else None
++        if offset is not None:
++            return offset
++        if not hasattr(self, 'array_offsets'):
++            self.array_offsets = {}
++        offset = self.array_layout.size
++        array_type = self.find_type('scala.Array[%s]' % kind)
++        if array_type is not None:
++            for i in range(array_type.GetNumberOfFields()):
++                member = array_type.GetFieldAtIndex(i)
++                if member.GetName() == 'values':
++                    offset = member.GetOffsetInBytes()
++        self.array_offsets[kind] = offset
++        return offset
++
+     def array_elem_type(self, kind):
+         if kind == 'java.lang.Object':
+             return self.object_ptr_type
+@@ -804,6 +910,14 @@ class Runtime(object):
+         base = self.class_base
+         if not base:
+             return self.read_ptr(addr)
++        if self.tiny_headers:
++            word = self.read_int(addr, 4, signed=False)
++            if not word:
++                return word
++            reference = word & ~TINY_HEADER_LOCK_BITS & 0xFFFFFFFF
++            if reference >= 1 << 31:
++                reference -= 1 << 32
++            return base + reference
+         word = self.read_int(addr, 8)
+         if not word:
+             return word
+@@ -863,9 +977,43 @@ class Runtime(object):
+ 
+     # --- objects
+ 
++    def is_tagged(self, addr):
++        '''Whether a reference is a tagged one (scalino), see `SMI_TAG`.'''
++        return self.ptr_size == 8 and bool(addr & (SMI_TAG | PTR_TAG_MASK))
++
++    def ptr_tag_class(self, kind):
++        '''The runtime type information of the class of a pointer tag kind.'''
++        table = find_symbol_address(self.target, PTR_TAG_RTTI_SYMBOL)
++        if table is None:
++            return None
++        return self.read_ptr(table + kind * self.ptr_size)
++
++    def tagged_object(self, addr):
++        if addr & SMI_TAG:
++            return None
++        kind = addr & PTR_TAG_MASK
++        if kind == PTR_TAG_PTR:
++            return None
++        rtti = self.ptr_tag_class(kind)
++        info = self.class_info(rtti) if rtti else None
++        if info is None:
++            return None
++        return TaggedObj(self, addr, info, addr & ~PTR_TAG_MASK)
++
++    def tagged_summary(self, addr, depth):
++        '''The summary of a tagged reference that is not a `TaggedObj`.'''
++        if addr & SMI_TAG:
++            value = smi_value(addr)
++            return value[1] if value else '0x%x' % addr
++        return 'Ptr(0x%x)' % (addr & ~PTR_TAG_MASK)
++
+     def object(self, addr):
+         '''The object at an address, None when there is none.'''
+-        if not addr or addr % self.ptr_size != 0:
++        if not addr:
++            return None
++        if self.is_tagged(addr):
++            return self.tagged_object(addr)
++        if addr % self.ptr_size != 0:
+             return None
+         rtti = self.read_rtti(addr)
+         if not rtti:
+@@ -909,6 +1057,8 @@ class Runtime(object):
+             return 'null'
+         obj = self.object(addr)
+         if obj is None:
++            if self.is_tagged(addr):
++                return self.tagged_summary(addr, depth)
+             return '0x%x' % addr
+         if depth > MAX_SUMMARY_DEPTH and not obj.info.handler.compact:
+             return obj.info.simple_name
+@@ -985,14 +1135,14 @@ class ObjectHandler(object):
+         positional = info.is_product
+         builder = SummaryBuilder(info.simple_name + '(', limit=MAX_SUMMARY_FIELDS)
+         for field in info.fields:
+-            value = obj.rt.slot_summary(obj.addr + field.offset, field.type, depth + 1)
++            value = obj.field_summary(field, depth + 1)
+             if not builder.add(value if positional else '%s = %s' % (field.name, value)):
+                 break
+         return builder.result()
+ 
+     def children(self, obj):
+         '''The slots to show as children, possibly one at a time.'''
+-        return [Slot(f.name, obj.addr + f.offset, f.type) for f in obj.info.fields]
++        return [obj.field_slot(f) for f in obj.info.fields]
+ 
+     def has_children(self, obj):
+         return len(obj.info.fields) > 0
+@@ -1034,10 +1184,11 @@ class StringBuilderHandler(LeafHandler):
+ 
+ class BoxHandler(LeafHandler):
+     '''java.lang.Integer and the other boxed primitives.'''
+-    requires = (('_value', 'value'),)
++    # scalino: `_rawValue` in the boxes that can also be tagged references
++    requires = (('_value', 'value', '_rawValue'),)
+ 
+     def summary(self, obj, depth):
+-        return obj.summary_of(depth, '_value', 'value')
++        return obj.summary_of(depth, '_value', 'value', '_rawValue')
+ 
+ 
+ class UnsignedHandler(LeafHandler):
+@@ -1114,12 +1265,12 @@ class TupleHandler(ObjectHandler):
+     def summary(self, obj, depth):
+         builder = SummaryBuilder('(', limit=22)
+         for _, field in self._fields(obj):
+-            if not builder.add(obj.rt.slot_summary(obj.addr + field.offset, field.type, depth + 1)):
++            if not builder.add(obj.field_summary(field, depth + 1)):
+                 break
+         return builder.result()
+ 
+     def children(self, obj):
+-        return [Slot(name, obj.addr + f.offset, f.type) for name, f in self._fields(obj)]
++        return [obj.field_slot(f, name) for name, f in self._fields(obj)]
+ 
+ 
+ class CollectionHandler(ObjectHandler):
+@@ -1662,7 +1813,7 @@ def object_summary(valobj, internal_dict, options=None):
+         if not addr:
+             sbtype = valobj.GetNonSyntheticValue().GetType()
+             return 'null' if sbtype.IsPointerType() else ''
+-        if rt.object(addr) is None:
++        if rt.object(addr) is None and not rt.is_tagged(addr):
+             return ''
+         return rt.summary(addr)
+     except Exception as e:
+@@ -1730,7 +1881,13 @@ class ScalaObjectProvider(object):
+         if not 0 <= index < len(slots):
+             return None
+         slot = slots[index]
+-        child = self.valobj.CreateValueFromAddress(slot.name, slot.addr, slot.type)
++        if slot.addr is None:
++            target = self.valobj.GetTarget()
++            data = lldb.SBData.CreateDataFromUInt64Array(
++                target.GetByteOrder(), target.GetAddressByteSize(), [slot.value])
++            child = self.valobj.CreateValueFromData(slot.name, data, slot.type)
++        else:
++            child = self.valobj.CreateValueFromAddress(slot.name, slot.addr, slot.type)
+         if slot.format is not None:
+             child.SetFormat(slot.format)
+         return child
+@@ -2063,6 +2220,89 @@ def loaded_through(mnemonic, operands):
+     return None
+ 
+ 
++# scalino: on AArch64 a thread stopped at a safepoint runs the GC's trampoline
++# on a copy of its registers, then executes this `brk`: the program's SIGTRAP
++# handler restores them from the copy. A debugger gets the trap instead, and
++# does what the handler would, see SafepointPollTrampoline.c.
++SAFEPOINT_RESUME_BRK_SYMBOL = 'scalanative_gc_safepoint_poll_resume_brk'
++
++
++def is_safepoint_resume(thread):
++    '''Whether a thread stopped at the `brk` that ends a safepoint.'''
++    if thread.GetStopReason() not in (lldb.eStopReasonException, lldb.eStopReasonSignal):
++        return False
++    target = thread.GetProcess().GetTarget()
++    if not is_arm64(target):
++        return False
++    brk = find_symbol_address(target, SAFEPOINT_RESUME_BRK_SYMBOL)
++    return brk is not None and thread.GetFrameAtIndex(0).GetPC() == brk
++
++
++def _context_layout(target, read, sp):
++    '''Offsets of the registers in a copy of the machine context, by platform:
++    (x0, sp, pc, flags, vector registers, fpsr), None when unknown.'''
++    triple = target.GetTriple()
++    if 'apple' in triple:
++        # struct __darwin_mcontext64: exception state, then x0-x28, fp, lr,
++        # sp, pc, cpsr, then the vector registers, fpsr and fpcr
++        return 16, 264, 272, 280, 288, 800
++    if 'linux' in triple:
++        # struct sigcontext: fault_address, regs[31], sp, pc, pstate, then
++        # the records, the first one being fpsimd_context: magic, size, fpsr,
++        # fpcr, vregs[32]
++        if read(sp + 288, 4) != 0x46508001:
++            return None
++        return 8, 256, 264, 272, 304, 296
++    return None
++
++
++def resume_from_safepoint(thread):
++    '''Restores the registers a thread had when it was stopped for a
++    safepoint, as the program's SIGTRAP handler does. False when it cannot.'''
++    process = thread.GetProcess()
++    target = process.GetTarget()
++    frame = thread.GetFrameAtIndex(0)
++    sp = frame.GetSP()
++
++    def read(addr, size):
++        error = lldb.SBError()
++        data = process.ReadMemory(addr, size, error)
++        return int.from_bytes(data, 'little') if error.Success() and len(data) == size else None
++
++    layout = _context_layout(target, read, sp)
++    if layout is None:
++        return False
++    x0, sp_at, pc_at, flags_at, vectors_at, fpsr_at = layout
++    values = []
++    for i in range(31):
++        name = {29: 'fp', 30: 'lr'}.get(i, 'x%d' % i)
++        values.append((name, read(sp + x0 + 8 * i, 8)))
++    values += [('sp', read(sp + sp_at, 8)), ('pc', read(sp + pc_at, 8)),
++               ('cpsr', read(sp + flags_at, 4)), ('fpsr', read(sp + fpsr_at, 4)),
++               ('fpcr', read(sp + fpsr_at + 4, 4))]
++    if any(value is None for _, value in values):
++        return False
++    order = target.GetByteOrder()
++    for name, value in values:
++        register = frame.FindRegister(name)
++        if not register.IsValid():
++            if name in ('fpsr', 'fpcr'):
++                continue
++            return False
++        if not register.SetValueFromCString('0x%x' % value):
++            return False
++    for i in range(32):
++        low, high = read(sp + vectors_at + 16 * i, 8), read(sp + vectors_at + 16 * i + 8, 8)
++        register = frame.FindRegister('v%d' % i)
++        if low is None or high is None or not register.IsValid():
++            return False
++        error = lldb.SBError()
++        register.SetData(lldb.SBData.CreateDataFromUInt64Array(order, 8, [low, high]), error)
++        if not error.Success():
++            return False
++    return True
++
++
+ # How many stops were only safepoint polls, which the program was resumed from
+ safepoint_stops_resumed = 0
+ 
+@@ -2076,7 +2316,9 @@ class SafepointStopHook(object):
+     '''
+ 
+     def __init__(self, target, extra_args, internal_dict):
+-        pass
++        # LLDB calls handle_stop once for each thread that stopped: the
++        # threads restored at this stop, which must not be restored again
++        self.restored = (None, set())
+ 
+     def handle_stop(self, exe_ctx, stream):
+         try:
+@@ -2090,11 +2332,25 @@ class SafepointStopHook(object):
+             trap = safepoint_trap_address(process)
+             if trap is None:
+                 return True
+-            if not all(is_safepoint_fault(thread, trap) for thread in stopped):
++            resuming = [thread for thread in stopped if is_safepoint_resume(thread)]
++            ids = set(thread.GetThreadID() for thread in resuming)
++            if not all(thread.GetThreadID() in ids or is_safepoint_fault(thread, trap)
++                       for thread in stopped):
+                 return True
++            stop_id = process.GetStopID()
++            if self.restored[0] != stop_id:
++                self.restored = (stop_id, set())
++            done = self.restored[1]
++            for thread in resuming:
++                if thread.GetThreadID() in done:
++                    continue
++                if not resume_from_safepoint(thread):
++                    return True
++                done.add(thread.GetThreadID())
+             # Only safepoint polls: nothing the user asked to stop for
+             global safepoint_stops_resumed
+-            safepoint_stops_resumed += 1
++            if exe_ctx.GetThread().GetThreadID() == stopped[0].GetThreadID():
++                safepoint_stops_resumed += 1
+             return False
+         except Exception as e:
+             log.exception('%s', e)
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/MetadataCodeGen.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/MetadataCodeGen.scala
+index 6f9ef92f5..e64460649 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/llvm/MetadataCodeGen.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/MetadataCodeGen.scala
+@@ -523,6 +523,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
+                 val name = idx match {
+                   case LengthIdx => "length"
+                   case StrideIdx => "stride"
++                  case _         => "padding" // scalino: tiny headers
+                 }
+                 derivedType(
+                   derived(
+@@ -587,6 +588,11 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
+           case ty                    => ty.show
+         }
+         val headerSize = sizeInBits(meta.layouts.ArrayHeader.size)
++        // scalino: the elements of a byte array start after a longer header
++        val valuesOffset =
++          if (componentCls == nir.Type.Byte)
++            sizeInBits(MemoryLayout.sizeOf(meta.layouts.ArrayHeader.byteLayout))
++          else headerSize
+         compositeType(
+           ir.DW.TAG_class_type,
+           building = ty,
+@@ -610,7 +616,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
+               derived(
+                 ir.DW.TAG_member,
+                 name = "values",
+-                offset = headerSize,
++                offset = valuesOffset,
+                 scope = structRef,
+                 baseType = compositeType(
+                   ir.DW.TAG_array_type,
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/SourceCodeCache.scala b/tools/src/main/scala/scala/scalanative/codegen/SourceCodeCache.scala
+index a8c209846..4e3761ab8 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/SourceCodeCache.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/SourceCodeCache.scala
+@@ -152,7 +152,7 @@ private[codegen] class SourceCodeCache(config: build.Config) {
+             .flatMap { dir =>
+               val subPathsCount = source.path.getNameCount()
+               Seq
+-                .tabulate(subPathsCount - 1)(from =>
++                .tabulate(subPathsCount)(from =>
+                   source.path.subpath(from, subPathsCount)
+                 )
+                 .iterator
+diff --git a/javalib/src/main/scala/java/nio/file/Files.scala b/javalib/src/main/scala/java/nio/file/Files.scala
+index 8eec508f3..d7e4c0c8f 100644
+--- a/javalib/src/main/scala/java/nio/file/Files.scala
++++ b/javalib/src/main/scala/java/nio/file/Files.scala
+@@ -1370,12 +1370,11 @@ object Files {
+       private val matcher =
+         FileSystems.getDefault().getPathMatcher("glob:" + glob)
+ 
+-      /* Fix Issue 2937 - Java considers "" & "./" to be the same: current
+-       * default directory. To ease comparison here and follow JDK practice,
+-       * change "./" to "" on candidate path. See related "" to "./ "
+-       * comment in "def list()" above.
+-       */
+-      override def accept(p: Path): Boolean = matcher.matches(p.normalize())
++      // The JDK matches the glob against the file name of the entry
++      override def accept(p: Path): Boolean = {
++        val name = p.getFileName()
++        name != null && matcher.matches(name)
++      }
+     }
+     newDirectoryStream(dir, filter)
+   }
+diff --git a/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/file/DirectoryStreamTest.scala b/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/file/DirectoryStreamTest.scala
+index 849bfc348..536f79b25 100644
+--- a/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/file/DirectoryStreamTest.scala
++++ b/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/file/DirectoryStreamTest.scala
+@@ -206,6 +206,23 @@ class DirectoryStreamTest {
+     } finally Files.delete(fixture)
+   }
+ 
++  @Test def globMatchesFileNamesInAbsoluteDirectory(): Unit = {
++    withTemporaryDirectory { dirFile =>
++      val dir = dirFile.toPath().toAbsolutePath()
++      Files.createFile(dir.resolve("Main.scala"))
++      Files.createFile(dir.resolve("notes.txt"))
++      val stream = Files.newDirectoryStream(dir, "*.scala")
++      val names =
++        try {
++          val it = stream.iterator()
++          val b = List.newBuilder[String]
++          while (it.hasNext()) b += it.next().getFileName().toString
++          b.result()
++        } finally stream.close()
++      assertEquals(List("Main.scala"), names)
++    }
++  }
++
+   @Test def normalizesAcceptCandidatePathExpectNoMatch(): Unit = {
+ 
+     val failGlob = "./*.sbt" // fails in JVM and should fail here

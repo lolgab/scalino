@@ -633,6 +633,122 @@ Binaries carry no source-level debug info (DWARF) unless you ask. Pass
 `--native-debug-info` or `//> using nativeDebugInfo true` and lldb, gdb and
 profilers show Scala sources and line numbers.
 
+On macOS the debug info is not in the binary but in a `.dSYM` directory next
+to it: `scalino package -o app --native-debug-info` writes `app` and
+`app.dSYM`, and the two go together. The dSYM also carries Scala Native's LLDB
+script, which LLDB offers to load when it opens `app`; say yes once with
+`settings set target.load-script-from-symbol-file true` in `~/.lldbinit`. On
+Linux the debug info stays inside the binary, and the script is
+`share/lldb/ScalaNativeLLDBFormatter.py` in the scalino installation:
+`command script import` it. The `tar`, `deb`, `rpm` and other `--format`
+archives hold the binary only.
+
+### Debugging
+
+`scalino debug` builds with debug info, in debug mode and without the
+optimizer, and runs the program under LLDB. It loads Scala Native's LLDB
+script, so values show up by their runtime class and backtraces have Scala
+names. `--break` takes a line or a method and starts the program:
+
+```console
+$ scalino debug Main.scala --break Main.scala:18
+...
+* thread #1, queue = 'com.apple.main-thread', stop reason = breakpoint 1.1
+    frame #0: 0x00000001001e3a94 bin`Main$.main(args=Array()) at Main.scala:18:21
+   15  	    val boxed: Any = 42L
+   16  	    val v = Vector("a", "b")
+   17  	    val m = Map("k" -> 1)
+-> 18  	    val total = area(p, 7L)
+    	                    ^
+   19  	    println(s"$greeting $nums $opt $p ${arr.mkString(",")} $boxed $v $m $total")
+(lldb) frame variable
+(Main$ *) this = 0x000000030000aad0 Main
+(scala.Array[java.lang.String] *) args = 0x0000000300009fd0 Array()
+(java.lang.String *) greeting = 0x00000001004dc998 "hello debugger"
+(scala.collection.immutable.List *) nums = 0x000000030000aaf0 List(1, 2, 3)
+(scala.Some *) opt = 0x00000001004dc9da Some("inside")
+(Point *) p = 0x000000030000abf0 Point(3, 4, "origin-ish")
+(scala.Array[int] *) arr = 0x000000030000ac10 Array(10, 20, 30)
+(java.lang.Long *) boxed = 0xa40000000000002a 42
+(scala.collection.immutable.Vector *) v = 0x0000000300016300 Vector("a", "b")
+(scala.collection.immutable.Map *) m = 0x00000003000163d0 Map("k" -> 1)
+(long) total = 0
+(lldb) sn bt
+* thread #1, stop reason = breakpoint 1.1
+    frame #0: Main$.main(args=Array()) at Main.scala:18
+    frame #1: Main.main() at Main.scala:9
+    frame #2: main at unknown:1
+    frame #3: start in dyld
+```
+
+`sn help` lists the other Scala commands: `sn break Calc.add` stops in a
+method, `sn catch` on a thrown exception, `sn print p.label` reads a field,
+`sn threads` shows every thread's Scala frames.
+
+`--test` debugs the tests instead, and `--test-only` narrows them down:
+
+```console
+$ scalino debug --test . --break Calc.add
+...
+    frame #0: 0x00000001001a7b0c bin`Calc$.add(a=2, b=3) at Calc.scala:3:15
+   1   	object Calc:
+   2   	  def add(a: Int, b: Int): Int =
+-> 3   	    val sum = a + b
+    	              ^
+   4   	    sum
+(lldb) sn bt 3
+    frame #0: Calc$.add(a=2, b=3) at Calc.scala:3
+    frame #1: CalcSuite.$init$$$anonfun$1() at CalcSuite.scala:4
+    frame #2: CalcSuite$$Lambda$1.apply() at CalcSuite.scala:6
+```
+
+`--lldb-command` adds more commands and `--batch` quits when they are done,
+which is handy in scripts. `--native-mode release-fast` debugs an optimized
+build. Expect variables to be optimized away there. Release builds stop
+threads for the GC by making them fault on a guard page; the script resumes
+those stops, so you only see the ones you asked for.
+
+LLDB comes with the Xcode Command Line Tools on macOS and with the `lldb`
+package on Linux. `scalino doctor` says which one it found, and
+`SCALINO_LLDB` picks another. Only Scala Native programs can be debugged, not
+Scala.js ones.
+
+#### From an editor
+
+`scalino debug --dap` is a debug adapter (the Debug Adapter Protocol, which
+VS Code, Zed, Neovim and others speak). It starts `lldb-dap`, and when the
+editor launches a program it builds it first, with the build's output in the
+debug console. A launch configuration names what to build:
+
+```json
+{
+  "type": "scalino",
+  "request": "launch",
+  "name": "Debug",
+  "cwd": "${workspaceFolder}",
+  "args": ["--port", "8080"]
+}
+```
+
+The other fields are `sources`, `mainClass`, `env`, `test`, `testOnly` and
+`scalinoArgs` (more build options, like `["--native-mode", "release-fast"]`).
+Anything else goes to lldb-dap unchanged (`stopOnEntry`, `initCommands`, ...).
+
+- VS Code: the extension registers the `scalino` debug type, so F5 on a Scala
+  file just works, and puts Run and Debug links over main methods and test
+  classes.
+- Zed: the extension registers the `scalino` debug adapter; put the
+  configuration above in `.zed/debug.json` with `"adapter": "scalino"`.
+- Neovim, with nvim-dap:
+  ```lua
+  local dap = require("dap")
+  dap.adapters.scalino = { type = "executable", command = "scalino", args = { "debug", "--dap" } }
+  dap.configurations.scala = {
+    { type = "scalino", request = "launch", name = "Debug", cwd = "${workspaceFolder}" },
+    { type = "scalino", request = "launch", name = "Debug tests", cwd = "${workspaceFolder}", test = true },
+  }
+  ```
+
 ## REPL and the interpreter
 
 The TASTy tree interpreter that expands macros (it lives in `scalino-dotc`) can

@@ -97,6 +97,10 @@ chmod +x "$DIST/scalino-cs"
 mkdir -p "$DIST/share/sysroot"
 cp "$ROOT/build"/libsystem-symbols-*.txt "$ROOT/build"/libobjc-symbols-*.txt "$ROOT/build"/curl_config-*.h "$DIST/share/sysroot/"
 
+# Scala Native's LLDB script (patches/scala-native-0014), loaded by `scalino debug`.
+mkdir -p "$DIST/share/lldb"
+cp "$ROOT/vendor/scala-native/ScalaNativeLLDBFormatter.py" "$DIST/share/lldb/"
+
 # Build-time-only intermediates (their classes are already baked into the
 # scalino-dotc/scalino-linkdriver binaries) -- not needed at runtime, drop them
 # so they don't end up in release tarballs.

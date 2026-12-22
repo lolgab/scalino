@@ -5,9 +5,9 @@
 // contributions for the same id, so there is no collision with Metals; if both attach, expect
 // duplicate diagnostics/hover and disable one per workspace.
 //
-// No DAP support and no auto-download of `scalino-lsp`, same as the Zed extension: it is this
-// repo's dist/ build output (build/08-build-scalino-lsp.sh, or a release tarball). Resolved via
-// the `scalino.path` setting, falling back to a PATH lookup.
+// No auto-download of `scalino-lsp`, same as the Zed extension: it is this repo's dist/ build
+// output (build/08-build-scalino-lsp.sh, or a release tarball). Resolved via the `scalino.path`
+// setting, falling back to a PATH lookup. Debugging is in debug.ts.
 
 import * as cp from "child_process";
 import * as fs from "fs";
@@ -19,6 +19,7 @@ import {
   LanguageClientOptions,
   ServerOptions,
 } from "vscode-languageclient/node";
+import { registerDebugging } from "./debug";
 
 // Extension id, settings section (`scalino.*`) and LanguageClient id (trace setting
 // `scalino.trace.server`). The server binary keeps its own name.
@@ -190,6 +191,19 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.registerTextDocumentContentProvider("jar", new JarContentProvider()),
   );
   const config = vscode.workspace.getConfiguration(SECTION);
+  // Debugging needs scalino, not the language server
+  registerDebugging(context, () => {
+    const c = vscode.workspace.getConfiguration(SECTION);
+    const configured = c.get<string>("scalinoPath", "").trim();
+    if (configured) return configured;
+    let server: string;
+    try {
+      server = resolveServerPath(c);
+    } catch {
+      return findOnPath("scalino");
+    }
+    return resolveScalinoPath(server);
+  });
 
   let command: string;
   try {

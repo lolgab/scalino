@@ -1,6 +1,6 @@
 id = "scalino"
 name = "Scalino"
-description = "JVM-free Scala language server (scalino-lsp, from scalino) -- diagnostics and hover without Metals' JVM dependency."
+description = "JVM-free Scala language server and debugger (scalino-lsp and scalino debug, from scalino), without Metals' JVM dependency."
 version = "0.0.1"
 schema_version = 1
 authors = ["Lorenzo Gabriele <lorenzo@codacy.com>"]
@@ -28,3 +28,9 @@ commit = "97aead18d97708190a51d4f551ea9b05b60641c9"
 [language_servers.scalino-lsp]
 name = "scalino-lsp"
 language = "Scala (scalino)"
+
+# `scalino debug --dap`, see src/lib.rs
+[debug_adapters.scalino]
+
+# Debugs the gutter's `scalino run` / `scalino test` tasks (languages/scala/tasks.json)
+[debug_locators.scalino]

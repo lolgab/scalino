@@ -1,7 +1,7 @@
 {
   "name": "scalino",
   "displayName": "Scalino (Scala)",
-  "description": "JVM-free Scala language server (scalino-lsp, from scalino) -- diagnostics and hover without Metals' JVM dependency.",
+  "description": "JVM-free Scala language server and debugger (scalino-lsp and scalino debug, from scalino), without Metals' JVM dependency.",
   "version": "0.0.34",
   "publisher": "lolgab",
   "license": "Apache-2.0",
@@ -9,11 +9,14 @@
     "type": "git",
     "url": "https://github.com/lolgab/scalino"
   },
-  "engines": {
-    "vscode": "^1.85.0"
-  },
-  "categories": ["Programming Languages", "Linters"],
-  "activationEvents": ["onLanguage:scala", "workspaceContains:**/*.scala"],
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages", "Linters", "Debuggers"],
+  "activationEvents": [
+    "onLanguage:scala",
+    "workspaceContains:**/*.scala",
+    "onDebugResolve:scalino",
+    "onDebugDynamicConfigurations:scalino"
+  ],
   "main": "./out/extension.js",
   "contributes": {
     "languages": [
@@ -37,6 +40,11 @@
           "type": "string",
           "default": "",
           "description": "Absolute path to the scalino-lsp binary (dist/scalino-lsp). Falls back to PATH lookup if unset."
+        },
+        "scalino.scalinoPath": {
+          "type": "string",
+          "default": "",
+          "description": "Absolute path to the scalino command, for debugging and the Run/Debug code lenses. Default: next to scalino-lsp, then the PATH."
         },
         "scalino.args": {
           "type": "array",
@@ -94,18 +102,117 @@
           "type": "boolean",
           "default": true,
           "description": "Show inferred types in pattern matches."
+        },
+        "scalino.codeLens.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Run and Debug above main methods and test classes."
         }
       }
-    }
+    },
+    "breakpoints": [
+      { "language": "scala" }
+    ],
+    "debuggers": [
+      {
+        "type": "scalino",
+        "label": "Scalino (Scala Native)",
+        "languages": ["scala"],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "sources": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Files or directories to build, as on the scalino command line. Default: the cwd."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The project directory, where the build and the program run.",
+                "default": "${workspaceFolder}"
+              },
+              "mainClass": {
+                "type": "string",
+                "description": "The main class, when the project has more than one."
+              },
+              "args": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "The program's arguments (with \"test\": the test framework's)."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": { "type": "string" },
+                "description": "More environment variables for the program."
+              },
+              "test": {
+                "type": "boolean",
+                "default": false,
+                "description": "Debug the tests, what `scalino test` runs."
+              },
+              "testOnly": {
+                "type": "string",
+                "description": "With \"test\": only the test classes matching this glob."
+              },
+              "scalinoArgs": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "More options for the build, e.g. [\"--native-mode\", \"release-fast\"]."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "Stop at the program's first instruction."
+              },
+              "initCommands": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "LLDB commands to run before the program starts."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "scalino",
+            "request": "launch",
+            "name": "Debug",
+            "cwd": "${workspaceFolder}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Scalino: Debug the program",
+            "description": "Build with debug info and run it under LLDB",
+            "body": {
+              "type": "scalino",
+              "request": "launch",
+              "name": "Debug",
+              "cwd": "^\"\\${workspaceFolder}\"",
+              "args": []
+            }
+          },
+          {
+            "label": "Scalino: Debug the tests",
+            "description": "Build the tests with debug info and run them under LLDB",
+            "body": {
+              "type": "scalino",
+              "request": "launch",
+              "name": "Debug tests",
+              "cwd": "^\"\\${workspaceFolder}\"",
+              "test": true
+            }
+          }
+        ]
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./"
   },
-  "dependencies": {
-    "vscode-languageclient": "^9.0.1"
-  },
+  "dependencies": { "vscode-languageclient": "^9.0.1" },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.85.0",
