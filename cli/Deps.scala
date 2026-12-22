@@ -345,7 +345,7 @@ object Deps:
     val i = c.lastIndexOf(':')
     Edge(c.substring(0, i), c.substring(i + 1))
 
-  private def fromLock(g: (List[String], List[(String, List[String])])): RawTree =
+  def fromLock(g: (List[String], List[(String, List[String])])): RawTree =
     val (roots, artifacts) = g
     val parsed = artifacts.map((a, cs) => (splitCoord(a), cs.map(splitCoord)))
     (roots.map(splitCoord), parsed.map((a, _) => a.module -> a.requested).toMap, parsed.map((a, cs) => a.module -> cs).toMap)
@@ -510,7 +510,7 @@ object Deps:
         println()
     dups.nonEmpty
 
-  val Commands = List("tree", "why", "add", "remove", "outdated", "update", "lock")
+  val Commands = List("tree", "why", "add", "remove", "outdated", "update", "lock", "audit", "sbom")
 
   /** `scalino deps <command>`; plain `scalino deps` is `deps tree`. Options may come before the
    *  command (`scalino --offline deps tree`). */
@@ -530,7 +530,9 @@ object Deps:
       case "remove" => remove(rest.toArray)
       case "outdated" => outdated(rest.toArray)
       case "update" => update(rest.toArray)
-      case "lock" => handleLock(rest.toArray)
+      case "lock" => Audit.lockCommand(rest.toArray)
+      case "audit" => Audit.handle(rest.toArray)
+      case "sbom" => Audit.handleSbom(rest.toArray)
 
   def tree(args: List[String]): Unit =
     val t = treeOpts("tree", args)

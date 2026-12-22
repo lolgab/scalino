@@ -5,6 +5,7 @@
 #
 # Usage: tests/native/run.sh [path-to-scalino]   (default: dist/scalino)
 set -euo pipefail
+export SCALINO_AUDIT=0  # no osv.dev check after `package`/`deps lock`
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SCALINO="$(cd "$(dirname "${1:-$ROOT/dist/scalino}")" && pwd)/$(basename "${1:-$ROOT/dist/scalino}")"
 WORK="$(mktemp -d)"
