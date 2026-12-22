@@ -117,9 +117,9 @@ SCALA
 out="$("$SCALINO" run . -q 2>&1)"
 expect "$out" '{"name":"ann","tags":["a","b"]}'; expect "$out" "User(ann,List(a, b))"; expect "$out" "Some(3)"
 
-echo "== scalino lock, then an offline build from the lockfile"
+echo "== scalino deps lock, then an offline build from the lockfile"
 cd "$WORK/deps"
-"$SCALINO" lock . >/dev/null 2>&1
+"$SCALINO" deps lock . >/dev/null 2>&1
 grep -q 'platform=js' scalino.lock.json || fail "the lockfile has no Scala.js dependency set"
 rm -rf .scalino-build
 out="$("$SCALINO" run . -q --offline 2>&1)"; expect "$out" "Some(3)"

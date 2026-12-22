@@ -559,7 +559,7 @@ Wrote ~/demo/packages/hello_1.2.3_arm64.deb</pre>
     <article class="cell flip rise" style="--i:2">
       <div class="t">
         <h3>Builds that stay offline</h3>
-        <p><code>scalino lock</code> writes every jar's URL and sha256 to <code>scalino.lock.json</code>, and <code>--offline</code> builds from that and the local cache. The Nix flake fetches the locked jars itself, so a scalino program is an ordinary derivation.</p>
+        <p><code>scalino deps lock</code> writes every jar's URL and sha256 to <code>scalino.lock.json</code>, and <code>--offline</code> builds from that and the local cache. The Nix flake fetches the locked jars itself, so a scalino program is an ordinary derivation.</p>
       </div>
       <div class="f" data-ui>
 <pre class="term"><span class="d"># flake.nix</span>
@@ -646,7 +646,7 @@ hello-x86_64-pc-windows-gnu.exe:  PE32+ executable (console) x86-64, for MS Wind
       <li><span>Cross-compilation</span><span>28 targets</span></li>
       <li><span>Packaging</span><span>tar, deb, rpm, docker, brew</span></li>
       <li><span>Language server</span><span>Zed, VS Code, Neovim</span></li>
-      <li><span>Lockfile, offline builds, Nix flake</span><span><code>scalino lock</code></span></li>
+      <li><span>Lockfile, offline builds, Nix flake</span><span><code>scalino deps lock</code></span></li>
     </ul>
   </div>
   <div class="col">

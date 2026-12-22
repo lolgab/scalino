@@ -1,6 +1,7 @@
-// `scalino add`, `remove`, `outdated`, `update`: the `//> using dep` lines of the project in the
-// current directory, edited for you. `add com.lihaoyi::upickle` looks the latest stable version up
-// and writes `//> using dep com.lihaoyi::upickle::4.4.3`.
+// `scalino deps`: `add`, `remove`, `outdated`, `update` edit the `//> using dep` lines of the
+// project in the current directory (`deps add com.lihaoyi::upickle` looks the latest stable version
+// up and writes `//> using dep com.lihaoyi::upickle::4.4.3`); `tree` and `why` show the graph a
+// build resolves; `lock` is ScalinoCli.handleLock.
 
 import java.nio.file.{Files, Path, Paths}
 import ScalinoCli.*
@@ -108,7 +109,7 @@ object Deps:
 
   private def noteLock(): Unit =
     if Files.exists(Paths.get(LockFileName)) then
-      System.err.println(Color.gray(s"$LockFileName is now out of date: run `scalino lock`"))
+      System.err.println(Color.gray(s"$LockFileName is now out of date: run `scalino deps lock`"))
 
   def add(args: Array[String]): Unit =
     var scope = Scope.Main
@@ -118,7 +119,7 @@ object Deps:
       case o if o.startsWith("-") => die(s"add: unknown option $o${Suggest.hint(o, List("--test", "--compile-only"))}")
       case _ => true
     }
-    if specs.isEmpty then die("add: name a dependency, e.g. `scalino add com.lihaoyi::upickle`")
+    if specs.isEmpty then die("add: name a dependency, e.g. `scalino deps add com.lihaoyi::upickle`")
     val coords = specs.map(s => parse(s).getOrElse(die(s"add: '$s' is not a dependency (expected org::name, org::name::version or org:name:version)")))
     for c <- coords do
       val files = sources()
@@ -139,7 +140,7 @@ object Deps:
 
   def remove(args: Array[String]): Unit =
     args.find(_.startsWith("-")).foreach(o => die(s"remove: unknown option $o"))
-    if args.isEmpty then die("remove: name a dependency, e.g. `scalino remove com.lihaoyi::upickle` (or just `upickle`)")
+    if args.isEmpty then die("remove: name a dependency, e.g. `scalino deps remove com.lihaoyi::upickle` (or just `upickle`)")
     for spec <- args do
       val all = uses(sources())
       // `org::name`, or the name alone
@@ -218,7 +219,7 @@ object Deps:
       println(Color.bold(row(header), System.out))
       rows.foreach(r => println(row(r)))
       println()
-      println("`scalino update` moves them to the latest version")
+      println("`scalino deps update` moves them to the latest version")
 
   def update(args: Array[String]): Unit =
     args.find(_.startsWith("-")).foreach(o => die(s"update: unknown option $o"))
@@ -286,28 +287,39 @@ object Deps:
   private def baseName(name: String): String =
     name.replaceAll("""_(native[0-9.]+_|sjs1_)?(3|2\.13|2\.12)$""", "")
 
-  /** `deps`: each dependency with its scope; `from`: the `dependsOn` module a dependency comes from. */
-  private def resolveGraph(label: String, deps: List[(String, String)], repositories: List[String], js: Boolean,
-      from: Map[String, String]): Graph =
+  /** The graph coursier resolves for a dependency set: `deps` exactly as the build passes it to
+   *  `resolveDeps` (the set's key in the lockfile), with the same coordinates, exclusions and
+   *  repositories as `csFetchClasspath`. `jsPlatform` must already say which platform. */
+  def resolveTree(deps: List[String], repositories: List[String], label: String): RawTree =
+    val coords = (deps.map(toCoursierCoord) ::: alwaysIncludedArtifacts).distinct
+    val excludes = if jsPlatform then Nil else excludedArtifacts.flatMap(a => List("-E", a))
+    val cmd = tool("scalino-cs") :: "resolve" :: "--tree" :: coords ::: excludes ::: repositories.flatMap(r => List("-r", r))
+    Progress.status(s"Resolving the $label")
+    val (code, out) = try resolveQuietly(cmd) finally Progress.clear()
+    if code != 0 then
+      // coursier's own report: what was not found where
+      out.linesIterator.filterNot(l => l.startsWith("Downloading ") || l.startsWith("Failed to download ")).foreach(System.err.println)
+      val hint =
+        if offlineMode then s" (offline: the POMs must be in the cache, or the set in $LockFileName: run `scalino deps lock` without --offline)"
+        else ""
+      fail(s"could not resolve the $label$hint")
+    parseTree(out)
+
+  /** `deps`: each dependency with its scope, without what scalino adds itself; `base`: what it adds
+   *  (the Scala.js libraries); `from`: the `dependsOn` module a dependency comes from. */
+  private def resolveGraph(label: String, deps: List[(String, String)], base: List[String], repositories: List[String],
+      js: Boolean, from: Map[String, String]): Graph =
     val saved = jsPlatform
     jsPlatform = js
     try
-      val all = (deps.map(_._1) ::: (if js then jsBaseDeps else alwaysIncludedArtifacts)).distinct
-      val coords = all.map(toCoursierCoord)
-      val excludes = if js then Nil else excludedArtifacts.flatMap(a => List("-E", a))
-      val cmd = tool("scalino-cs") :: "resolve" :: "--tree" :: coords ::: excludes ::: repositories.flatMap(r => List("-r", r))
-      Progress.status(s"Resolving the $label")
-      val (code, out) = try resolveQuietly(cmd) finally Progress.clear()
-      if code != 0 then
-        // coursier's own report: what was not found where
-        out.linesIterator.filterNot(l => l.startsWith("Downloading ") || l.startsWith("Failed to download ")).foreach(System.err.println)
-        val hint = if offlineMode then " (offline: the POMs must already be in the cache; a build or `scalino lock` without --offline puts them there)" else ""
-        fail(s"could not resolve the $label$hint")
-      val (roots, versions, allChildren) = parseTree(out)
+      val set = (base ++ deps.map(_._1)).distinct
+      // the lockfile wins, as it does for the build's class path
+      val (roots, versions, allChildren) =
+        lockedGraph(lockKeyFor(set, repositories)).map(fromLock).getOrElse(resolveTree(set, repositories, label))
       // What scalino adds itself (the Scala.js library, compile-time annotations) stays in the
       // resolution but is not shown, like the Scala Native runtime it excludes. On Scala.js its
       // version is the linker's whatever a library asks for.
-      val builtIn = if js then jsBaseDeps.map(d => coordModule(toCoursierCoord(d))).toSet else Set.empty[String]
+      val builtIn = base.map(d => coordModule(toCoursierCoord(d))).toSet
       val children = allChildren.view.mapValues(_.filterNot(c => builtIn(c.module))).toMap
       val own = deps.map((d, scope) => coordModule(toCoursierCoord(d)) -> scope).toMap
       val shown = roots.filter(r => own.contains(r.module))
@@ -318,6 +330,24 @@ object Deps:
       val origins = from.map((d, m) => coordModule(toCoursierCoord(d)) -> m)
       Graph(label, shown, own, versions.filter((m, _) => reachable(m)), children.filter((m, _) => reachable(m)), origins)
     finally jsPlatform = saved
+
+  type RawTree = (List[Edge], Map[String, String], Map[String, List[Edge]])
+
+  /** A tree as `scalino deps lock` records it: roots as `module:requested`, artifacts as
+   *  `module:version` -> their dependencies as `module:requested`. */
+  def toLock(t: RawTree): (List[String], List[(String, List[String])]) =
+    val (roots, versions, children) = t
+    (roots.map(r => s"${r.module}:${r.requested}"),
+      versions.toList.sorted.map((m, v) => s"$m:$v" -> children.getOrElse(m, Nil).map(c => s"${c.module}:${c.requested}")))
+
+  private def splitCoord(c: String): Edge =
+    val i = c.lastIndexOf(':')
+    Edge(c.substring(0, i), c.substring(i + 1))
+
+  private def fromLock(g: (List[String], List[(String, List[String])])): RawTree =
+    val (roots, artifacts) = g
+    val parsed = artifacts.map((a, cs) => (splitCoord(a), cs.map(splitCoord)))
+    (roots.map(splitCoord), parsed.map((a, _) => a.module -> a.requested).toMap, parsed.map((a, cs) => a.module -> cs).toMap)
 
   /** `cs resolve` with stdout and stderr in one: the tree, else why it failed. Coursier's
    *  progress (`Result:`, downloads) stays out of the terminal. */
@@ -344,11 +374,15 @@ object Deps:
       case ("--test" | "-t") :: more => go(more, o.copy(test = true))
       case "--json" :: more => go(more, o.copy(json = true))
       case ("--duplicates" | "-d") :: more if cmd == "tree" => go(more, o.copy(duplicates = true))
+      case "--charset" :: ("utf8" | "utf-8") :: more => charset = Utf8; go(more, o)
+      case "--charset" :: "ascii" :: more => charset = Ascii; go(more, o)
+      case "--charset" :: _ => die(s"deps $cmd: --charset is utf8 or ascii")
       case a :: more => go(more, o.copy(rest = a :: o.rest))
+    charset = defaultCharset
     go(args, TreeOpts())
 
-  /** The resolutions a build of the project makes: the main dependencies, the test ones (a
-   *  resolution of their own on Scala Native; with the main ones on Scala.js), the compile-only ones. */
+  /** The resolutions a build of the project makes: the main dependencies (`run`), the main and test
+   *  ones together (`test`), the compile-only ones. */
   private def graphs(o: RunOpts, withTest: Boolean): (String, List[Graph]) =
     val opts = defaultToCwd(o)
     opts.sources.find(!Files.exists(_)).foreach(p => fileNotFound(p))
@@ -366,21 +400,25 @@ object Deps:
       val from = modules.flatMap(m => m.directives.deps.filterNot(own.deps.contains).map(_ -> Modules.lspId(m).stripPrefix("js:"))).toMap
       (platform, Modules.withUpstream(own, modules), from)
     val (platform, dm, from) = directives(if mainSources.nonEmpty then mainSources else all)
-    val da = if withTest then directives(all)._2 else dm
-    val repos = (dm.repositories ++ da.repositories ++ opts.cliRepositories).distinct
     val js = platform == "js"
+    val base = if js then jsBaseDeps else Nil
+    // as `run` and `scalino deps lock` see them
+    val mainRepos = (dm.repositories ++ opts.cliRepositories).distinct
     val main = (dm.deps ++ opts.cliDeps).distinct.map(_ -> "dep")
-    val test = (da.testDeps ++ dm.testDeps).distinct.filterNot(t => main.exists(_._1 == t)).map(_ -> "test.dep")
     val compileOnly = (dm.compileOnlyDeps ++ opts.cliCompileOnlyDeps).distinct.map(_ -> "compileOnly.dep")
-    val sets =
-      if js then
-        List(
-          Option.when(withTest && test.nonEmpty)(("dependencies and test dependencies", main ++ test))
-            .getOrElse(("dependencies", main)),
-          ("compile-only dependencies", compileOnly))
+    // as `test` sees them: the test sources' directives too
+    val withTests =
+      if !withTest then None
       else
-        List(("dependencies", main), ("test dependencies", if withTest then test else Nil), ("compile-only dependencies", compileOnly))
-    val resolved = sets.filter(_._2.nonEmpty).map((label, deps) => resolveGraph(label, deps, repos, js, from))
+        val (_, da, _) = directives(all)
+        val testMain = (da.deps ++ opts.cliDeps).distinct
+        val test = (da.testDeps ++ dm.testDeps).distinct.filterNot(testMain.contains)
+        Option.when(test.nonEmpty)((testMain.map(_ -> "dep") ++ test.map(_ -> "test.dep"), (da.repositories ++ opts.cliRepositories).distinct))
+    val sets = List(
+      withTests.fold(("dependencies", main, base, mainRepos))((deps, repos) => ("dependencies and test dependencies", deps, base, repos)),
+      // the build resolves them on their own, without the Scala.js libraries
+      ("compile-only dependencies", compileOnly, Nil, mainRepos))
+    val resolved = sets.filter(_._2.nonEmpty).map((label, deps, b, repos) => resolveGraph(label, deps, b, repos, js, from))
     (platform, resolved)
 
   private def platformLabel(p: String): String = if p == "js" then "Scala.js" else "Scala Native"
@@ -390,24 +428,41 @@ object Deps:
     if got == e.requested then display(e.module, got)
     else display(e.module, e.requested) + Color.yellow(s" -> $got", System.out)
 
-  /** On Scala.js the test dependencies are resolved with the main ones: their roots say which they are. */
+  /** The test dependencies are resolved with the main ones: their roots say which they are. */
   private def scopeTag(g: Graph, module: String): String =
     val scope = if g.scopes.values.toSet.size < 2 then None else g.scopes.get(module).filter(_ != "dep")
     val tags = scope.toList ++ g.origins.get(module).map(m => s"from $m")
     if tags.isEmpty then "" else Color.gray(tags.mkString(" (", ", ", ")"), System.out)
+
+  /** The tree's drawing: Unicode box lines, or cargo's ASCII ones (`--charset ascii`). */
+  private final case class Charset(branch: String, last: String, line: String)
+  private val Utf8 = Charset("├── ", "└── ", "│   ")
+  private val Ascii = Charset("|-- ", "`-- ", "|   ")
+
+  /** ASCII where the terminal likely can't show the box lines: a locale that isn't UTF-8, or the
+   *  Windows console outside Windows Terminal. */
+  private def defaultCharset: Charset =
+    def env(n: String) = Option(System.getenv(n)).filter(_.nonEmpty)
+    val locale = env("LC_ALL").orElse(env("LC_CTYPE")).orElse(env("LANG"))
+    val utf8Locale = locale.forall(l => l.toLowerCase.replace("-", "").contains("utf8"))
+    if isWindows then if env("WT_SESSION").isDefined || env("TERM_PROGRAM").isDefined || locale.exists(_ => utf8Locale) then Utf8 else Ascii
+    else if utf8Locale then Utf8
+    else Ascii
+
+  private var charset: Charset = Utf8
 
   /** cargo's layout: `├── `, `│   `, and `(*)` where an artifact's dependencies were shown above. */
   private def printTree(g: Graph, depth: Int): Unit =
     val expanded = scala.collection.mutable.Set.empty[String]
     def node(e: Edge, prefix: String, last: Boolean, level: Int, path: Set[String]): Unit =
       val kids = g.children.getOrElse(e.module, Nil)
-      val branch = if level == 0 then "" else prefix + (if last then "└── " else "├── ")
+      val branch = if level == 0 then "" else prefix + (if last then charset.last else charset.branch)
       val repeat = kids.nonEmpty && (expanded.contains(e.module) || path.contains(e.module))
       val tag = if level == 0 then scopeTag(g, e.module) else ""
       println(branch + versionText(e, g) + tag + (if repeat && level + 1 < depth then Color.gray(" (*)", System.out) else ""))
       if !repeat && level + 1 < depth then
         expanded += e.module
-        val inner = if level == 0 then "" else prefix + (if last then "    " else "│   ")
+        val inner = if level == 0 then "" else prefix + (if last then "    " else charset.line)
         kids.zipWithIndex.foreach((k, i) => node(k, inner, i == kids.size - 1, level + 1, path + e.module))
     g.roots.foreach(r => node(r, "", true, 0, Set.empty))
 
@@ -441,7 +496,7 @@ object Deps:
 
   /** Libraries the build gets more than once: at two versions in different resolutions, or for
    *  two Scala versions (`_3` and `_2.13`). */
-  private def printDuplicates(gs: List[Graph]): Unit =
+  private def printDuplicates(gs: List[Graph]): Boolean =
     val seen =
       for g <- gs; (m, v) <- g.versions.toList
       yield (m.takeWhile(_ != ':') + ":" + baseName(m.dropWhile(_ != ':').drop(1)), m, v, g.label)
@@ -452,21 +507,36 @@ object Deps:
         val byArtifact = xs.groupMap(x => (x._2, x._3))(_._4).toList.sortBy(_._1)
         byArtifact.foreach { case ((m, v), labels) => println(s"${display(m, v)}  ${Color.gray(labels.distinct.mkString(", "), System.out)}") }
         println()
+    dups.nonEmpty
 
+  val Commands = List("tree", "why", "add", "remove", "outdated", "update", "lock")
+
+  /** `scalino deps <command>`; plain `scalino deps` is `deps tree`. Options may come before the
+   *  command (`scalino --offline deps tree`). */
   def handle(args: Array[String]): Unit =
-    args.toList match
-      case "tree" :: rest => tree(rest)
-      case "why" :: rest => why(rest)
-      case Nil => tree(Nil)
-      case other :: _ if other.startsWith("-") => tree(args.toList)
-      case other :: _ => die(s"deps: unknown command '$other'${Suggest.hint(other, List("tree", "why"))} (expected `deps tree` or `deps why <dependency>`)")
+    // flags hoisted from before `deps` (`scalino --offline deps lock`), then the command
+    val lead = args.takeWhile(Set("-v", "--verbose", "-q", "--quiet", "--offline", "--no-daemon", "-w", "--watch"))
+    val after = args.drop(lead.length)
+    val (cmd, rest) = after.headOption match
+      case Some(c) if Commands.contains(c) => (c, (lead ++ after.drop(1)).toList)
+      case Some(c) if !c.startsWith("-") && !Files.exists(Paths.get(c)) =>
+        die(s"deps: unknown command '$c'${Suggest.hint(c, Commands)} -- run 'scalino deps --help'")
+      case _ => ("tree", args.toList)
+    cmd match
+      case "tree" => tree(rest)
+      case "why" => why(rest)
+      case "add" => add(rest.toArray)
+      case "remove" => remove(rest.toArray)
+      case "outdated" => outdated(rest.toArray)
+      case "update" => update(rest.toArray)
+      case "lock" => handleLock(rest.toArray)
 
   def tree(args: List[String]): Unit =
     val t = treeOpts("tree", args)
     val (platform, gs) = graphs(parseRunOpts(t.rest.toArray), t.test || t.duplicates)
     if t.json then println(graphJson(platform, gs))
     else if gs.isEmpty then println("this project has no dependencies")
-    else if t.duplicates then printDuplicates(gs)
+    else if t.duplicates then { if printDuplicates(gs) then sys.exit(1) }
     else
       for (g, i) <- gs.zipWithIndex do
         if i > 0 then println()
@@ -501,13 +571,13 @@ object Deps:
       return
     for ((g, targets), i) <- hits.zipWithIndex do
       if i > 0 then println()
-      if hits.size > 1 || g.label != "dependencies" then println(Color.bold(s"${g.label.capitalize} (${platformLabel(platform)}):", System.out))
+      if hits.size > 1 then println(Color.bold(s"${g.label.capitalize} (${platformLabel(platform)}):", System.out))
       for target <- targets do
         val expanded = scala.collection.mutable.Set.empty[String]
         // the target, then who depends on it, up to the project's own dependencies
         def up(module: String, asked: Option[String], prefix: String, last: Boolean, level: Int, path: Set[String]): Unit =
           val ps = g.parents.getOrElse(module, Nil).sortBy(_.module)
-          val branch = if level == 0 then "" else prefix + (if last then "└── " else "├── ")
+          val branch = if level == 0 then "" else prefix + (if last then charset.last else charset.branch)
           val v = g.versions.getOrElse(module, "")
           val wants = asked.filter(a => a != g.versions.getOrElse(target, a) && level > 0)
             .fold("")(a => Color.yellow(s" (asks for $a)", System.out))
@@ -520,6 +590,6 @@ object Deps:
           println(branch + display(module, v) + wants + own + (if repeat then Color.gray(" (*)", System.out) else ""))
           if !repeat && level + 1 < t.depth then
             expanded += module
-            val inner = if level == 0 then "" else prefix + (if last then "    " else "│   ")
+            val inner = if level == 0 then "" else prefix + (if last then "    " else charset.line)
             ps.zipWithIndex.foreach((p, j) => up(p.module, Some(p.requested).filter(_ => level == 0), inner, j == ps.size - 1, level + 1, path + module))
         up(target, None, "", true, 0, Set.empty)

@@ -46,7 +46,7 @@ for a in scala-java-time_native0.5_3 cats-mtl_native0.5_3; do
 done
 
 echo "== lock, then test --offline from it"
-"$SCALINO" lock . >/dev/null 2>&1 || fail "lock"
+"$SCALINO" deps lock . >/dev/null 2>&1 || fail "lock"
 python3 - <<'PY'
 import json
 sets = json.load(open("scalino.lock.json"))["sets"]

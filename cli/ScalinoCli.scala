@@ -1017,12 +1017,12 @@ object ScalinoCli:
   def resolveDeps(deps: List[String], cacheDir: Path, repositories: List[String] = Nil): String =
     if deps.isEmpty then ""
     else
-      // scalino.lock.json (see `scalino lock`) wins: when it covers this set and its artifacts are
+      // scalino.lock.json (see `scalino deps lock`) wins: when it covers this set and its artifacts are
       // on disk, no `cs` process or network is involved.
       lockedClasspath(lockKeyFor(deps, repositories)).getOrElse {
         if !offlineMode && loadLock().nonEmpty then
           System.err.println(Color.warn(
-            s"scalino: warning: ${deps.mkString(", ")} not covered by $LockFileName -- run `scalino lock` to update it"))
+            s"scalino: warning: ${deps.mkString(", ")} not covered by $LockFileName -- run `scalino deps lock` to update it"))
         Files.createDirectories(cacheDir)
         // The exclusion list is part of the key: a classpath cached under an older list is stale.
         val platformKey = if jsPlatform then List("platform=js") else List(s"exclude=${hashKey(excludedArtifacts.mkString(","))}")
@@ -1038,7 +1038,7 @@ object ScalinoCli:
       }
 
   /** The `cs fetch --classpath` call behind `resolveDeps` (no caching or lockfile); also what
-   *  `scalino lock` runs. */
+   *  `scalino deps lock` runs. */
   private def csFetchClasspath(deps: List[String], repositories: List[String]): String =
     val cs = tool("scalino-cs")
     val coords = deps.map(toCoursierCoord) ::: alwaysIncludedArtifacts
@@ -1047,13 +1047,13 @@ object ScalinoCli:
     val repoFlags = repositories.flatMap(r => List("-r", r))
     val (code, cp) = runCaptureStdoutWithStatus(cs :: "fetch" :: coords ::: excludeFlags ::: repoFlags ::: List("--classpath"), s"Resolving ${deps.mkString(", ")}")
     if code != 0 then
-      val hint = if offlineMode then " (offline mode: every artifact must already be in the cache -- see `scalino lock`)" else ""
+      val hint = if offlineMode then " (offline mode: every artifact must already be in the cache -- see `scalino deps lock`)" else ""
       fail(s"dependency resolution failed for: ${deps.mkString(", ")}$hint")
     cp
 
   // Offline mode + lockfile, for hermetic builds (Nix, Bazel, air-gapped CI).
   //
-  // `scalino lock` records, per dependency set, the jars `cs fetch` resolved: cache-relative path,
+  // `scalino deps lock` records, per dependency set, the jars `cs fetch` resolved: cache-relative path,
   // source URL and sha256. With a lockfile `resolveDeps` builds the classpath from it (no POMs
   // needed, transitive versions pinned), and an external tool can fetch every `{url, sha256}`
   // (Nix: `pkgs.fetchurl`) and lay the files out at `path` under $SCALINO_CACHE.
@@ -1150,6 +1150,16 @@ object ScalinoCli:
         LockArtifact(abs.toString, None, None, true)
 
   private var lockCache: Option[Map[String, List[LockArtifact]]] = None
+  // per set: the roots (`module:requested`) and each artifact (`module:version`) with its dependencies
+  private var lockGraphs: Map[String, (List[String], List[(String, List[String])])] = Map.empty
+
+  /** What `scalino.lock.json` has in "version": 1 had no dependency graphs. */
+  val LockVersion = 2
+
+  /** The dependency graph `scalino deps lock` recorded for a set, if any. */
+  def lockedGraph(key: String): Option[(List[String], List[(String, List[String])])] =
+    loadLock()
+    lockGraphs.get(key)
 
   /** Parsed `scalino.lock.json` (dependency-set key -> artifacts in classpath
    *  order); empty if the file doesn't exist. */
@@ -1162,7 +1172,15 @@ object ScalinoCli:
           try
             def obj(a: Any): Map[String, Any] = a.asInstanceOf[Map[String, Any]]
             def arr(a: Any): List[Any] = a.asInstanceOf[List[Any]]
-            val sets = obj(obj(new MiniJsonParser(readFile(p)).parseDocument())("sets"))
+            def strs(a: Any): List[String] = arr(a).map(_.asInstanceOf[String])
+            val doc = obj(new MiniJsonParser(readFile(p)).parseDocument())
+            val version = doc.get("version").collect { case d: Double => d.toInt }.getOrElse(0)
+            if version > LockVersion then
+              fail(s"$LockFileName is version $version, from a newer scalino: upgrade scalino (`scalino upgrade`)")
+            val sets = obj(doc("sets"))
+            lockGraphs = sets.toList.flatMap { case (key, set) =>
+              obj(set).get("graph").map(obj).map(g => key -> (strs(g("roots")), obj(g("dependencies")).toList.sortBy(_._1).map((a, ds) => a -> strs(ds))))
+            }.toMap
             sets.map { case (key, set) =>
               key -> arr(obj(set)("artifacts")).map { a =>
                 val m = obj(a)
@@ -1174,7 +1192,9 @@ object ScalinoCli:
                 )
               }
             }
-          catch case scala.util.control.NonFatal(e) => fail(s"$LockFileName: malformed (${e.getMessage}) -- regenerate with `scalino lock`")
+          catch
+            case e: BuildFailed => throw e
+            case scala.util.control.NonFatal(e) => fail(s"$LockFileName: malformed (${e.getMessage}) -- regenerate with `scalino deps lock`")
       lockCache = Some(parsed)
       parsed
     }
@@ -1202,7 +1222,7 @@ object ScalinoCli:
       Nil
     else out.linesIterator.map(_.trim).filter(_.nonEmpty).toList
 
-  /** `scalino lock [sources...]`: resolves every dependency set the other
+  /** `scalino deps lock [sources...]`: resolves every dependency set the other
    *  commands would resolve (main, test.dep, compile-only; with and without
    *  test/ sources' directives) and writes `scalino.lock.json`. */
   def handleLock(args: Array[String]): Unit =
@@ -1265,7 +1285,9 @@ object ScalinoCli:
         jsPlatform = js
         try
           val cp = csFetchClasspath(ds, repos)
-          (key, ds, repos, cp.split(CP_SEP).filter(_.nonEmpty).toList.map(lockArtifactFor), csFetchSourceJars(ds, repos).map(lockArtifactFor).filter(!_.local))
+          // the POMs are in the cache now: the graph for `deps tree` costs no download
+          val graph = Deps.toLock(Deps.resolveTree(ds, repos, s"graph of ${ds.mkString(", ")}"))
+          (key, ds, repos, cp.split(CP_SEP).filter(_.nonEmpty).toList.map(lockArtifactFor), csFetchSourceJars(ds, repos).map(lockArtifactFor).filter(!_.local), graph)
         finally jsPlatform = false
       }
       def artifactJson(a: LockArtifact): String =
@@ -1276,17 +1298,26 @@ object ScalinoCli:
       def artifactsJson(arts: List[LockArtifact]): String =
         if arts.isEmpty then "[]"
         else arts.map(a => "        " + artifactJson(a)).mkString("[\n", ",\n", "\n      ]")
-      val setsJson = resolved.map { case (key, ds, repos, arts, srcs) =>
+      // one artifact a line, sorted, so a version change is a one-line diff
+      def graphJson(g: (List[String], List[(String, List[String])])): String =
+        val (roots, deps) = g
+        val lines = deps.map((a, ds) => s"          ${jsonStr(a)}: ${jsonArr(ds)}")
+        s"""{
+           |        "roots": ${jsonArr(roots)},
+           |        "dependencies": ${if lines.isEmpty then "{}" else lines.mkString("{\n", ",\n", "\n        }")}
+           |      }""".stripMargin
+      val setsJson = resolved.map { case (key, ds, repos, arts, srcs, graph) =>
         s"""    ${jsonStr(key)}: {
            |      "deps": ${jsonArr(ds)},
            |      "repositories": ${jsonArr(repos)},
            |      "artifacts": ${artifactsJson(arts)},
-           |      "sources": ${artifactsJson(srcs)}
+           |      "sources": ${artifactsJson(srcs)},
+           |      "graph": ${graphJson(graph)}
            |    }""".stripMargin
       }
       val json =
         s"""{
-           |  "version": 1,
+           |  "version": $LockVersion,
            |  "scalino": ${jsonStr(BuildInfo.scalinoVersion)},
            |  "sets": {
            |${setsJson.mkString(",\n")}
@@ -4035,9 +4066,10 @@ object ScalinoCli:
 
   private def lockNote: String =
     s"""|lockfile:
-       |  `scalino lock <sources...>` resolves all dependencies and writes $LockFileName
-       |  (per artifact: cache-relative path, URL, sha256). While it exists, builds use it
-       |  instead of resolving -- reproducible, and fetchable up front by Nix and friends.
+       |  `scalino deps lock <sources...>` resolves all dependencies and writes $LockFileName
+       |  (per artifact: cache-relative path, URL, sha256; per set, the dependency graph). While
+       |  it exists, builds and `deps tree` use it instead of resolving -- reproducible, and
+       |  fetchable up front by Nix and friends.
        |""".stripMargin
 
   private def publishOpts(local: Boolean): String =
@@ -4396,15 +4428,15 @@ object ScalinoCli:
          |
          |${Color.bold("project:", out)}
          |  scalino init             start a project from a template
-         |  scalino add              add a dependency at its latest version: `scalino add com.lihaoyi::upickle`
-         |  scalino remove           remove a dependency
-         |  scalino outdated         the dependencies that have a newer version
-         |  scalino update           move them to it
+         |  scalino deps add         add a dependency at its latest version: `scalino deps add com.lihaoyi::upickle`
+         |  scalino deps remove      remove a dependency
+         |  scalino deps outdated    the dependencies that have a newer version
+         |  scalino deps update      move them to it
          |  scalino deps             the dependency tree; `deps why <dep>`: what pulls a library in
+         |  scalino deps lock        resolve dependencies and write $LockFileName
          |  scalino fmt              format the sources (scalafmt)
          |  scalino lint             the compiler's checks: unused code, discarded values, ... (`--fix`)
          |  scalino migrate          rewrite Scala 2 or older Scala 3 code for this Scala version
-         |  scalino lock             resolve dependencies and write $LockFileName
          |  scalino publish          publish the library to Maven Central
          |  scalino publish-local    publish the library to ~/.ivy2/local
          |  scalino coverage         reports from the last `--coverage` run
@@ -4449,7 +4481,6 @@ object ScalinoCli:
          |  scalino debug --dap                    the debug adapter, for editors (launch configuration: see `debug --help`)
          |  scalino repl [sources...] [options]    interactive Scala REPL (interpreted, no linking)
          |  scalino setup-ide <sources...> [options]   write .scalino-build/scalino-lsp.json for editor LSP support
-         |  scalino lock <sources...> [options]    resolve dependencies and write scalino.lock.json
          |  scalino publish-local [options]         publish the library to ~/.ivy2/local (`publish local` too)
          |  scalino publish [options]               publish the library to Maven Central (or -R <repository>)
          |  scalino completions install [shell]    install the completions of your shell (bash, zsh, fish)
@@ -4460,10 +4491,13 @@ object ScalinoCli:
          |  scalino coverage [options]             coverage reports from the last `test --coverage` / `run --coverage`
          |  scalino profile [file] [options]       profile reports from the last `--profile` run, or from a SCALANATIVE_PROFILE file
          |  scalino init [dir] [-t <template>]     the files of a new project (templates: ${Init.templates.map(_.name).mkString(", ")})
-         |  scalino add <dep>... [--test]          add `//> using dep` lines, at the latest stable version when none is given
-         |  scalino remove <dep>...                remove them
-         |  scalino outdated [dep...]              the dependencies that have a newer stable version
-         |  scalino update [dep...]                move them to it
+         |  scalino deps [tree] [sources...]       each dependency with what it pulls in
+         |  scalino deps why <dep> [sources...]    every path from the project to a library
+         |  scalino deps add <dep>... [--test]     add `//> using dep` lines, at the latest stable version when none is given
+         |  scalino deps remove <dep>...           remove them
+         |  scalino deps outdated [dep...]         the dependencies that have a newer stable version
+         |  scalino deps update [dep...]           move them to it
+         |  scalino deps lock <sources...>         resolve dependencies and write scalino.lock.json
          |  scalino fmt [scalafmt options] [path...]  format the sources with scalafmt (the version in .scalafmt.conf)
          |  scalino lint [sources...] [--fix] [--max-warnings <n>|--warn-only] [options]  the compiler's warnings for the main and test sources; fails on any
          |  scalino migrate [sources...] [--future] [options]  rewrite the sources for this Scala version
@@ -4492,7 +4526,8 @@ object ScalinoCli:
          |$completionsNote""".stripMargin, out))
 
   val HelpCommands: Set[String] =
-    Set("run", "compile", "package", "test", "bench", "debug", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "init", "add", "remove", "outdated", "update", "deps", "doctor", "upgrade", "version", "fmt", "lint", "migrate")
+    Set("run", "compile", "package", "test", "bench", "debug", "repl", "setup-ide", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "init", "deps", "doctor", "upgrade", "version", "fmt", "lint", "migrate") ++
+      Deps.Commands.map("deps " + _)
 
   /** `scalino <command> --help`: usage plus only the options/notes that apply to
    *  that command. */
@@ -4539,8 +4574,8 @@ object ScalinoCli:
       case "setup-ide" =>
         head("scalino setup-ide <sources...> [options]", "Write .scalino-build/scalino-lsp.json for editor LSP support.") +
           sourcesNote + "\n" + opts(common) + directivesBlock + "\n" + setupIdeNote
-      case "lock" =>
-        head("scalino lock <sources...> [options]", s"Resolve all dependencies and write $LockFileName.") +
+      case "deps lock" =>
+        head("scalino deps lock <sources...> [options]", s"Resolve all dependencies and write $LockFileName.") +
           sourcesNote + "\n" + opts(oDeps + oRepo + oScala + oScalac + oArgsFile + oVerbose + oQuiet + oColor + oOffline) +
           directivesBlock + "\n" + lockNote
       case "publish" | "publish-local" =>
@@ -4601,39 +4636,51 @@ object ScalinoCli:
               |
               |${Init.templates.map(t => s"  ${t.name.padTo(10, ' ')} ${t.description}").mkString("\n")}
               |""".stripMargin
-      case "add" =>
-        head("scalino add <dep>... [--test | --compile-only]", "Add dependencies to the project in the current directory.") +
+      case "deps add" =>
+        head("scalino deps add <dep>... [--test | --compile-only]", "Add dependencies to the project in the current directory.") +
           s"""|A dependency is `org::name` (a Scala library, for the platform the project builds for),
               |`org::name::version`, or `org:name:version` for a Java one. Without a version, the latest
               |stable one is looked up and written.
               |
-              |  scalino add com.lihaoyi::upickle             //> using dep com.lihaoyi::upickle::4.4.3
-              |  scalino add --test org.scalameta::munit      //> using test.dep org.scalameta::munit::1.2.1
-              |  scalino add com.lihaoyi::upickle::4.1.0      that version; also changes the one already there
+              |  scalino deps add com.lihaoyi::upickle          //> using dep com.lihaoyi::upickle::4.4.3
+              |  scalino deps add --test org.scalameta::munit   //> using test.dep org.scalameta::munit::1.2.1
+              |  scalino deps add com.lihaoyi::upickle::4.1.0   that version; also changes the one already there
               |
               |The line goes into project.scala if there is one, into the only source file if there is just
               |one, else into a new project.scala. A dependency the project already has gets its version
               |changed where it is.
               |""".stripMargin
-      case "remove" =>
-        head("scalino remove <dep>...", "Remove dependencies from the project in the current directory.") +
-          s"""|  scalino remove com.lihaoyi::upickle
-              |  scalino remove upickle                the name alone is enough
+      case "deps remove" =>
+        head("scalino deps remove <dep>...", "Remove dependencies from the project in the current directory.") +
+          s"""|  scalino deps remove com.lihaoyi::upickle
+              |  scalino deps remove upickle           the name alone is enough
               |""".stripMargin
-      case "outdated" =>
-        head("scalino outdated [dep...]", "List the dependencies that have a newer stable version.") +
+      case "deps outdated" =>
+        head("scalino deps outdated [dep...]", "List the dependencies that have a newer stable version.") +
           s"""|Looks at every `//> using dep`, `test.dep` and `compileOnly.dep` with a version, in the
               |repositories the project uses. Release candidates and milestones are not suggested.
               |`toolkit` lines are not looked at.
               |""".stripMargin
-      case "update" =>
-        head("scalino update [dep...]", "Move dependencies to their latest stable version.") +
-          s"""|Rewrites the versions `scalino outdated` lists, all of them or the ones named.
+      case "deps update" =>
+        head("scalino deps update [dep...]", "Move dependencies to their latest stable version.") +
+          s"""|Rewrites the versions `scalino deps outdated` lists, all of them or the ones named.
               |
-              |  scalino update
-              |  scalino update upickle
+              |  scalino deps update
+              |  scalino deps update upickle
               |""".stripMargin
       case "deps" =>
+        head("scalino deps <command> [options]", "Look at and change the project's dependencies.") +
+          s"""|  scalino deps tree [sources]          each dependency with what it pulls in (plain `scalino deps` too)
+              |  scalino deps why <dep> [sources]     every path from the project to a library
+              |  scalino deps add <dep>...            add `//> using dep` lines, at the latest stable version when none is given
+              |  scalino deps remove <dep>...         remove them
+              |  scalino deps outdated [dep...]       the dependencies that have a newer stable version
+              |  scalino deps update [dep...]         move them to it
+              |  scalino deps lock [sources]          resolve every dependency set and write $LockFileName
+              |
+              |`scalino deps <command> --help` for one command's options.
+              |""".stripMargin
+      case "deps tree" | "deps why" =>
         head("scalino deps tree [sources] [options]\n  scalino deps why <dependency> [sources] [options]",
           "The dependencies a build resolves, as a tree, or every path to one of them.") +
           s"""|`deps tree` (or just `deps`) shows each dependency with what it pulls in. `1.2.0 -> 1.3.0`
@@ -4641,10 +4688,13 @@ object ScalinoCli:
               |that library are already shown above.
               |
               |  --depth <n>         n levels: --depth 1 shows only the project's own dependencies
-              |  --test, -t          the test dependencies too
-              |  --duplicates, -d    libraries the build gets more than once: at two versions (main and
-              |                      test on Scala Native are resolved apart), or for Scala 3 and 2.13
+              |  --test, -t          the test dependencies too, resolved with the main ones as `test` does
+              |  --duplicates, -d    libraries the build gets more than once (for Scala 3 and 2.13, or
+              |                      the compile-only set at another version); exits with 1 if there are any
               |  --json              the graph as JSON
+              |  --charset <c>       utf8 or ascii, for the tree's lines; ascii by default when LC_ALL,
+              |                      LC_CTYPE or LANG names a locale that is not UTF-8, and in the
+              |                      Windows console outside Windows Terminal
               |
               |`deps why <dependency>` turns the tree upside down: the library, then what depends on it,
               |up to the project's own dependencies. The dependency is `org::name`, `org:name`, or the
@@ -4654,7 +4704,7 @@ object ScalinoCli:
               |  scalino deps tree --js --depth 2
               |
               |The build options that change what is resolved apply: --js, --dep, -r, --offline.
-              |Only POMs are read; nothing else is downloaded.
+              |With $LockFileName the graph it recorded is shown; else only POMs are read.
               |""".stripMargin
       case "fmt" =>
         head("scalino fmt [scalafmt options] [files or directories...]", "Format Scala sources with scalafmt.") +
@@ -5623,11 +5673,11 @@ object ScalinoCli:
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test bench debug repl setup-ide lock publish publish-local clean sysroot daemon coverage profile init add remove outdated update deps fmt lint migrate doctor upgrade version completions help"
+  private val completionSubcommands = "run compile package test bench debug repl setup-ide publish publish-local clean sysroot daemon coverage profile init deps fmt lint migrate doctor upgrade version completions help"
   private val completionSysrootActions = "build list path"
   private val completionDaemonActions = "status stop"
-  private val completionDepsActions = "tree why"
-  private val completionDepsOptions = "--depth --test -t --duplicates -d --json -h --help"
+  private val completionDepsActions = "tree why add remove outdated update lock"
+  private val completionDepsOptions = "--depth --test -t --duplicates -d --json --charset -h --help"
   private val completionCompletionsActions = "bash zsh fish install"
   private def completionTemplates: String = Init.templates.map(_.name).mkString(" ")
   // The commands that are not builds have options of their own, offered after their name only.
@@ -5640,7 +5690,7 @@ object ScalinoCli:
     "--respect-project-filters --reportError --quiet --debug --no-progress-bar --non-interactive --diff-config -h --help"
   private val completionFmtModes = "changed diff diff-base any anygit"
   // commands that take neither files nor build options
-  private val completionBareCommands = "remove outdated update doctor version clean"
+  private val completionBareCommands = "doctor version clean"
   // Closed value sets of the Scala.js options (scala-cli's spellings, see resolveJsOpts/platformName)
   private val completionJsModuleKinds = "commonjs common esmodule es nomodule none wasm"
   private val completionJsModes = "dev fast fastLinkJS release full fullLinkJS"
@@ -5697,11 +5747,16 @@ object ScalinoCli:
        |      case "$$prev" in -t|--template) COMPREPLY=($$(compgen -W "$completionTemplates" -- "$$cur")); return ;; esac
        |      if [[ "$$cur" == -* ]]; then COMPREPLY=($$(compgen -W "$completionInitOptions" -- "$$cur")); else COMPREPLY=($$(compgen -d -- "$$cur")); fi
        |      return ;;
-       |    add) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "$completionAddOptions" -- "$$cur")); return ;;
        |    deps)
        |      if [[ $$COMP_CWORD -eq 2 && "$$cur" != -* ]]; then COMPREPLY=($$(compgen -W "$completionDepsActions" -- "$$cur")); return; fi
-       |      if [[ "$$prev" == --depth ]]; then return; fi
-       |      if [[ "$$cur" == -* ]]; then COMPREPLY=($$(compgen -W "$completionDepsOptions $$options" -- "$$cur")); return; fi
+       |      case "$${COMP_WORDS[2]}" in
+       |        add) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "$completionAddOptions" -- "$$cur")); return ;;
+       |        remove|outdated|update) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "-h --help" -- "$$cur")); return ;;
+       |        lock) ;;
+       |        *)
+       |          case "$$prev" in --depth) return ;; --charset) COMPREPLY=($$(compgen -W "utf8 ascii" -- "$$cur")); return ;; esac
+       |          if [[ "$$cur" == -* ]]; then COMPREPLY=($$(compgen -W "$completionDepsOptions $$options" -- "$$cur")); return; fi ;;
+       |      esac
        |      ;;
        |    upgrade) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "$completionUpgradeOptions" -- "$$cur")); return ;;
        |    ${completionBareCommands.replace(' ', '|')}) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "-h --help" -- "$$cur")); return ;;
@@ -5786,10 +5841,14 @@ object ScalinoCli:
        |      case "$${words[CURRENT-1]}" in -t|--template) _values 'template' $completionTemplates; return ;; esac
        |      if [[ "$$words[CURRENT]" == -* ]]; then compadd -- $completionInitOptions; else _files -/; fi
        |      return ;;
-       |    add) [[ "$$words[CURRENT]" == -* ]] && compadd -- $completionAddOptions; return ;;
        |    deps)
        |      if (( CURRENT == 3 )) && [[ "$$words[CURRENT]" != -* ]]; then _values 'action' $completionDepsActions; return; fi
-       |      if [[ "$${words[CURRENT-1]}" == --depth ]]; then return; fi
+       |      case "$$words[3]" in
+       |        add) [[ "$$words[CURRENT]" == -* ]] && compadd -- $completionAddOptions; return ;;
+       |        remove|outdated|update) [[ "$$words[CURRENT]" == -* ]] && compadd -- -h --help; return ;;
+       |        lock) if [[ "$$words[CURRENT]" == -* ]]; then compadd -- $${options[@]}; else _files; fi; return ;;
+       |      esac
+       |      case "$${words[CURRENT-1]}" in --depth) return ;; --charset) _values 'charset' utf8 ascii; return ;; esac
        |      if [[ "$$words[CURRENT]" == -* ]]; then compadd -- $completionDepsOptions $${options[@]}; else _files; fi
        |      return ;;
        |    upgrade) [[ "$$words[CURRENT]" == -* ]] && compadd -- $completionUpgradeOptions; return ;;
@@ -5906,10 +5965,11 @@ object ScalinoCli:
        |complete -c scalino -n '__fish_seen_subcommand_from deps; and not __fish_seen_subcommand_from $completionDepsActions' -f -a "$completionDepsActions"
        |${ownOptions("deps", completionDepsOptions)}
        |complete -c scalino -n '__fish_seen_subcommand_from deps' -l depth -x
+       |complete -c scalino -n '__fish_seen_subcommand_from deps' -l charset -x -a "utf8 ascii"
        |${ownOptions("init", completionInitOptions)}
        |complete -c scalino -n '__fish_seen_subcommand_from init' -s t -l template -x -a "$completionTemplates"
        |${ownOptions("add", completionAddOptions)}
-       |complete -c scalino -n '__fish_seen_subcommand_from add' -f
+       |complete -c scalino -n '__fish_seen_subcommand_from deps; and __fish_seen_subcommand_from add remove outdated update' -f
        |${ownOptions("upgrade", completionUpgradeOptions)}
        |complete -c scalino -n '__fish_seen_subcommand_from upgrade' -f
        |${ownOptions(completionBareCommands, "--help")}
@@ -6003,7 +6063,7 @@ object ScalinoCli:
   // Boolean flags are also accepted before the sub-command (`scalino -w compile`, mill/bun-style)
   // and hoisted after it. Value-taking flags aren't: their value looks like the sub-command.
   private val HoistableFlags = Set("-w", "--watch", "-v", "--verbose", "-q", "--quiet", "--no-incremental", "--no-daemon", "--offline")
-  private val HoistTargets = Set("run", "compile", "package", "test", "bench", "setup-ide", "lock", "publish", "publish-local", "repl")
+  private val HoistTargets = Set("run", "compile", "package", "test", "bench", "setup-ide", "deps", "publish", "publish-local", "repl")
 
   def hoistLeadingFlags(args: Array[String]): Array[String] =
     val lead = args.takeWhile(HoistableFlags.contains)
@@ -6023,7 +6083,7 @@ object ScalinoCli:
       safe(e.printStackTrace(), ())
       sys.exit(1)
 
-  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "lock", "upgrade", "help", "init", "add", "remove", "outdated", "update", "deps", "doctor", "fmt")
+  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "upgrade", "help", "init", "deps", "doctor", "fmt")
 
   /** A command that is not a build: what the shared code reports with `fail` (a directive it cannot
    *  read, a tool missing from the PATH) is this command's error message, not an unexpected one. */
@@ -6036,7 +6096,9 @@ object ScalinoCli:
     // `scalino <command> --help`: per-command help. Stops at `--` (program/
     // framework args) so `scalino run . -- --help` still reaches the program.
     if HelpCommands.contains(args(0)) && args.drop(1).takeWhile(_ != "--").exists(a => a == "-h" || a == "--help") then
-      printCommandHelp(args(0), System.out)
+      // `scalino deps add --help`: that command's
+      val sub = args.drop(1).find(a => !a.startsWith("-")).map(a => s"${args(0)} $a").filter(HelpCommands.contains)
+      printCommandHelp(sub.getOrElse(args(0)), System.out)
       return
     Completions.check(args(0))
     // commands that build into ./.scalino-build
@@ -6071,21 +6133,19 @@ object ScalinoCli:
       case "profile" => Profile.handle(args.drop(1))
       case "upgrade" => plain(Upgrade.handle(args.drop(1)))
       case "init" => plain(Init.handle(args.drop(1)))
-      case "add" => plain(Deps.add(args.drop(1)))
-      case "remove" => plain(Deps.remove(args.drop(1)))
-      case "outdated" => plain(Deps.outdated(args.drop(1)))
-      case "update" => plain(Deps.update(args.drop(1)))
       case "deps" => plain(Deps.handle(args.drop(1)))
       case "doctor" => plain(Doctor.handle(args.drop(1)))
       case "fmt" => plain(Fmt.handle(args.drop(1)))
+      case "help" if args.length > 2 && HelpCommands.contains(s"${args(1)} ${args(2)}") => printCommandHelp(s"${args(1)} ${args(2)}", System.out)
       case "help" if args.length > 1 && HelpCommands.contains(args(1)) => printCommandHelp(args(1), System.out)
       case "help" => printUsage(System.out)
-      case "lock" => handleLock(args.drop(1))
       case "publish-local" => Publish.handle(args.drop(1), local = true)
       // scala-cli's spelling
       case "publish" if args.length > 1 && args(1) == "local" => Publish.handle(args.drop(2), local = true)
       case "publish" => Publish.handle(args.drop(1), local = false)
       case first if first.startsWith("-") || Files.exists(Paths.get(first)) =>
         handleRunOrCompile("run", args) // implicit `run`, e.g. `scalino Foo.scala`
+      case other if Deps.Commands.contains(other) =>
+        die(s"unknown command or file '$other' (did you mean `scalino deps $other`?)")
       case other =>
         die(s"unknown command or file '$other'${Suggest.hint(other, completionSubcommands.split(" "))} -- run 'scalino --help'")

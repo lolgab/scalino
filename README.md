@@ -271,9 +271,8 @@ scalino package . --main-class Server,Worker -o bin/                        # on
 | `repl` | interactive Scala REPL, interpreted ([REPL and the interpreter](#repl-and-the-interpreter)) |
 | `setup-ide` | write the LSP config ([Editor support](#editor-support)) |
 | `init` | write the files of a new project from a template ([Starting a project](#starting-a-project)) |
-| `add`, `remove`, `outdated`, `update` | edit the `//> using dep` lines ([Dependencies](#dependencies)) |
+| `deps` | the dependency tree, `why`; `add`, `remove`, `outdated`, `update` edit the `//> using dep` lines ([Dependencies](#dependencies)); `lock` writes `scalino.lock.json` ([Hermetic builds](#hermetic--nix-builds)) |
 | `fmt` | format the sources with scalafmt ([Formatting](#formatting)) |
-| `lock` | write `scalino.lock.json` ([Hermetic builds](#hermetic--nix-builds)) |
 | `publish-local`, `publish` | publish a library to `~/.ivy2/local` or Maven Central ([Publishing libraries](#publishing-libraries)) |
 | `sysroot build` | set up a cross-compilation sysroot ([Cross-compilation](#cross-compilation)) |
 | `upgrade` | install the latest release ([Install](#install)) |
@@ -363,29 +362,29 @@ A dependency is a `//> using dep` line. You can write it, or let scalino look
 the version up:
 
 ```console
-$ scalino add com.lihaoyi::upickle
+$ scalino deps add com.lihaoyi::upickle
 added com.lihaoyi::upickle::4.4.3 to project.scala
-$ scalino add --test org.scalameta::munit
+$ scalino deps add --test org.scalameta::munit
 added org.scalameta::munit::1.3.6 to project.scala
-$ scalino add com.lihaoyi::os-lib::0.10.0
+$ scalino deps add com.lihaoyi::os-lib::0.10.0
 added com.lihaoyi::os-lib::0.10.0 to project.scala
-$ scalino outdated
+$ scalino deps outdated
 dependency           current  latest   in
 com.lihaoyi::os-lib  0.10.0   0.11.10  project.scala
 
-`scalino update` moves them to the latest version
-$ scalino update
+`scalino deps update` moves them to the latest version
+$ scalino deps update
 com.lihaoyi::os-lib 0.10.0 -> 0.11.10 in project.scala
-$ scalino remove os-lib
+$ scalino deps remove os-lib
 removed com.lihaoyi::os-lib::0.11.10 from project.scala
 ```
 
 `org::name` is a Scala library for the platform the project builds for (Scala
 Native, or Scala.js with `//> using platform js`), and `org:name` a Java one.
-Without a version, `add` takes the latest stable one; with a version it also
+Without a version, `deps add` takes the latest stable one; with a version it also
 changes a dependency that is already there. The line goes into `project.scala`
 if there is one, into the only source file if there is just one, and into a new
-`project.scala` otherwise. `outdated` and `update` never suggest a release
+`project.scala` otherwise. `deps outdated` and `deps update` never suggest a release
 candidate or a milestone, and leave `toolkit` lines alone.
 
 `scalino deps tree` shows what each dependency pulls in, and `scalino deps why`
@@ -439,24 +438,32 @@ whole graph for a script. `why` takes `org::name`, `org:name` or just the name,
 with `*` if you like (`scalino deps why 'cats-*'`), and looks at the test
 dependencies too.
 
-On Scala Native the test dependencies are resolved apart from the main ones, so
-a test can end up with a second version of a library. `--duplicates` lists
-those, and also a library you get for both Scala 3 and 2.13. Here http4s is a
-dependency and munit-cats-effect a test one:
+`scalino test` resolves the test dependencies together with the main ones, so a
+test gets one version of each library, and `--test` shows that resolution.
+`--duplicates` lists the libraries a build still gets twice: a compile-only
+dependency at another version than the one the program runs with, or a library
+you get for both Scala 3 and 2.13. It exits with 1 when it finds any, so it can
+fail a CI job:
 
 ```console
+$ cat project.scala
+//> using dep org.typelevel::cats-effect::3.7.1
+//> using compileOnly.dep org.typelevel::cats-core::2.12.0
 $ scalino deps tree --duplicates
-io.github.cquiroz::scala-java-time::2.6.0  test dependencies
-io.github.cquiroz::scala-java-time::2.7.0  dependencies
+org.typelevel::cats-core::2.12.0  compile-only dependencies
+org.typelevel::cats-core::2.13.0  dependencies
 
-org.typelevel::cats-mtl::1.6.0  test dependencies
-org.typelevel::cats-mtl::1.7.0  dependencies
+org.typelevel::cats-kernel::2.12.0  compile-only dependencies
+org.typelevel::cats-kernel::2.13.0  dependencies
 ```
 
 The tree comes from the same resolution a build does (coursier, with the same
 repositories, and `--offline` works the same way). It only reads POM files, so
-it doesn't download any jars. Libraries scalino brings in itself (the Scala
-Native runtime, and the Scala.js library on Scala.js) are left out.
+it doesn't download any jars, and with a `scalino.lock.json` it reads the graph
+recorded there. Libraries scalino brings in itself (the Scala Native runtime,
+and the Scala.js library on Scala.js) are left out. When the locale isn't UTF-8
+(`LANG=C`), or in the old Windows console, the tree is drawn with `|--` and
+`` `-- `` instead; `--charset utf8` or `--charset ascii` picks one.
 
 ### Formatting
 
@@ -1163,7 +1170,7 @@ scalino test core      # core's own tests
   whatever depends on it. One `model` module can serve a Scala Native server and
   its Scala.js `jsClient`. A module that declares a different platform than its
   dependent is an error, and so is a cycle.
-- `run`, `compile`, `package`, `test`, `-w` (every module is watched), `lock` and
+- `run`, `compile`, `package`, `test`, `-w` (every module is watched), `deps lock` and
   `setup-ide` (one editor project per module) all handle modules.
 
 ## Scala.js
@@ -1611,12 +1618,15 @@ whose hash is declared up front. So dependencies need a lockfile that something
 else can fetch beforehand:
 
 ```sh
-scalino lock           # writes scalino.lock.json: per jar, path + URL + sha256
+scalino deps lock      # writes scalino.lock.json: per jar, path + URL + sha256
 scalino run --offline  # builds from the lock + local cache only, never the network
 ```
 
 While `scalino.lock.json` exists, builds take their classpath from it instead
-of resolving through coursier. The jar cache lives in `SCALINO_CACHE=<dir>`
+of resolving through coursier. It also records each set's dependency graph, so
+`scalino deps tree` and `deps why` work in a cache that has only the locked
+jars and no POMs, as in a Nix shell. A lockfile from scalino 0.0.41 or older has
+no graph: builds still use it, and `deps lock` rewrites it with one. The jar cache lives in `SCALINO_CACHE=<dir>`
 (or else `COURSIER_CACHE`), laid out as `<dir>/https/<host>/...`. `--offline`
 (or `SCALINO_OFFLINE=1`) forbids any network use. With the flake in
 `packaging/nix`:
@@ -1637,7 +1647,7 @@ Outside Nix, the same thing is `//> using nativePkgConfig gtk4` or
 `--native-pkg-config gtk4`.
 
 The flake fetches every locked jar with `pkgs.fetchurl` and builds offline.
-Re-run `scalino lock` whenever dependencies change. It supports x86_64 and
+Re-run `scalino deps lock` whenever dependencies change. It supports x86_64 and
 aarch64, on Linux and macOS.
 
 ### Cross-compiling from Nix
@@ -1676,7 +1686,7 @@ devShells.${system}.default = scalino.lib.${system}.mkScalinoDevShell {
 
 The shell's cache is a read-only store path, and offline mode is on. To change
 dependencies, lock again with a writable cache and re-enter the shell:
-`SCALINO_OFFLINE=0 SCALINO_CACHE= scalino lock .`
+`SCALINO_OFFLINE=0 SCALINO_CACHE= scalino deps lock .`
 
 ## Wrapping scalino
 
