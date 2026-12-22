@@ -5460,14 +5460,17 @@ object ScalinoCli:
     // (vendor/scala3 dotc.interactive) runs a fixed phase list (no backend/scalanative phase) and
     // scalino-lsp doesn't bundle nscplugin, so requiring the plugin fails to load and every request
     // after `initialize` times out.
+    // The editor shows what `scalino lint` reports: its checks follow the project's own options, as there.
+    val rootLint = Lint.DefaultOptions ++ Lint.directiveOptions(allExpanded)
     def project(
-        id: String, dependsOn: List[String], sources: List[Path], classpathParts: List[String], options: List[String]
+        id: String, dependsOn: List[String], sources: List[Path], classpathParts: List[String], options: List[String],
+        lint: List[String] = rootLint
     ): String =
       val cpArg = classpathParts.filter(_.nonEmpty).mkString(CP_SEP)
       val cc = if jsPlatform then computeJsCompileClasspath(cpArg, extraCompileOnlyClasspath) else computeCompileClasspath(cpArg, extraCompileOnlyClasspath)
       // `-scalajs` makes the interactive compiler use SJSPlatform (js.| pseudo-unions, JS SAMs, ...).
       val compilerArguments = List("-javabootclasspath", cc.javaBase) ++ (if jsPlatform then List("-scalajs") else Nil) ++
-        List("-Yretain-trees") ++ javalibTastyOptions ++ options
+        List("-Yretain-trees") ++ javalibTastyOptions ++ options ++ lint
       val sourceDirectories = sources.map(_.toAbsolutePath.getParent.toString).distinct.sorted
       val dependencyClasspath = cc.compileCp.split(CP_SEP).filter(_.nonEmpty).toList
       s"""  {
@@ -5498,7 +5501,8 @@ object ScalinoCli:
     def moduleProjects(ms: List[Modules.Module]): List[String] = ms.map { m =>
       val cp = Modules.classpathOf(m.closure, Some(m), o, depsCache).split(CP_SEP).filter(_.nonEmpty)
         .filterNot(e => m.closure.exists(_.classesDir.toString == e)).toList
-      project(Modules.lspId(m), moduleIds(m.directives, ms), m.sources, cp, m.directives.options ++ o.cliOptions)
+      project(Modules.lspId(m), moduleIds(m.directives, ms), m.sources, cp, m.directives.options ++ o.cliOptions,
+        Lint.DefaultOptions ++ Lint.directiveOptions(m.sources))
     }
     val mainProject = project(
       "main", moduleIds(ownDirectives, modules), expanded,
@@ -5535,7 +5539,8 @@ object ScalinoCli:
       try
         val cd = Modules.withUpstream(c.own, c.modules)
         val cp = resolveJsDeps((jsBaseDeps ++ cd.deps).distinct, depsCache, repos)
-        project("client", moduleIds(c.own, c.modules), c.sources, List(cp) ++ cd.jars ++ cd.resourceDirs, cd.options ++ o.cliOptions) ::
+        project("client", moduleIds(c.own, c.modules), c.sources, List(cp) ++ cd.jars ++ cd.resourceDirs, cd.options ++ o.cliOptions,
+          Lint.DefaultOptions ++ Lint.directiveOptions(c.sources)) ::
           moduleProjects(c.modules)
       finally jsPlatform = saved
     }
