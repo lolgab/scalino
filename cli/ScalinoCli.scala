@@ -4788,6 +4788,12 @@ object ScalinoCli:
       if jsPlatform then fail("--profile: only Scala Native programs can be profiled; for Scala.js, run node with --cpu-prof")
       if isWindows then fail("--profile: not supported on Windows yet")
 
+  /** iOS and Apple's other devices: the runtime has no profiler there (it needs to suspend threads). */
+  def checkProfileTargets(o: RunOpts, triples: List[String]): Unit =
+    val devices = List("-apple-ios", "-apple-tvos", "-apple-watchos")
+    if o.profile.enabled then
+      triples.find(t => devices.exists(t.contains)).foreach(t => fail(s"--profile: $t programs can't be profiled"))
+
   /** The environment that starts the runtime's profiler, when `--profile` asks for it. */
   def profileEnv(o: RunOpts): Map[String, String] = if o.profile.enabled then Profile.env(o.profile) else Map.empty
 
@@ -4881,6 +4887,7 @@ object ScalinoCli:
 
     mode match
       case "run" =>
+        checkProfileTargets(o, nativeOpts.targetTriples)
         // Only the host's own binary can be run here, or a Cosmopolitan one (it runs everywhere), or a universal Mac one.
         if !runsTarget && (nativeOpts.targetTriples.exists(t => Packaging.hostFromTriple(t) != Packaging.detectHost()) || nativeOpts.targetTriples.size > 1) then
           fail(s"run: can't execute a binary for ${nativeOpts.targetTriples.mkString(", ")} on this machine -- use `scalino package`")
@@ -5257,6 +5264,7 @@ object ScalinoCli:
           System.err.println("scalino: warning: link with --test-only exclusions failed (a selected test references an excluded test class?) -- retrying with every test class linked")
           build(Set.empty)
         if testNativeOpts.targetTriples.exists(Sysroot.isCosmo) && o.profile.enabled then fail("--profile: Cosmopolitan binaries can't be profiled")
+        checkProfileTargets(o, testNativeOpts.targetTriples)
         val cmd = if testNativeOpts.targetTriples.exists(Sysroot.isCosmo) then apeCommand(binPath) else List(binPath.toString)
         programLauncher match
           case Some(launch) => launch(cmd ++ o.progArgs, runEnvOf(directives, o))
