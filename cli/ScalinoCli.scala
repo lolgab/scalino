@@ -990,10 +990,10 @@ object ScalinoCli:
    *  time. Without it, http4s's `uri"..."` macro fails to typecheck with a generic "undefined: ..."
    *  dotc error because its annotation classes are missing from the classpath.
    */
-  private def alwaysIncludedArtifacts: List[String] =
+  def alwaysIncludedArtifacts: List[String] =
     List("org.typelevel:scalac-compat-annotation_3:0.1.4")
 
-  private def excludedArtifacts: List[String] =
+  def excludedArtifacts: List[String] =
     val v = BuildInfo.nativeBinaryVersion
     // The `_2.13` runtime jars come in through `for3Use2_13` dependencies (e.g.
     // `portable-scala-reflect_native0.5_2.13`); their C/C++ sources clash with ours just the same.
@@ -1065,7 +1065,7 @@ object ScalinoCli:
     Option(System.getenv(name)).filter(_.nonEmpty)
 
   /** Set by `--offline` (parseRunOpts) or SCALINO_OFFLINE=1. */
-  private var offlineMode: Boolean = envOpt("SCALINO_OFFLINE").exists(_ != "0")
+  var offlineMode: Boolean = envOpt("SCALINO_OFFLINE").exists(_ != "0")
 
   /** Where coursier keeps downloaded artifacts: SCALINO_CACHE, else
    *  COURSIER_CACHE (used as-is, laid out as `<root>/https/<host>/...`),
@@ -4400,6 +4400,7 @@ object ScalinoCli:
          |  scalino remove           remove a dependency
          |  scalino outdated         the dependencies that have a newer version
          |  scalino update           move them to it
+         |  scalino deps             the dependency tree; `deps why <dep>`: what pulls a library in
          |  scalino fmt              format the sources (scalafmt)
          |  scalino lint             the compiler's checks: unused code, discarded values, ... (`--fix`)
          |  scalino migrate          rewrite Scala 2 or older Scala 3 code for this Scala version
@@ -4491,7 +4492,7 @@ object ScalinoCli:
          |$completionsNote""".stripMargin, out))
 
   val HelpCommands: Set[String] =
-    Set("run", "compile", "package", "test", "bench", "debug", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version", "fmt", "lint", "migrate")
+    Set("run", "compile", "package", "test", "bench", "debug", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "init", "add", "remove", "outdated", "update", "deps", "doctor", "upgrade", "version", "fmt", "lint", "migrate")
 
   /** `scalino <command> --help`: usage plus only the options/notes that apply to
    *  that command. */
@@ -4631,6 +4632,29 @@ object ScalinoCli:
               |
               |  scalino update
               |  scalino update upickle
+              |""".stripMargin
+      case "deps" =>
+        head("scalino deps tree [sources] [options]\n  scalino deps why <dependency> [sources] [options]",
+          "The dependencies a build resolves, as a tree, or every path to one of them.") +
+          s"""|`deps tree` (or just `deps`) shows each dependency with what it pulls in. `1.2.0 -> 1.3.0`
+              |means 1.2.0 was asked for and 1.3.0 is what the build gets; `(*)` means the dependencies of
+              |that library are already shown above.
+              |
+              |  --depth <n>         n levels: --depth 1 shows only the project's own dependencies
+              |  --test, -t          the test dependencies too
+              |  --duplicates, -d    libraries the build gets more than once: at two versions (main and
+              |                      test on Scala Native are resolved apart), or for Scala 3 and 2.13
+              |  --json              the graph as JSON
+              |
+              |`deps why <dependency>` turns the tree upside down: the library, then what depends on it,
+              |up to the project's own dependencies. The dependency is `org::name`, `org:name`, or the
+              |name alone, and can have `*`: `scalino deps why 'cats-*'`. Test dependencies are included.
+              |
+              |  scalino deps why cats-kernel
+              |  scalino deps tree --js --depth 2
+              |
+              |The build options that change what is resolved apply: --js, --dep, -r, --offline.
+              |Only POMs are read; nothing else is downloaded.
               |""".stripMargin
       case "fmt" =>
         head("scalino fmt [scalafmt options] [files or directories...]", "Format Scala sources with scalafmt.") +
@@ -5599,9 +5623,11 @@ object ScalinoCli:
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test bench debug repl setup-ide lock publish publish-local clean sysroot daemon coverage profile init add remove outdated update fmt lint migrate doctor upgrade version completions help"
+  private val completionSubcommands = "run compile package test bench debug repl setup-ide lock publish publish-local clean sysroot daemon coverage profile init add remove outdated update deps fmt lint migrate doctor upgrade version completions help"
   private val completionSysrootActions = "build list path"
   private val completionDaemonActions = "status stop"
+  private val completionDepsActions = "tree why"
+  private val completionDepsOptions = "--depth --test -t --duplicates -d --json -h --help"
   private val completionCompletionsActions = "bash zsh fish install"
   private def completionTemplates: String = Init.templates.map(_.name).mkString(" ")
   // The commands that are not builds have options of their own, offered after their name only.
@@ -5672,6 +5698,11 @@ object ScalinoCli:
        |      if [[ "$$cur" == -* ]]; then COMPREPLY=($$(compgen -W "$completionInitOptions" -- "$$cur")); else COMPREPLY=($$(compgen -d -- "$$cur")); fi
        |      return ;;
        |    add) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "$completionAddOptions" -- "$$cur")); return ;;
+       |    deps)
+       |      if [[ $$COMP_CWORD -eq 2 && "$$cur" != -* ]]; then COMPREPLY=($$(compgen -W "$completionDepsActions" -- "$$cur")); return; fi
+       |      if [[ "$$prev" == --depth ]]; then return; fi
+       |      if [[ "$$cur" == -* ]]; then COMPREPLY=($$(compgen -W "$completionDepsOptions $$options" -- "$$cur")); return; fi
+       |      ;;
        |    upgrade) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "$completionUpgradeOptions" -- "$$cur")); return ;;
        |    ${completionBareCommands.replace(' ', '|')}) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "-h --help" -- "$$cur")); return ;;
        |    fmt)
@@ -5756,6 +5787,11 @@ object ScalinoCli:
        |      if [[ "$$words[CURRENT]" == -* ]]; then compadd -- $completionInitOptions; else _files -/; fi
        |      return ;;
        |    add) [[ "$$words[CURRENT]" == -* ]] && compadd -- $completionAddOptions; return ;;
+       |    deps)
+       |      if (( CURRENT == 3 )) && [[ "$$words[CURRENT]" != -* ]]; then _values 'action' $completionDepsActions; return; fi
+       |      if [[ "$${words[CURRENT-1]}" == --depth ]]; then return; fi
+       |      if [[ "$$words[CURRENT]" == -* ]]; then compadd -- $completionDepsOptions $${options[@]}; else _files; fi
+       |      return ;;
        |    upgrade) [[ "$$words[CURRENT]" == -* ]] && compadd -- $completionUpgradeOptions; return ;;
        |    ${completionBareCommands.replace(' ', '|')}) [[ "$$words[CURRENT]" == -* ]] && compadd -- -h --help; return ;;
        |    fmt)
@@ -5867,6 +5903,9 @@ object ScalinoCli:
        |complete -c scalino -n '__fish_seen_subcommand_from help; and test (count (commandline -opc)) -eq 2' -f -a "$completionSubcommands"
        |complete -c scalino -n '__fish_seen_subcommand_from daemon; and not __fish_seen_subcommand_from $completionDaemonActions' -f -a "$completionDaemonActions"
        |complete -c scalino -n '__fish_seen_subcommand_from daemon; and __fish_seen_subcommand_from stop' -f -a "all"
+       |complete -c scalino -n '__fish_seen_subcommand_from deps; and not __fish_seen_subcommand_from $completionDepsActions' -f -a "$completionDepsActions"
+       |${ownOptions("deps", completionDepsOptions)}
+       |complete -c scalino -n '__fish_seen_subcommand_from deps' -l depth -x
        |${ownOptions("init", completionInitOptions)}
        |complete -c scalino -n '__fish_seen_subcommand_from init' -s t -l template -x -a "$completionTemplates"
        |${ownOptions("add", completionAddOptions)}
@@ -5984,7 +6023,7 @@ object ScalinoCli:
       safe(e.printStackTrace(), ())
       sys.exit(1)
 
-  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "lock", "upgrade", "help", "init", "add", "remove", "outdated", "update", "doctor", "fmt")
+  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "lock", "upgrade", "help", "init", "add", "remove", "outdated", "update", "deps", "doctor", "fmt")
 
   /** A command that is not a build: what the shared code reports with `fail` (a directive it cannot
    *  read, a tool missing from the PATH) is this command's error message, not an unexpected one. */
@@ -6036,6 +6075,7 @@ object ScalinoCli:
       case "remove" => plain(Deps.remove(args.drop(1)))
       case "outdated" => plain(Deps.outdated(args.drop(1)))
       case "update" => plain(Deps.update(args.drop(1)))
+      case "deps" => plain(Deps.handle(args.drop(1)))
       case "doctor" => plain(Doctor.handle(args.drop(1)))
       case "fmt" => plain(Fmt.handle(args.drop(1)))
       case "help" if args.length > 1 && HelpCommands.contains(args(1)) => printCommandHelp(args(1), System.out)

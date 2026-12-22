@@ -229,3 +229,297 @@ object Deps:
         replaceToken(u, u.coord.withVersion(v).render)
         println(s"${u.coord.module} ${u.coord.version} -> $v in ${shown(u.file)}")
       noteLock()
+
+  // `scalino deps tree` and `scalino deps why`: the dependency graph a build resolves, from
+  // coursier's own `resolve --tree` over the same coordinates, exclusions and repositories (and
+  // offline mode) as `resolveDeps`. Only POMs are read, no jars are downloaded.
+
+  /** A dependency as coursier writes it (`org:name_native0.5_3`), asked for at `requested`. */
+  final case class Edge(module: String, requested: String)
+
+  /** One resolution. `children` holds every artifact's own dependencies, `versions` what each
+   *  artifact resolved to; `scopes` labels the roots (`dep`, `test.dep`, `compileOnly.dep`). */
+  final case class Graph(label: String, roots: List[Edge], scopes: Map[String, String],
+      versions: Map[String, String], children: Map[String, List[Edge]], origins: Map[String, String] = Map.empty):
+    lazy val parents: Map[String, List[Edge]] =
+      children.toList.flatMap((p, cs) => cs.map(c => c.module -> Edge(p, c.requested))).groupMap(_._1)(_._2)
+
+  // `├─ org:name:1.0` or `│  └─ org:name:1.0 -> 1.1 (possible incompatibility)`
+  private val TreeLineRe = """^([^:\s]+:[^:\s]+):(\S+?)(?: -> (\S+))?(?: \(.*\))?$""".r
+  private val Ansi = "\u001b\\[[0-9;]*m"
+
+  /** Parses `cs resolve --tree`: two columns of drawing per level. */
+  def parseTree(out: String): (List[Edge], Map[String, String], Map[String, List[Edge]]) =
+    val roots = List.newBuilder[Edge]
+    val versions = scala.collection.mutable.Map.empty[String, String]
+    val children = scala.collection.mutable.LinkedHashMap.empty[String, scala.collection.mutable.LinkedHashMap[String, String]]
+    val stack = scala.collection.mutable.ArrayBuffer.empty[String]
+    for raw <- out.linesIterator do
+      val line = raw.replaceAll(Ansi, "")
+      val at = List(line.indexOf("├─ "), line.indexOf("└─ ")).filter(_ >= 0).minOption
+      for i <- at do
+        val depth = i / 3
+        line.substring(i + 3).trim match
+          case TreeLineRe(module, requested, resolved) =>
+            versions(module) = Option(resolved).getOrElse(requested)
+            stack.dropRightInPlace(stack.length - depth)
+            if depth == 0 then roots += Edge(module, requested)
+            else if stack.nonEmpty then
+              children.getOrElseUpdate(stack.last, scala.collection.mutable.LinkedHashMap.empty).getOrElseUpdate(module, requested)
+            stack += module
+          case _ =>
+            // a line we can't read: keep the levels below it out of the graph rather than misplace them
+            stack.dropRightInPlace(stack.length - depth)
+            stack += ""
+    (roots.result().distinct, versions.toMap, children.view.mapValues(_.toList.map(Edge(_, _))).toMap)
+
+  /** `org:name_native0.5_3:1.0` as it is written in a `//> using dep`: `org::name::1.0`. */
+  def display(module: String, version: String): String =
+    val (org, name) = module.span(_ != ':') match { case (o, n) => (o, n.drop(1)) }
+    val crossed = List(s"_native${BuildInfo.nativeBinaryVersion}_3", "_sjs1_3").find(name.endsWith)
+    crossed match
+      case Some(s) => s"$org::${name.stripSuffix(s)}::$version"
+      case None if name.endsWith("_3") => s"$org::${name.stripSuffix("_3")}:$version"
+      case None => s"$org:$name:$version"
+
+  /** The library behind an artifact name, without its Scala and platform suffixes. */
+  private def baseName(name: String): String =
+    name.replaceAll("""_(native[0-9.]+_|sjs1_)?(3|2\.13|2\.12)$""", "")
+
+  /** `deps`: each dependency with its scope; `from`: the `dependsOn` module a dependency comes from. */
+  private def resolveGraph(label: String, deps: List[(String, String)], repositories: List[String], js: Boolean,
+      from: Map[String, String]): Graph =
+    val saved = jsPlatform
+    jsPlatform = js
+    try
+      val all = (deps.map(_._1) ::: (if js then jsBaseDeps else alwaysIncludedArtifacts)).distinct
+      val coords = all.map(toCoursierCoord)
+      val excludes = if js then Nil else excludedArtifacts.flatMap(a => List("-E", a))
+      val cmd = tool("scalino-cs") :: "resolve" :: "--tree" :: coords ::: excludes ::: repositories.flatMap(r => List("-r", r))
+      Progress.status(s"Resolving the $label")
+      val (code, out) = try resolveQuietly(cmd) finally Progress.clear()
+      if code != 0 then
+        // coursier's own report: what was not found where
+        out.linesIterator.filterNot(l => l.startsWith("Downloading ") || l.startsWith("Failed to download ")).foreach(System.err.println)
+        val hint = if offlineMode then " (offline: the POMs must already be in the cache; a build or `scalino lock` without --offline puts them there)" else ""
+        fail(s"could not resolve the $label$hint")
+      val (roots, versions, allChildren) = parseTree(out)
+      // What scalino adds itself (the Scala.js library, compile-time annotations) stays in the
+      // resolution but is not shown, like the Scala Native runtime it excludes. On Scala.js its
+      // version is the linker's whatever a library asks for.
+      val builtIn = if js then jsBaseDeps.map(d => coordModule(toCoursierCoord(d))).toSet else Set.empty[String]
+      val children = allChildren.view.mapValues(_.filterNot(c => builtIn(c.module))).toMap
+      val own = deps.map((d, scope) => coordModule(toCoursierCoord(d)) -> scope).toMap
+      val shown = roots.filter(r => own.contains(r.module))
+      // what only the hidden roots bring stays out too
+      val reachable = scala.collection.mutable.LinkedHashSet.empty[String]
+      def visit(m: String): Unit = if reachable.add(m) then children.getOrElse(m, Nil).foreach(c => visit(c.module))
+      shown.foreach(r => visit(r.module))
+      val origins = from.map((d, m) => coordModule(toCoursierCoord(d)) -> m)
+      Graph(label, shown, own, versions.filter((m, _) => reachable(m)), children.filter((m, _) => reachable(m)), origins)
+    finally jsPlatform = saved
+
+  /** `cs resolve` with stdout and stderr in one: the tree, else why it failed. Coursier's
+   *  progress (`Result:`, downloads) stays out of the terminal. */
+  private def resolveQuietly(cmd: List[String]): (Int, String) =
+    val pb = new ProcessBuilder(cmd*)
+    pb.redirectErrorStream(true)
+    Option(System.getenv("SCALINO_CACHE")).filter(_.nonEmpty).foreach(c => pb.environment().put("COURSIER_CACHE", c))
+    if offlineMode then pb.environment().put("COURSIER_MODE", "offline")
+    val proc = pb.start()
+    val out = readAll(proc.getInputStream)
+    (proc.waitFor(), out)
+
+  private def coordModule(c: String): String = c.split(',').head.split(':').take(2).mkString(":")
+
+  /** Options of `deps tree` and `deps why`, and what is left for the build options. */
+  private final case class TreeOpts(depth: Int = Int.MaxValue, test: Boolean = false, json: Boolean = false,
+      duplicates: Boolean = false, rest: List[String] = Nil)
+
+  private def treeOpts(cmd: String, args: List[String]): TreeOpts =
+    def go(as: List[String], o: TreeOpts): TreeOpts = as match
+      case Nil => o.copy(rest = o.rest.reverse)
+      case "--depth" :: n :: more if n.forall(_.isDigit) && n.nonEmpty => go(more, o.copy(depth = n.toInt))
+      case "--depth" :: _ => die(s"deps $cmd: --depth takes a number of levels, e.g. --depth 1")
+      case ("--test" | "-t") :: more => go(more, o.copy(test = true))
+      case "--json" :: more => go(more, o.copy(json = true))
+      case ("--duplicates" | "-d") :: more if cmd == "tree" => go(more, o.copy(duplicates = true))
+      case a :: more => go(more, o.copy(rest = a :: o.rest))
+    go(args, TreeOpts())
+
+  /** The resolutions a build of the project makes: the main dependencies, the test ones (a
+   *  resolution of their own on Scala Native; with the main ones on Scala.js), the compile-only ones. */
+  private def graphs(o: RunOpts, withTest: Boolean): (String, List[Graph]) =
+    val opts = defaultToCwd(o)
+    opts.sources.find(!Files.exists(_)).foreach(p => fileNotFound(p))
+    val all = expandSources(opts.sources)
+    if all.isEmpty then die("no .scala files found")
+    val (mainSources, _) = partitionSources(all)
+    // the platform, the directives with the `dependsOn` modules' folded in, and which module each of
+    // those dependencies comes from
+    def directives(srcs: List[Path]): (String, Directives, Map[String, String]) =
+      val d0 = parseDirectives(srcs)
+      val platform = resolvePlatform(d0, opts)
+      val filtered = forPlatform(srcs, platform)
+      val own = if filtered.size == srcs.size then d0 else parseDirectives(filtered)
+      val modules = Modules.resolve(own, filtered, platform)
+      val from = modules.flatMap(m => m.directives.deps.filterNot(own.deps.contains).map(_ -> Modules.lspId(m).stripPrefix("js:"))).toMap
+      (platform, Modules.withUpstream(own, modules), from)
+    val (platform, dm, from) = directives(if mainSources.nonEmpty then mainSources else all)
+    val da = if withTest then directives(all)._2 else dm
+    val repos = (dm.repositories ++ da.repositories ++ opts.cliRepositories).distinct
+    val js = platform == "js"
+    val main = (dm.deps ++ opts.cliDeps).distinct.map(_ -> "dep")
+    val test = (da.testDeps ++ dm.testDeps).distinct.filterNot(t => main.exists(_._1 == t)).map(_ -> "test.dep")
+    val compileOnly = (dm.compileOnlyDeps ++ opts.cliCompileOnlyDeps).distinct.map(_ -> "compileOnly.dep")
+    val sets =
+      if js then
+        List(
+          Option.when(withTest && test.nonEmpty)(("dependencies and test dependencies", main ++ test))
+            .getOrElse(("dependencies", main)),
+          ("compile-only dependencies", compileOnly))
+      else
+        List(("dependencies", main), ("test dependencies", if withTest then test else Nil), ("compile-only dependencies", compileOnly))
+    val resolved = sets.filter(_._2.nonEmpty).map((label, deps) => resolveGraph(label, deps, repos, js, from))
+    (platform, resolved)
+
+  private def platformLabel(p: String): String = if p == "js" then "Scala.js" else "Scala Native"
+
+  private def versionText(e: Edge, g: Graph): String =
+    val got = g.versions.getOrElse(e.module, e.requested)
+    if got == e.requested then display(e.module, got)
+    else display(e.module, e.requested) + Color.yellow(s" -> $got", System.out)
+
+  /** On Scala.js the test dependencies are resolved with the main ones: their roots say which they are. */
+  private def scopeTag(g: Graph, module: String): String =
+    val scope = if g.scopes.values.toSet.size < 2 then None else g.scopes.get(module).filter(_ != "dep")
+    val tags = scope.toList ++ g.origins.get(module).map(m => s"from $m")
+    if tags.isEmpty then "" else Color.gray(tags.mkString(" (", ", ", ")"), System.out)
+
+  /** cargo's layout: `├── `, `│   `, and `(*)` where an artifact's dependencies were shown above. */
+  private def printTree(g: Graph, depth: Int): Unit =
+    val expanded = scala.collection.mutable.Set.empty[String]
+    def node(e: Edge, prefix: String, last: Boolean, level: Int, path: Set[String]): Unit =
+      val kids = g.children.getOrElse(e.module, Nil)
+      val branch = if level == 0 then "" else prefix + (if last then "└── " else "├── ")
+      val repeat = kids.nonEmpty && (expanded.contains(e.module) || path.contains(e.module))
+      val tag = if level == 0 then scopeTag(g, e.module) else ""
+      println(branch + versionText(e, g) + tag + (if repeat && level + 1 < depth then Color.gray(" (*)", System.out) else ""))
+      if !repeat && level + 1 < depth then
+        expanded += e.module
+        val inner = if level == 0 then "" else prefix + (if last then "    " else "│   ")
+        kids.zipWithIndex.foreach((k, i) => node(k, inner, i == kids.size - 1, level + 1, path + e.module))
+    g.roots.foreach(r => node(r, "", true, 0, Set.empty))
+
+  private def edgeJson(e: Edge, g: Graph): String =
+    s"""{"module": ${jsonStr(e.module)}, "requested": ${jsonStr(e.requested)}, "version": ${jsonStr(g.versions.getOrElse(e.module, e.requested))}}"""
+
+  private def graphJson(platform: String, gs: List[Graph]): String =
+    val sets = gs.map { g =>
+      val roots = g.roots.map { r =>
+        val from = g.origins.get(r.module).fold("")(m => s""", "from": ${jsonStr(m)}""")
+        edgeJson(r, g).stripSuffix("}") + s""", "scope": ${jsonStr(g.scopes.getOrElse(r.module, "dep"))}$from}"""
+      }
+      val artifacts = g.versions.toList.sorted.map { (m, v) =>
+        val deps = g.children.getOrElse(m, Nil).map(edgeJson(_, g))
+        s"""        {"module": ${jsonStr(m)}, "version": ${jsonStr(v)}, "dependencies": ${deps.mkString("[", ", ", "]")}}"""
+      }
+      s"""    {
+         |      "label": ${jsonStr(g.label)},
+         |      "roots": ${roots.mkString("[", ", ", "]")},
+         |      "artifacts": [
+         |${artifacts.mkString(",\n")}
+         |      ]
+         |    }""".stripMargin
+    }
+    s"""{
+       |  "platform": ${jsonStr(if platform == "js" then "scala-js" else "scala-native")},
+       |  "sets": [
+       |${sets.mkString(",\n")}
+       |  ]
+       |}""".stripMargin
+
+  /** Libraries the build gets more than once: at two versions in different resolutions, or for
+   *  two Scala versions (`_3` and `_2.13`). */
+  private def printDuplicates(gs: List[Graph]): Unit =
+    val seen =
+      for g <- gs; (m, v) <- g.versions.toList
+      yield (m.takeWhile(_ != ':') + ":" + baseName(m.dropWhile(_ != ':').drop(1)), m, v, g.label)
+    val dups = seen.groupBy(_._1).toList.sortBy(_._1).filter((_, xs) => xs.map(x => (x._2, x._3)).distinct.size > 1)
+    if dups.isEmpty then println("no library comes in twice")
+    else
+      for (_, xs) <- dups do
+        val byArtifact = xs.groupMap(x => (x._2, x._3))(_._4).toList.sortBy(_._1)
+        byArtifact.foreach { case ((m, v), labels) => println(s"${display(m, v)}  ${Color.gray(labels.distinct.mkString(", "), System.out)}") }
+        println()
+
+  def handle(args: Array[String]): Unit =
+    args.toList match
+      case "tree" :: rest => tree(rest)
+      case "why" :: rest => why(rest)
+      case Nil => tree(Nil)
+      case other :: _ if other.startsWith("-") => tree(args.toList)
+      case other :: _ => die(s"deps: unknown command '$other'${Suggest.hint(other, List("tree", "why"))} (expected `deps tree` or `deps why <dependency>`)")
+
+  def tree(args: List[String]): Unit =
+    val t = treeOpts("tree", args)
+    val (platform, gs) = graphs(parseRunOpts(t.rest.toArray), t.test || t.duplicates)
+    if t.json then println(graphJson(platform, gs))
+    else if gs.isEmpty then println("this project has no dependencies")
+    else if t.duplicates then printDuplicates(gs)
+    else
+      for (g, i) <- gs.zipWithIndex do
+        if i > 0 then println()
+        if gs.size > 1 || i == 0 then println(Color.bold(s"${g.label.capitalize} (${platformLabel(platform)}):", System.out))
+        printTree(g, t.depth)
+
+  /** `org:name`, `org::name`, `name`, with `*` globs: does it name `module` (coursier's form)? */
+  private def matches(pattern: String, module: String): Boolean =
+    def glob(p: String) = ("\\Q" + p.replace("*", "\\E.*\\Q") + "\\E").r
+    val (org, name) = (module.takeWhile(_ != ':'), module.dropWhile(_ != ':').drop(1))
+    val parts = pattern.split(":+").toList.filter(_.nonEmpty)
+    def nameOk(p: String) = glob(p).matches(name) || glob(p).matches(baseName(name))
+    parts match
+      case List(n) => nameOk(n)
+      case o :: n :: _ => glob(o).matches(org) && nameOk(n)
+      case Nil => false
+
+  def why(args: List[String]): Unit =
+    val t = treeOpts("why", args)
+    // `deps why <dependency> [sources] [options]`
+    val at = t.rest.indexWhere(!_.startsWith("-"))
+    if at < 0 then die("deps why: name a dependency, e.g. `scalino deps why cats-kernel`")
+    val pattern = t.rest(at)
+    val build = t.rest.patch(at, Nil, 1)
+    val (platform, gs) = graphs(parseRunOpts(build.toArray), withTest = true)
+    val hits = gs.map(g => g -> g.versions.keys.filter(matches(pattern, _)).toList.sorted).filter(_._2.nonEmpty)
+    if hits.isEmpty then
+      val names = gs.flatMap(_.versions.keys).distinct.map(m => baseName(m.dropWhile(_ != ':').drop(1)))
+      die(s"no dependency of this project matches '$pattern'${Suggest.hint(pattern, names)}")
+    if t.json then
+      println(graphJson(platform, hits.map(_._1)))
+      return
+    for ((g, targets), i) <- hits.zipWithIndex do
+      if i > 0 then println()
+      if hits.size > 1 || g.label != "dependencies" then println(Color.bold(s"${g.label.capitalize} (${platformLabel(platform)}):", System.out))
+      for target <- targets do
+        val expanded = scala.collection.mutable.Set.empty[String]
+        // the target, then who depends on it, up to the project's own dependencies
+        def up(module: String, asked: Option[String], prefix: String, last: Boolean, level: Int, path: Set[String]): Unit =
+          val ps = g.parents.getOrElse(module, Nil).sortBy(_.module)
+          val branch = if level == 0 then "" else prefix + (if last then "└── " else "├── ")
+          val v = g.versions.getOrElse(module, "")
+          val wants = asked.filter(a => a != g.versions.getOrElse(target, a) && level > 0)
+            .fold("")(a => Color.yellow(s" (asks for $a)", System.out))
+          // one of the project's own: its scope, the module it comes from, the version its directive asks for
+          val own = g.scopes.get(module).fold("") { s =>
+            val asked = g.roots.find(_.module == module).map(_.requested).filter(_ != v).map(a => s"asks for $a")
+            Color.gray((s :: g.origins.get(module).map(m => s"from $m").toList ++ asked).mkString(" (", ", ", ")"), System.out)
+          }
+          val repeat = ps.nonEmpty && (expanded.contains(module) || path.contains(module))
+          println(branch + display(module, v) + wants + own + (if repeat then Color.gray(" (*)", System.out) else ""))
+          if !repeat && level + 1 < t.depth then
+            expanded += module
+            val inner = if level == 0 then "" else prefix + (if last then "    " else "│   ")
+            ps.zipWithIndex.foreach((p, j) => up(p.module, Some(p.requested).filter(_ => level == 0), inner, j == ps.size - 1, level + 1, path + module))
+        up(target, None, "", true, 0, Set.empty)

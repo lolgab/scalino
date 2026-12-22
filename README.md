@@ -388,6 +388,76 @@ if there is one, into the only source file if there is just one, and into a new
 `project.scala` otherwise. `outdated` and `update` never suggest a release
 candidate or a milestone, and leave `toolkit` lines alone.
 
+`scalino deps tree` shows what each dependency pulls in, and `scalino deps why`
+shows what pulls a library in:
+
+```console
+$ cat project.scala
+//> using dep org.typelevel::cats-effect::3.7.1
+//> using dep io.circe::circe-generic::0.14.12
+//> using dep org.typelevel::cats-core::2.12.0
+$ scalino deps tree
+Dependencies (Scala Native):
+org.typelevel::cats-effect::3.7.1
+├── org.typelevel::cats-effect-kernel::3.7.1
+│   ├── io.github.cquiroz::scala-java-time::2.6.0
+│   │   ├── io.github.cquiroz::scala-java-locales::1.5.4
+│   │   │   └── io.github.cquiroz::cldr-api::4.5.0
+│   │   │       └── org.portable-scala:portable-scala-reflect_native0.5_2.13:1.1.3
+│   │   └── org.portable-scala:portable-scala-reflect_native0.5_2.13:1.1.3
+│   ├── org.typelevel::cats-core::2.13.0
+│   │   └── org.typelevel::cats-kernel::2.13.0
+│   └── org.typelevel::cats-mtl::1.6.0
+│       └── org.typelevel::cats-core::2.13.0 (*)
+├── org.typelevel::cats-effect-std::3.7.1
+│   └── org.typelevel::cats-effect-kernel::3.7.1 (*)
+└── org.typelevel::cats-mtl::1.6.0 (*)
+io.circe::circe-generic::0.14.12
+└── io.circe::circe-core::0.14.12
+    ├── io.circe::circe-numbers::0.14.12
+    └── org.typelevel::cats-core::2.13.0 (*)
+org.typelevel::cats-core::2.12.0 -> 2.13.0 (*)
+$ scalino deps why cats-kernel
+org.typelevel::cats-kernel::2.13.0
+└── org.typelevel::cats-core::2.13.0 (dep, asks for 2.12.0)
+    ├── io.circe::circe-core::0.14.12
+    │   └── io.circe::circe-generic::0.14.12 (dep)
+    ├── org.typelevel::cats-effect-kernel::3.7.1
+    │   ├── org.typelevel::cats-effect-std::3.7.1
+    │   │   └── org.typelevel::cats-effect::3.7.1 (dep)
+    │   └── org.typelevel::cats-effect::3.7.1 (dep)
+    └── org.typelevel::cats-mtl::1.6.0
+        ├── org.typelevel::cats-effect-kernel::3.7.1 (*)
+        └── org.typelevel::cats-effect::3.7.1 (dep)
+```
+
+`2.12.0 -> 2.13.0` means that 2.12.0 was asked for and the build gets 2.13.0,
+because something else needs the newer one. `(*)` marks a library whose own
+dependencies are already shown higher up. `--depth 1` shows only the
+dependencies you wrote, `--test` adds the test ones, and `--json` prints the
+whole graph for a script. `why` takes `org::name`, `org:name` or just the name,
+with `*` if you like (`scalino deps why 'cats-*'`), and looks at the test
+dependencies too.
+
+On Scala Native the test dependencies are resolved apart from the main ones, so
+a test can end up with a second version of a library. `--duplicates` lists
+those, and also a library you get for both Scala 3 and 2.13. Here http4s is a
+dependency and munit-cats-effect a test one:
+
+```console
+$ scalino deps tree --duplicates
+io.github.cquiroz::scala-java-time::2.6.0  test dependencies
+io.github.cquiroz::scala-java-time::2.7.0  dependencies
+
+org.typelevel::cats-mtl::1.6.0  test dependencies
+org.typelevel::cats-mtl::1.7.0  dependencies
+```
+
+The tree comes from the same resolution a build does (coursier, with the same
+repositories, and `--offline` works the same way). It only reads POM files, so
+it doesn't download any jars. Libraries scalino brings in itself (the Scala
+Native runtime, and the Scala.js library on Scala.js) are left out.
+
 ### Formatting
 
 `scalino fmt` is scalafmt. scalafmt is published for Scala Native, so scalino

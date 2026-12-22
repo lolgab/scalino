@@ -558,6 +558,13 @@ jobs:
         shell: bash
         run: ./tests/test-deps/run.sh dist/scalino
 
+      - name: Smoke test -- deps tree
+        if: matrix.test == 'js'
+        # `scalino deps tree` / `deps why`: evictions, --test, --duplicates, --json, Scala.js,
+        # dependsOn modules, --offline. See tests/deps/run.sh. Reads POMs from Maven Central.
+        shell: bash
+        run: ./tests/deps/run.sh dist/scalino
+
       - name: Smoke test -- coverage
         if: matrix.test == 'js'
         # `test --coverage` / `run --coverage`: what is measured, incremental statement maps, every
