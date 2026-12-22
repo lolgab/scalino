@@ -1,0 +1,66 @@
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/MonitorTable.scala b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/MonitorTable.scala
+index 1e180d2..f9be7e3 100644
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/MonitorTable.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/MonitorTable.scala
+@@ -49,8 +49,21 @@ private[monitor] object MonitorTable {
+     table.asInstanceOf[ObjectArray].atRawUnsafe(index)
+   }
+ 
++  // Lookups take no lock: a monitor is published with a release store, read
++  // with an acquire load
+   @alwaysinline private def head(bucket: RawPtr): ObjectMonitor =
+-    loadObject(bucket).asInstanceOf[ObjectMonitor]
++    castRawPtrToObject(atomic_load_intptr(bucket, memory_order_acquire))
++      .asInstanceOf[ObjectMonitor]
++
++  @alwaysinline private def setHead(
++      bucket: RawPtr,
++      monitor: ObjectMonitor
++  ): Unit =
++    atomic_store_intptr(
++      bucket,
++      castObjectToRawPtr(monitor),
++      memory_order_release
++    )
+ 
+   /** The monitor of `obj`, whose lock word was read as inflated. Null when it
+    *  was deflated since: the lock word has to be read again.
+@@ -150,10 +163,7 @@ private[monitor] object MonitorTable {
+     val bucket = bucketPtr(buckets, monitor.hash)
+     val removed = purgeBucketLocked(bucket)
+     monitor.tableNext = head(bucket)
+-    // Readers take no lock: the monitor has to be initialized before they
+-    // can reach it.
+-    atomic_thread_fence(memory_order_seq_cst)
+-    storeObject(bucket, monitor)
++    setHead(bucket, monitor)
+     count = count - removed + 1
+   }
+ 
+@@ -169,7 +179,7 @@ private[monitor] object MonitorTable {
+       current = current.tableNext
+     }
+     if (current != null) {
+-      if (prev == null) storeObject(bucket, monitor.tableNext)
++      if (prev == null) setHead(bucket, monitor.tableNext)
+       else prev.tableNext = monitor.tableNext
+       count -= 1
+       deflations += 1
+@@ -187,7 +197,7 @@ private[monitor] object MonitorTable {
+     while (monitor != null) {
+       val next = monitor.tableNext
+       if (monitor.isDead) {
+-        if (prev == null) storeObject(bucket, next)
++        if (prev == null) setHead(bucket, next)
+         else prev.tableNext = next
+         removed += 1
+       } else prev = monitor
+@@ -219,7 +229,7 @@ private[monitor] object MonitorTable {
+         val next = monitor.tableNext
+         val bucket = bucketPtr(to, monitor.hash)
+         monitor.tableNext = head(bucket)
+-        storeObject(bucket, monitor)
++        setHead(bucket, monitor)
+         monitor = next
+       }
+       i += 1
