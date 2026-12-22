@@ -7,14 +7,16 @@
 //
 // lint: compiles the main and test sources together (like `scalino test`, with the test dependencies
 // on the class path) into a directory of its own, so the normal build's incremental state is never
-// touched, and always in full: a warning is only reported while its file is being compiled. The
-// options are `-Wall -deprecation -feature`, then the project's own `//> using options`, then
-// `//> using lint.options`, so a project can add checks (`-Wsafe-init`) or silence some
-// (`-Wconf:msg=...:s`); `@nowarn` works as usual. Any warning makes the command fail.
+// touched; incrementally, with the warnings of the files it doesn't compile again kept from before
+// (see "incremental lint" below). The options are the project's own `//> using options`, then
+// `-Wall -deprecation -feature`, then `//> using lint.options`, so a project can add checks
+// (`-Wsafe-init`) or silence some (`-Wconf:msg=...:s`); `@nowarn` works as usual. Any warning makes
+// the command fail, unless `--max-warnings <n>` (or `//> using lint.maxWarnings <n>`) allows that
+// many or `--warn-only` any number. `setup-ide` gives the editor the same options.
 //
-// lint --fix: the same compile with `-rewrite`, which today removes unused imports; then a second
-// compile reports what is left. The compiler only writes the rewritten files when the compile has no
-// errors.
+// lint --fix: a full compile with `-rewrite`, which today removes unused imports, in a directory of
+// its own; then the lint compile reports what is left. The compiler only writes the rewritten files
+// when the compile has no errors.
 //
 // migrate: Scala 2 code, or code written for an older Scala 3, to the current version, with the
 // compiler's migration rewrites. First `-source:<version>-migration -rewrite`, which applies every
@@ -33,26 +35,35 @@ object Lint:
 
   val DefaultOptions: List[String] = List("-Wall", "-deprecation", "-feature")
 
-  def isKnownDirective(key: String): Boolean =
-    Set("lint.options", "lint.option", "lint.scalacOptions", "lint.scalacOption")(key)
+  private val OptionKeys = Set("options", "option", "scalacOptions", "scalacOption")
 
-  private val lintOptionsRe = """//>\s*using\s+lint\.(?:options|option|scalacOptions|scalacOption)\b(.*)$""".r
+  def isKnownDirective(key: String): Boolean =
+    key.startsWith("lint.") && (OptionKeys(key.stripPrefix("lint.")) || key == "lint.maxWarnings")
+
+  private val lintRe = """//>\s*using\s+lint\.(\w+)\b(.*)$""".r
   private val quotedRe = """"([^"]*)"""".r
 
-  /** The values of `//> using lint.options ...` in `sources`. */
-  def directiveOptions(sources: List[Path]): List[String] =
+  /** The values of `//> using lint.<key> ...` lines in `sources`, for any of `keys`. */
+  private def directiveValues(sources: List[Path], keys: Set[String]): List[String] =
     for
       src <- sources
       raw <- readFile(src).linesIterator.toList
       line = raw.trim
       if line.startsWith("//>")
-      m <- lintOptionsRe.findFirstMatchIn(line).toList
+      m <- lintRe.findFirstMatchIn(line).toList
+      if keys(m.group(1))
       v <- {
-        val rest = m.group(1)
+        val rest = m.group(2)
         val quoted = quotedRe.findAllMatchIn(rest).map(_.group(1)).toList
         if quoted.nonEmpty then quoted else rest.trim.split("""\s+""").toList.filter(_.nonEmpty)
       }
     yield v
+
+  /** The values of `//> using lint.options ...` in `sources`. */
+  def directiveOptions(sources: List[Path]): List[String] = directiveValues(sources, OptionKeys)
+
+  private def parseMax(what: String, v: String): Int =
+    v.toIntOption.filter(_ >= 0).getOrElse(die(s"$what $v: expected a number of warnings, 0 or more"))
 
   /** What one compile of the project needs. `sources` as given (scripts unwrapped), `compiled` what
    *  dotc gets (scripts wrapped). */
@@ -92,7 +103,82 @@ object Lint:
   /** A full compile of `p` with `options`; the compiler's output. */
   private def compile(p: Project, dir: String, options: List[String], show: Boolean, daemon: Boolean = true): String =
     compileToClasses(p.compiled, classesDir(dir, p.js), p.cc, options, incremental = false, js = p.js, daemon = daemon,
-      showDiagnostics = show)
+      showDiagnostics = show).output
+
+  // ---- incremental lint -------------------------------------------------------------------------
+  //
+  // A warning is only reported while its file is being compiled, so an incremental lint keeps the
+  // warnings of every file from the compile that last compiled it (`<classes dir>.warnings`) and
+  // shows those of the files it doesn't compile this time. Which files are compiled is
+  // compileToClasses's own choice, the one every incremental build makes: the files that changed, and
+  // every file that mentions a name one of them declares, transitively; a different class path,
+  // compiler or option set compiles everything. A file's warnings only depend on its text and on the
+  // definitions it reaches, and those are reached through a chain of mentions, so a file whose
+  // warnings could change is compiled again (an edit in A that leaves an import in B unused: B
+  // mentions what it imports from A). This makes the cached warnings exactly as fresh as an
+  // incremental build's classes. The cache is checked against the sources: a file that wasn't
+  // compiled but has no entry for its current text throws both away and compiles everything.
+
+  private val FileMark = "\u0001"
+
+  private def abs(p: Path): String = p.toAbsolutePath.normalize.toString
+
+  private def loadWarnings(f: Path): Option[Map[String, (String, List[String])]] =
+    try
+      if !Files.isRegularFile(f) then None
+      else
+        val entries = mutable.LinkedHashMap.empty[String, (String, List[String])]
+        var current: Option[(String, String)] = None
+        val lines = mutable.ListBuffer.empty[String]
+        def flush(): Unit = current.foreach { (path, hash) => entries(path) = (hash, lines.toList) }
+        for l <- readFile(f).split("\n", -1) do
+          if l.startsWith(FileMark) then
+            flush()
+            lines.clear()
+            val parts = l.drop(1).split("\t", -1)
+            current = Some(parts(0) -> parts(1))
+          else if current.isDefined && l.nonEmpty then lines += l.drop(1)
+        flush()
+        Some(entries.toMap)
+    catch case _: java.io.IOException | _: IndexOutOfBoundsException => None
+
+  private def saveWarnings(f: Path, entries: List[(String, String, List[String])]): Unit =
+    val b = new StringBuilder
+    for (path, hash, lines) <- entries do
+      b ++= s"$FileMark$path\t$hash\n"
+      // every line of a block gets a leading space, so an empty one survives
+      lines.foreach(l => b ++= " " ++= l += '\n')
+    Files.createDirectories(f.getParent)
+    Files.write(f, b.toString.getBytes("UTF-8"))
+
+  /** Compiles `p` with `options` into the lint directory, incrementally unless `full`; the warnings
+   *  of every source (those of the files it compiled, the cached ones of the rest) in the compiler's
+   *  output format. */
+  private def lintCompile(p: Project, options: List[String], full: Boolean): String =
+    val dir = classesDir("lint-classes", p.js)
+    val cacheFile = dir.resolveSibling(dir.getFileName.toString + ".warnings")
+    val cache = if full then None else loadWarnings(cacheFile)
+    if cache.isEmpty then deleteRecursively(dir)
+    val result = compileToClasses(p.compiled, dir, p.cc, options, incremental = true, js = p.js, showDiagnostics = false)
+    // compiled, as their sources (a script's wrapper is compiled for it)
+    val sourceOf = p.compiled.zip(p.sources).toMap
+    val compiled = result.compiled.map(c => abs(sourceOf.getOrElse(c, c))).toSet
+    val hashes = p.sources.map(s => abs(s) -> hashKey(readFile(s)))
+    val stale = hashes.exists((path, hash) => !compiled(path) && !cache.flatMap(_.get(path)).exists(_._1 == hash))
+    val known = hashes.toMap
+    if stale && !full then lintCompile(p, options, full = true)
+    else
+      val fresh = mutable.LinkedHashMap.empty[String, List[String]]
+      val other = mutable.ListBuffer.empty[String]
+      for (path, lines) <- Diagnostics.blocks(result.output) do
+        path.map(pa => abs(Paths.get(pa))).filter(known.contains) match
+          case Some(pa) if compiled(pa) => fresh(pa) = fresh.getOrElse(pa, Nil) ++ lines
+          case _ => other ++= lines
+      val entries = hashes.map { (path, hash) =>
+        (path, hash, if compiled(path) then fresh.getOrElse(path, Nil) else cache.fold(Nil)(_(path)._2))
+      }
+      saveWarnings(cacheFile, entries)
+      (entries.flatMap(_._3) ++ other).mkString("\n")
 
   // ---- rewrites ---------------------------------------------------------------------------------
 
@@ -179,8 +265,9 @@ object Lint:
         val msg = f.message.mkString("\n").replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
         println(s"::${if f.isWarning then "warning" else "error"} file=$file,line=${f.line},col=${f.col}::$msg")
 
-  /** Prints the diagnostics of `output` and a summary; whether there were none. */
-  private def report(output: String, p: Project, fixed: Boolean): Boolean =
+  /** Prints the diagnostics of `output` and a summary; whether there were at most `max` warnings
+   *  (and no errors: a compile with errors never gets here). */
+  private def report(output: String, p: Project, fixed: Boolean, max: Int): Boolean =
     Diagnostics.render(output).filterNot(_.startsWith("[patched file")).foreach(System.err.println)
     val found = Diagnostics.parse(output).filter(_.isWarning)
     annotate(found)
@@ -194,9 +281,14 @@ object Lint:
       val hints =
         (if fixable > 0 && !fixed then List(s"$fixable can be fixed with `scalino lint --fix`") else Nil) ++
         (if migratable > 0 then List(s"$migratable with `scalino migrate`") else Nil)
-      System.err.println(Color.warn(s"${plural(found.size, "warning")} in ${plural(files, "file")}") +
+      val limit =
+        if max == Int.MaxValue || max == 0 then ""
+        else if found.size > max then s", more than the $max allowed"
+        else s", $max allowed"
+      val summary = s"${plural(found.size, "warning")} in ${plural(files, "file")}$limit"
+      System.err.println((if found.size > max then Color.warn(summary) else summary) +
         (if hints.isEmpty then "" else s" (${hints.mkString(", ")})"))
-      false
+      found.size <= max
 
   // ---- commands ---------------------------------------------------------------------------------
 
@@ -207,19 +299,35 @@ object Lint:
     (before.filterNot(flags.contains), flags.filter(before.contains).toSet)
 
   def handleLint(args: Array[String]): Unit =
-    val (rest, flags) = ownFlags(args, "--fix")
+    // `--max-warnings <n>` takes a value: taken out before the build options are parsed
+    var maxFlag = Option.empty[Int]
+    val withoutMax = mutable.ListBuffer.empty[String]
+    var i = 0
+    while i < args.length do
+      args(i) match
+        case "--max-warnings" if i + 1 < args.length => maxFlag = Some(parseMax("--max-warnings", args(i + 1))); i += 1
+        case "--max-warnings" => die("--max-warnings: missing value")
+        case a if a.startsWith("--max-warnings=") => maxFlag = Some(parseMax("--max-warnings", a.stripPrefix("--max-warnings=")))
+        case a => withoutMax += a
+      i += 1
+    val (rest, flags) = ownFlags(withoutMax.toArray, "--fix", "--warn-only")
+    if flags("--warn-only") && maxFlag.isDefined then die("--warn-only and --max-warnings: give one")
     val o = defaultToCwd(parseRunOpts(rest))
     if o.watch then die("lint: --watch is not supported")
     val ok =
       try
         val p = project(o)
         val options = p.options ++ DefaultOptions ++ directiveOptions(p.sources)
+        val max =
+          if flags("--warn-only") then Int.MaxValue
+          else maxFlag.orElse(directiveValues(p.sources, Set("maxWarnings")).lastOption.map(parseMax("//> using lint.maxWarnings", _))).getOrElse(0)
         if flags("--fix") then
           val before = snapshot(p)
-          rewriting(p)(compile(p, "lint-classes", options :+ "-rewrite", show = false))
+          // its own directory: -rewrite would make the incremental lint directory start over
+          rewriting(p)(compile(p, "lint-fix-classes", options :+ "-rewrite", show = false))
           val changed = printChanges(p, before, "Fixed")
           if changed.isEmpty then System.err.println(Color.gray("Nothing to fix automatically"))
-        report(compile(p, "lint-classes", options, show = false), p, flags("--fix"))
+        report(lintCompile(p, options, full = o.noIncremental), p, flags("--fix"), max)
       catch case BuildFailed(msg) => exitBuildFailure(msg)
     sys.exit(if ok then 0 else 1)
 

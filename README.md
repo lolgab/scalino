@@ -459,11 +459,32 @@ To add a check or silence one for the whole project:
 ```
 
 and `@nowarn("msg=...")` for a single place. Your `//> using options` apply
-too, so `-Wall` there gives you the same warnings in the editor. Lint compiles
-into a directory of its own, so it doesn't throw away the incremental state
-of your normal build, but it always compiles everything: a warning is only
-reported while its file is compiled. Under GitHub Actions each warning also
-becomes an annotation on the pull request.
+too. Under GitHub Actions each warning also becomes an annotation on the pull
+request.
+
+Any warning fails the command. To get there step by step, allow some:
+
+```console
+$ scalino lint --max-warnings 5
+...
+3 warnings in 3 files, 5 allowed (2 can be fixed with `scalino lint --fix`)
+$ echo $?
+0
+```
+
+`//> using lint.maxWarnings 5` does the same from a source file, and
+`--warn-only` reports without ever failing.
+
+`scalino setup-ide` gives the editor the same options, so it shows these
+warnings as you type, and the compiler's fixes (removing an unused import)
+come up as quick fixes. `scalino compile` and `run` don't see them.
+
+Lint compiles into a directory of its own, so it doesn't throw away the
+incremental state of your normal build, and it is incremental itself: it
+compiles the files that changed and every file that uses something they
+define, and shows the warnings it found last time for the rest. On an 80-file
+project a second run with nothing changed takes half a second instead of 30.
+`--no-incremental` compiles everything.
 
 There is no scalafix: it runs on the JVM only, and its rules load classes at
 run time, which a native binary can't do.

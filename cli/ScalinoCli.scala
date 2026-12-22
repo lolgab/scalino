@@ -438,6 +438,23 @@ object ScalinoCli:
           case None => rest = rest.tail
       out.toList
 
+    /** `raw` cut into its diagnostics, each with its source path and its own lines; the other lines
+     *  (summaries left out) come with no path. */
+    def blocks(raw: String): List[(Option[String], List[String])] =
+      val out = scala.collection.mutable.ListBuffer.empty[(Option[String], List[String])]
+      var rest = raw.split("\n", -1).toList.map(_.stripSuffix("\r"))
+      while rest.nonEmpty do
+        val l = rest.head
+        parseHeader(l) match
+          case Some(h) =>
+            val (body, tail) = rest.tail.span(b => gutter(b) >= 0)
+            out += Some(h.path) -> (l :: body)
+            rest = tail
+          case None =>
+            if l.trim.nonEmpty && !isSummary(l) then out += None -> List(l)
+            rest = rest.tail
+      out.toList
+
     def render(raw: String): List[String] =
       val lines = raw.split("\n", -1).toList.map(_.stripSuffix("\r"))
       val out = scala.collection.mutable.ListBuffer.empty[String]
@@ -2391,6 +2408,10 @@ object ScalinoCli:
    *  `incremental = false` always recompiles fully (`--no-incremental`). `daemon`: compile through the
    *  warm `scalino-dotc --daemon` (cli/DotcDaemon.scala) unless it's turned off; false for one-off
    *  probe compiles, which would only start a daemon nobody reuses. */
+  /** What a `compileToClasses` did: the compiler's output (script paths unwrapped) and the sources it
+   *  compiled, a subset of those it was given (all of them on a full build). */
+  final case class Compiled(output: String, compiled: List[Path])
+
   def compileToClasses(
     sources: List[Path],
     classesDir: Path,
@@ -2404,7 +2425,7 @@ object ScalinoCli:
     // `scalino lint` prints the diagnostics itself: those of a failed compile unless `showErrors` is false too
     showDiagnostics: Boolean = true,
     showErrors: Boolean = true
-  ): String =
+  ): Compiled =
     val manifestPath = manifestPathFor(classesDir)
     val fingerprint = computeFingerprint(cc, extraOptions)
     val prev = if incremental then loadManifest(manifestPath) else None
@@ -2559,7 +2580,7 @@ object ScalinoCli:
     else
       Files.deleteIfExists(manifestPath)
       Files.deleteIfExists(upstreamSnapshotPathFor(classesDir))
-    output
+    Compiled(output, toCompile)
 
   /** A copy of `dir` in a temp directory, for SCALINO_DOTC_DAEMON=verify. */
   private def snapshotDir(dir: Path): Path =
@@ -4175,6 +4196,7 @@ object ScalinoCli:
        |  //> using options -flag1, -flag2
        |  //> using test.scalacOption -flag        (test scope only, in addition to `options` above)
        |  //> using lint.options -flag             (`scalino lint` only, after its own checks)
+       |  //> using lint.maxWarnings 10             (`scalino lint` fails only above 10 warnings)
        |  //> using jar ./lib/local.jar            (add a local jar straight to the classpath)
        |  //> using resourceDir ./resources        (dir on the classpath; combine with
        |                                             --embed-resources/nativeEmbedResources
@@ -4439,7 +4461,7 @@ object ScalinoCli:
          |  scalino outdated [dep...]              the dependencies that have a newer stable version
          |  scalino update [dep...]                move them to it
          |  scalino fmt [scalafmt options] [path...]  format the sources with scalafmt (the version in .scalafmt.conf)
-         |  scalino lint [sources...] [--fix] [options]  the compiler's warnings for the main and test sources; fails on any
+         |  scalino lint [sources...] [--fix] [--max-warnings <n>|--warn-only] [options]  the compiler's warnings for the main and test sources; fails on any
          |  scalino migrate [sources...] [--future] [options]  rewrite the sources for this Scala version
          |  scalino doctor                         check the installation and what it needs from this machine
          |  scalino upgrade [version]              install the latest scalino (or that version)
@@ -4625,7 +4647,7 @@ object ScalinoCli:
               |  scalino fmt src/Main.scala
               |""".stripMargin
       case "lint" =>
-        head("scalino lint [sources...] [--fix] [options]", "Compile the main and test sources with the compiler's checks, and fail on any warning.") +
+        head("scalino lint [sources...] [--fix] [--max-warnings <n> | --warn-only] [options]", "Compile the main and test sources with the compiler's checks, and fail on any warning.") +
           s"""|The checks are the Scala compiler's own: ${Lint.DefaultOptions.mkString(" ")}. That is unused imports,
               |private members, local definitions, parameters and pattern variables, discarded non-Unit
               |values, implausible patterns, `toString` in interpolations, @nowarn that silences nothing,
@@ -4635,13 +4657,21 @@ object ScalinoCli:
               |  //> using lint.options "-Wconf:msg=unused value:s"  silence those warnings
               |
               |`@nowarn("msg=...")` silences one place. The project's `//> using options` apply too.
-              |The compile goes to its own directory, so it never makes the next build start over.
+              |`scalino setup-ide` gives the editor the same checks, so it shows these warnings as you
+              |type, with the compiler's fixes (an unused import) as quick fixes.
+              |
+              |The compile goes to its own directory, so it never makes the next build start over, and
+              |it is incremental: the files that changed and those that use them are compiled again,
+              |the others' warnings are the ones they had (--no-incremental compiles everything).
               |Under GitHub Actions each warning is also printed as an annotation for the pull request.
               |
-              |  --fix    apply the fixes the compiler knows (it removes unused imports) and show them,
-              |           then report what is left
+              |  --fix                apply the fixes the compiler knows (it removes unused imports)
+              |                       and show them, then report what is left
+              |  --max-warnings <n>   fail only with more than n warnings
+              |                       (in a source file: //> using lint.maxWarnings <n>)
+              |  --warn-only          report the warnings and never fail on them
               |
-              |Exits with 1 when there are warnings or errors.
+              |Exits with 1 when there are errors or more warnings than allowed (none by default).
               |
               |""".stripMargin +
           opts(oDeps + oRepo + oScalac + oArgsFile + oVerbose + oQuiet + oColor + oOffline) + jsHeader
@@ -5605,7 +5635,7 @@ object ScalinoCli:
     "--formats --package-name --package-version " +
     "--organization --name --module-name --project-version --compute-version --url --license --vcs --description --developer " +
     "--version-scheme --publish-repository --gpg-key --gpg-option --secret-key --secret-key-password --signer --user --password " +
-    "--sources --doc --ivy2-home --m2 --m2-home --dummy --manual-release --test --break --lldb-command --batch --dap --fix --future -h --help --help-full"
+    "--sources --doc --ivy2-home --m2 --m2-home --dummy --manual-release --test --break --lldb-command --batch --dap --fix --future --max-warnings --warn-only -h --help --help-full"
 
   private def bashCompletion: String =
     s"""_scalino() {
@@ -5668,7 +5698,7 @@ object ScalinoCli:
        |    --js-header) return ;;
        |    --format|--formats) COMPREPLY=($$(compgen -W "binary tar deb rpm docker brew" -- "$$cur")); return ;;
        |    --coverage-report) COMPREPLY=($$(compgen -W "$completionCoverageFormats" -- "$$cur")); return ;;
-       |    --coverage-fail-under|--coverage-fail-under-branches|--coverage-fail-under-file) return ;;
+       |    --coverage-fail-under|--coverage-fail-under-branches|--coverage-fail-under-file|--max-warnings) return ;;
        |    --pkg-name|--pkg-version|--package-name|--package-version|--release-url) return ;;
        |    completions) COMPREPLY=($$(compgen -W "$completionCompletionsActions" -- "$$cur")); return ;;
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository| \\
@@ -5752,7 +5782,7 @@ object ScalinoCli:
        |    --js-header) return ;;
        |    --format|--formats) _values 'format' binary tar deb rpm docker brew; return ;;
        |    --coverage-report) _values -s , 'report format' $completionCoverageFormats; return ;;
-       |    --coverage-fail-under|--coverage-fail-under-branches|--coverage-fail-under-file) return ;;
+       |    --coverage-fail-under|--coverage-fail-under-branches|--coverage-fail-under-file|--max-warnings) return ;;
        |    --pkg-name|--pkg-version|--package-name|--package-version|--release-url) return ;;
        |    completions) _values 'shell' $completionCompletionsActions; return ;;
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository|\\

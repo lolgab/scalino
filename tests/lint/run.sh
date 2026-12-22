@@ -3,7 +3,9 @@
 # (build/07 first): lint reports the compiler's -Wall warnings for main and test sources and exits
 # with 1, @nowarn and `//> using lint.options "-Wconf:..."` silence warnings, a clean project exits
 # with 0, --fix removes unused imports (also in a script) and reports what is left, the normal build
-# is untouched by lint, GitHub annotations, and migrate rewrites Scala 2 code (through
+# is untouched by lint, GitHub annotations, --max-warnings/--warn-only/lint.maxWarnings, incremental
+# lint (cached warnings, and a change in one file that leaves an import in another unused), setup-ide
+# giving the editor the lint options, and migrate rewrites Scala 2 code (through
 # -source:3.0-migration) and stops on what it can't rewrite. Needs network (munit).
 #
 # Usage: tests/lint/run.sh [path-to-scalino]   (default: dist/scalino)
@@ -75,6 +77,34 @@ set +e; ann="$(GITHUB_ACTIONS=true GITHUB_WORKSPACE="$WORK" "$SCALINO" lint 2>/d
 expect "$ann" "::warning file=p/Main.scala,line=5,col=15::unused private member"
 echo "ok: annotations"
 
+# how many warnings fail
+sc lint --max-warnings 6
+[[ $code == 0 ]] || fail "--max-warnings 6 with 6: exit $code"
+expect "$out" "6 warnings in 2 files, 6 allowed"
+sc lint --max-warnings=5
+[[ $code == 1 ]] || fail "--max-warnings 5 with 6: exit $code"
+expect "$out" "more than the 5 allowed"
+sc lint --warn-only
+[[ $code == 0 ]] || fail "--warn-only: exit $code"
+expect "$out" "6 warnings in 2 files"
+sc lint --max-warnings -1
+[[ $code != 0 ]] || fail "--max-warnings -1: exit 0"
+expect "$out" "expected a number of warnings"
+cp project.scala project.scala.orig
+echo '//> using lint.maxWarnings 10' >> project.scala
+sc lint
+[[ $code == 0 ]] || fail "lint.maxWarnings 10: exit $code: $out"
+reject "$out" "Unsupported directive"
+cp project.scala.orig project.scala
+echo "ok: max warnings"
+
+# setup-ide: the editor gets lint's options, the build doesn't
+"$SCALINO" setup-ide . >/dev/null
+grep -q '"-Wall"' .scalino-build/scalino-lsp.json || fail "setup-ide without -Wall: $(cat .scalino-build/scalino-lsp.json)"
+sc compile -v .
+reject "$out" "unused"
+echo "ok: setup-ide"
+
 cp Main.scala Main.scala.orig
 sc lint --fix
 [[ $code == 1 ]] || fail "lint --fix with warnings left: exit $code"
@@ -87,6 +117,33 @@ reject "$out" "[patched file"
 [[ "$(head -1 Main.scala)" == "import java.util.Random" ]] || fail "imports not rewritten: $(head -2 Main.scala)"
 grep -q 'scala.concurrent.Future' test/MainSuite.scala && fail "test import not removed"
 echo "ok: lint --fix"
+
+# incremental: nothing changed, the same warnings without compiling
+sc lint
+expect "$out" "3 warnings in 1 file"
+reject "$out" "Compiling"
+# a change in one file can leave an import in another unused: the other file is compiled again,
+# and a file nothing changed for keeps its warnings
+mkdir -p "$WORK/i" && cd "$WORK/i"
+printf 'class Box(val v: Int)\nobject Exts:\n  extension (b: Box) def double: Int = b.v * 2\n' > Box.scala
+printf 'import Exts.double\n\nobject B:\n  def main(args: Array[String]): Unit = println(Box(2).double + C.x)\n' > B.scala
+printf 'import scala.util.Random\n\nobject C:\n  val x = 1\n' > C.scala
+sc lint
+expect "$out" "./C.scala:1:19"
+expect "$out" "1 warning in 1 file"
+touch "$WORK/marker"
+printf 'class Box(val v: Int):\n  def double: Int = v * 2\nobject Exts:\n  extension (b: Box) def double: Int = b.v * 2\n' > Box.scala
+sc lint
+expect "$out" "./B.scala:1:13"
+expect "$out" "./C.scala:1:19"
+expect "$out" "3 warnings in 3 files"   # and Box's extension that is never selected
+[[ -z "$(find .scalino-build/_scratch/lint-classes/C.tasty -newer "$WORK/marker")" ]] || fail "C was compiled again"
+[[ -n "$(find .scalino-build/_scratch/lint-classes/B.tasty -newer "$WORK/marker")" ]] || fail "B was not compiled again"
+# a full compile agrees
+sc lint --no-incremental
+expect "$out" "3 warnings in 3 files"
+cd "$WORK/p"
+echo "ok: incremental"
 
 # lint.options: silence the rest, then there is nothing to report
 cat >> project.scala <<'SCALA'
