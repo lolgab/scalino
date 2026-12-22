@@ -531,9 +531,23 @@ which artifact depends on which. Test dependencies are not part of the binary
 and are left out (`deps sbom --test` adds them).
 
 `scalino deps lock` and `scalino package` run the same check when they are done,
-as a warning: they never fail because of it, and when the check can't be made
-(no network) they say so in one line. They use the downloaded database when
-there is one, and osv.dev otherwise. They don't check on CI (when `CI` is set),
+as a warning:
+
+```console
+$ scalino deps lock
+scalino: locking org.http4s::http4s-ember-server::0.23.34, org.http4s::http4s-dsl::0.23.34
+Wrote scalino.lock.json (32 artifacts in 1 dependency set(s))
+scalino: warning: 16 known vulnerabilities in the dependencies (1 critical, 11 high, 4 medium)
+  org.http4s::http4s-ember-core::0.23.34: GHSA-8h4c-x2wg-6xp8 (critical) and 11 more, fixed in 0.23.35
+  org.http4s::http4s-core::0.23.34: GHSA-3j86-pj9g-jchr (high) and 1 more, fixed in 0.23.35
+  org.http4s::http4s-ember-server::0.23.34: GHSA-fm4g-76c9-7w69 (high), fixed in 0.23.35
+  org.http4s::http4s-server::0.23.34: GHSA-crq5-92j2-j7wv (medium), fixed in 0.23.35
+  `scalino deps audit` for the details, `--no-audit` or `//> using audit.warn false` to not check here
+```
+
+They never fail because of it, and when the check can't be made (no network)
+they say so in one line. They use the downloaded database when there is one,
+and osv.dev otherwise, with a short timeout. They don't check on CI (when `CI` is set),
 where `deps audit` is the step to run; `SCALINO_AUDIT=1` turns it on there, and
 `--no-audit`, `SCALINO_AUDIT=0` or this line in a source file turn it off:
 

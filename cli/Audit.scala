@@ -525,8 +525,10 @@ object Audit:
       active: List[Finding], skipped: List[Finding], failing: List[Finding], paths: Map[String, List[String]],
       ignored: Map[String, String], unusedIgnores: List[String])
 
-  private def check(r: Request, noteAge: Boolean): Report =
+  /** `started`: told how many dependencies of which platform are about to be checked. */
+  private def check(r: Request, noteAge: Boolean, started: (Int, String) => Unit = (_, _) => ()): Report =
     val (cs, sets, platform) = components(r.o, r.test)
+    started(cs.size, platform)
     val ignored = ignoredInSources(r.o) ++ r.ignore.map(_ -> "")
     val findings =
       if r.offline then
@@ -616,10 +618,9 @@ object Audit:
       if rest.isEmpty && !test && db.isEmpty && !json && ignore.isEmpty then return
     val o = defaultToCwd(parseRunOpts(rest.toArray))
     val offline = db.nonEmpty || offlineMode
-    if !json then
-      val source = if offline then s"the offline OSV database in ${db.getOrElse(dbRoot)}" else "osv.dev (only each dependency's group:artifact:version is sent)"
-      System.err.println(Color.gray(s"Checking the dependencies against $source"))
-    val r = check(Request(o, test, db, offline, threshold, ignore, 60), noteAge = !json)
+    val source = if offline then s"the offline OSV database in ${db.getOrElse(dbRoot)}" else "osv.dev (only their group:artifact:version is sent)"
+    val r = check(Request(o, test, db, offline, threshold, ignore, 60), noteAge = !json, (n, platform) =>
+      if !json then System.err.println(Color.gray(s"Checking $n dependencies (${platformName(platform)}) against $source")))
     def isIgnored(f: Finding) = r.skipped.contains(f)
     def reasonOf(f: Finding) = (f.vuln.id :: f.vuln.aliases).flatMap(r.ignored.get).find(_.nonEmpty).getOrElse("")
     if json then
@@ -672,8 +673,7 @@ object Audit:
       for id <- r.unusedIgnores do
         System.err.println(Color.warn(s"scalino: warning: $id is ignored but no dependency has it any more"))
       println()
-      val n = r.components.size
-      val what = s"$n dependencies (${platformName(r.platform)})"
+      val what = s"${r.components.size} dependencies"
       if r.active.isEmpty then println(s"No known vulnerabilities in $what${if r.skipped.isEmpty then "" else s" (${r.skipped.size} ignored)"}")
       else
         val below = if r.failing.size < r.active.size then s"; ${r.active.size - r.failing.size} below --severity $threshold" else ""
@@ -702,7 +702,10 @@ object Audit:
   def warnAfter(o: RunOpts, flag: Boolean): Unit =
     try
       if warnEnabled(o, flag) then
-        val hasDb = Files.exists(dbRoot.resolve("index.tsv"))
+        val hasDb = Files.exists(dbRoot.resolve("index.tsv")) || {
+          // a directory of OSV .json files (a mirror) counts too
+          Files.isDirectory(dbRoot) && { val s = Files.list(dbRoot); try s.iterator.asScala.exists(_.toString.endsWith(".json")) finally s.close() }
+        }
         if offlineMode && !hasDb then
           System.err.println(Color.gray("Not checked for known vulnerabilities (offline, and no database: `scalino deps audit --update-db`)"))
         else
@@ -713,8 +716,9 @@ object Audit:
             for (c, fs) <- r.active.groupBy(_.component).toList.sortBy((c, fs) => (fs.map(f => -rank(f.vuln.severity)).min, c.gav)).take(5) do
               val worst = fs.maxBy(f => rank(f.vuln.severity))
               val fixed = fs.flatMap(f => fixedIn(f.vuln, f.matchedName)).distinct.sortWith(compareMaven(_, _) < 0)
-              System.err.println(s"  ${scalaName(c)}: ${fs.size} (worst ${worst.vuln.severity}, ${worst.vuln.id})" +
-                (if fixed.isEmpty then "" else s", fixed in ${fixed.head}"))
+              val sev = if worst.vuln.severity == "unknown" then "no severity" else worst.vuln.severity
+              System.err.println(s"  ${scalaName(c)}: ${worst.vuln.id} ($sev)" +
+                (if fs.size > 1 then s" and ${fs.size - 1} more" else "") + (if fixed.isEmpty then "" else s", fixed in ${fixed.head}"))
             System.err.println(Color.gray("  `scalino deps audit` for the details, `--no-audit` or `//> using audit.warn false` to not check here"))
     catch
       case Unavailable(msg) => System.err.println(Color.gray(s"Not checked for known vulnerabilities: $msg"))
