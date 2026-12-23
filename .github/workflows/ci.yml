@@ -575,6 +575,16 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then sudo apt-get install -y lldb; fi
           ./tests/debug/run.sh dist/scalino
 
+      - name: Smoke test -- sanitizers
+        if: matrix.test == 'escape'
+        # `--sanitize address|thread|undefined` find the bugs they should and nothing in clean programs
+        # (GC, threads, exceptions). See tests/sanitize/run.sh. apt.llvm.org packs clang's sanitizer
+        # runtimes apart from clang.
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo apt-get install -y libclang-rt-20-dev; fi
+          ./tests/sanitize/run.sh dist/scalino
+
       - name: Smoke test -- stack-allocated objects (escape analysis)
         if: matrix.test == 'escape'
         # Every release mode stack-allocates objects the escape analysis

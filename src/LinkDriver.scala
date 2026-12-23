@@ -38,6 +38,8 @@ object LinkDriver:
     gcStwSweep: Boolean = false,
     heapHistogram: Boolean = false,
     debugInfo: Boolean = false,
+    // address, thread or undefined: NativeConfig.sanitizer
+    sanitize: Option[String] = None,
     incrementalCompilation: Boolean = true,
     optimize: Boolean = true,
     linking: List[String] = Nil,
@@ -118,6 +120,7 @@ object LinkDriver:
       |  --[no-]incremental-compilation  default: on
       |  --no-opt                      disable the optimizer
       |  --embed-resources   --gc-stw-sweep   --heap-histogram   --debug-info   --long-running
+      |  --sanitize <address|thread|undefined>   build with a clang sanitizer
       |  --linking <opt>  --compile <opt>  --c-compile <opt>  --cpp-compile <opt>  --prune <name>   (repeatable)
       |  -h, --help                    print this help
       |""".stripMargin
@@ -158,6 +161,7 @@ object LinkDriver:
         case "--gc-stw-sweep" => o = o.copy(gcStwSweep = true)
         case "--heap-histogram" => o = o.copy(heapHistogram = true)
         case "--debug-info" => o = o.copy(debugInfo = true)
+        case "--sanitize" => o = o.copy(sanitize = Some(v)); i += 1
         case "--incremental-compilation" => o = o.copy(incrementalCompilation = true)
         case "--no-incremental-compilation" => o = o.copy(incrementalCompilation = false)
         case "--no-opt" => o = o.copy(optimize = false)
@@ -170,6 +174,12 @@ object LinkDriver:
         case other => fail(s"unknown flag '$other'")
       i += 1
     o
+
+  def parseSanitizer(s: String): Sanitizer = s match
+    case "address" => Sanitizer.AddressSanitizer
+    case "thread" => Sanitizer.ThreadSanitizer
+    case "undefined" => Sanitizer.UndefinedBehaviourSanitizer
+    case other => throw new IllegalArgumentException(s"unknown sanitizer '$other': expected address, thread or undefined")
 
   def parseBuildTarget(s: String): BuildTarget = s match
     case "app" | "application" => BuildTarget.application
@@ -214,6 +224,7 @@ object LinkDriver:
     val gc = try opts.gc.map(GC.apply).getOrElse(GC.default) catch case e: IllegalArgumentException => die(e.getMessage)
     val lto = try opts.lto.map(LTO.apply).getOrElse(LTO.default) catch case e: IllegalArgumentException => die(e.getMessage)
     val target = try opts.target.map(parseBuildTarget).getOrElse(BuildTarget.default) catch case e: IllegalArgumentException => die(e.getMessage)
+    val sanitizer = try opts.sanitize.map(parseSanitizer) catch case e: IllegalArgumentException => die(e.getMessage)
 
     val config = Config.empty
       .withBaseDir(workDir)
@@ -240,6 +251,7 @@ object LinkDriver:
           .withEmbedResources(opts.embedResources)
           .withMultithreading(if opts.multithreading then Some(true) else None)
           .withGCStwSweep(opts.gcStwSweep)
+          .withSanitizer(sanitizer)
           // Opt-in (`--debug-info`): off by default.
           // The compiler records source paths relative to its working directory, the
           // project's, which is this one: the debug info then names the files there.

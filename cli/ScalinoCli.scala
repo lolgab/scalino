@@ -165,14 +165,24 @@ object ScalinoCli:
   /** `runInherited`, but scalino outlives a Ctrl+C until the child is gone (it may still be releasing a port
    *  or flushing a file). With `exitOnSignal`, scalino then exits with the child's code; otherwise the code
    *  is returned and the caller decides (the program run still reports coverage). */
-  def runInheritedOrSignal(cmd: List[String], cwd: Option[Path], extraEnv: Map[String, String], exitOnSignal: Boolean): Int =
+  def runInheritedOrSignal(cmd: List[String], cwd: Option[Path], extraEnv: Map[String, String], exitOnSignal: Boolean,
+      filterStderr: Boolean = false): Int =
     val pb = new JProcessBuilder(cmd.asJava)
     pb.inheritIO()
     cwd.foreach(p => pb.directory(p.toFile))
     extraEnv.foreach { case (k, v) => pb.environment().put(k, v) }
-    val (code, sig) = Signals.waitThrough(pb.start())
+    val (proc, pump) = startChild(pb, filterStderr)
+    val (code, sig) = Signals.waitThrough(proc)
+    pump.foreach(_.join(5000))
     if exitOnSignal && sig != 0 then sys.exit(if code != 0 then code else 128 + (if sig > 0 then sig else 15))
     code
+
+  /** Starts `pb`; with `filterStderr` (a `--sanitize` build) the child's stderr comes through
+   *  `Sanitize.pump`, which demangles the Scala Native symbols of the sanitizer's reports. */
+  def startChild(pb: JProcessBuilder, filterStderr: Boolean): (Process, Option[Thread]) =
+    if filterStderr then pb.redirectError(JProcessBuilder.Redirect.PIPE)
+    val proc = pb.start()
+    (proc, if filterStderr then Some(Sanitize.startPump(proc.getErrorStream, System.err)) else None)
 
   /** SIGINT/SIGTERM sent to scalino while it waits for a child. The handler only records the signal (all it
    *  may safely do). Under `run -w` it stays installed and the watch loop notices within 50ms and calls
@@ -267,7 +277,8 @@ object ScalinoCli:
     managedApp = None
 
   /** Starts `cmd` with inherited IO and returns at once, after stopping the previous run. */
-  def runManaged(cmd: List[String], env: Map[String, String] = Map.empty, onExit: Option[Int => Unit] = None): Int =
+  def runManaged(cmd: List[String], env: Map[String, String] = Map.empty, onExit: Option[Int => Unit] = None,
+      filterStderr: Boolean = false): Int =
     if !managedShutdownHook then
       managedShutdownHook = true
       // normal exits of scalino; a signal goes through `shutdownOnSignal` instead
@@ -281,7 +292,7 @@ object ScalinoCli:
     val pb = new JProcessBuilder(cmd.asJava)
     pb.inheritIO()
     env.foreach { case (k, v) => pb.environment().put(k, v) }
-    val proc = pb.start()
+    val (proc, _) = startChild(pb, filterStderr)
     managedApp = Some(proc)
     // `run -w --coverage`: report when the program ends, however it ends. Whoever stops it waits for
     // the report (`managedWatcher`) before going on.
@@ -313,8 +324,9 @@ object ScalinoCli:
     sys.exit(code)
 
   /** Runs the built program: to completion, or, under `-w`, in the background. */
-  def runProgram(cmd: List[String], watch: Boolean, env: Map[String, String] = Map.empty): Int =
-    if watch then runManaged(cmd, env) else runInheritedOrSignal(cmd, None, env, exitOnSignal = false)
+  def runProgram(cmd: List[String], watch: Boolean, env: Map[String, String] = Map.empty, filterStderr: Boolean = false): Int =
+    if watch then runManaged(cmd, env, filterStderr = filterStderr)
+    else runInheritedOrSignal(cmd, None, env, exitOnSignal = false, filterStderr = filterStderr)
 
   /** Copies `src` over `dst` as a copy-on-write clone where the filesystem has them (APFS, btrfs, XFS):
    *  the linked binary is kept twice, as the link output and as the hooked copy, and a clone stores
@@ -630,7 +642,9 @@ object ScalinoCli:
     // absolute directories of `//> using dependsOn`: upstream modules, see cli/Modules.scala
     dependsOn: List[String] = Nil,
     // `//> using jsEmitWasm true`: link to WebAssembly (scala-cli's name), see resolveJsOpts
-    jsEmitWasm: Option[Boolean] = None
+    jsEmitWasm: Option[Boolean] = None,
+    // `//> using nativeSanitize address`: see cli/Sanitize.scala
+    nativeSanitize: Option[String] = None
   )
 
   /** A path from a `//> using` line: relative to the declaring file, or, when nothing is there, to the
@@ -662,6 +676,7 @@ object ScalinoCli:
     "jsNoOpt", "jsCheckIr", "jsHeader", "jsEsVersionStr", "jsModuleSplitStyleStr", "jsSmallModuleForPackage", "jsAvoidClasses", "jsAvoidLetsAndConsts", "jsAllowBigIntsForLongs",
     "jsEmitWasm", "postLink", "runEnv", "dependsOn",
     "nativeEmbedResources", "nativeMultithreading", "nativeGcStwSweep", "nativeHeapHistogram", "nativeDebugInfo", "nativeOptimize",
+    "nativeSanitize",
     // `scalino package --format ...` metadata -- see cli/Packaging.scala
     "packageName", "packageVersion", "packageDescription", "packageMaintainer", "packageLicense",
     "packageHomepage", "packageDep", "packageDeps", "packageFile", "packageFiles",
@@ -756,6 +771,7 @@ object ScalinoCli:
     var nativeHeapHistogram = Option.empty[Boolean]
     var nativeDebugInfo = Option.empty[Boolean]
     var nativeOptimize = Option.empty[Boolean]
+    var nativeSanitize = Option.empty[String]
     var jars = List.empty[String]
     var testOptions = List.empty[String]
     var resourceDirs = List.empty[String]
@@ -861,6 +877,7 @@ object ScalinoCli:
         directiveBool(line, "nativeHeapHistogram").foreach(v => nativeHeapHistogram = Some(v))
         directiveBool(line, "nativeDebugInfo").foreach(v => nativeDebugInfo = Some(v))
         directiveBool(line, "nativeOptimize").foreach(v => nativeOptimize = Some(v))
+        directiveValues(line, "nativeSanitize").foreach(_.headOption.foreach(v => nativeSanitize = Some(Sanitize.checkDirective(v))))
         for (spelling, canonical) <- Packaging.DirectiveAliases do
           directiveValues(line, spelling).foreach(vs => pkg = pkg.updated(canonical, pkg.getOrElse(canonical, Nil) ++ vs))
     Directives(
@@ -872,7 +889,7 @@ object ScalinoCli:
       nativeTargetTriples, nativeSysroots, nativePkgConfig,
       platform, jsModuleKind, jsMode, jsSourceMaps, jsClients.distinct, shared.distinct,
       jsNoOpt, jsCheckIr, jsHeader, jsEsVersion, jsAvoidClasses, jsAvoidLetsAndConsts, jsAllowBigIntsForLongs, jsClientOut, jsModuleSplitStyle, jsSmallModulePackages.distinct,
-      postLink, runEnv, dependsOn.distinct, jsEmitWasm
+      postLink, runEnv, dependsOn.distinct, jsEmitWasm, nativeSanitize
     )
 
   /** scala-cli's dependency formats (only `org::name::version` is advertised in
@@ -2601,6 +2618,8 @@ object ScalinoCli:
     heapHistogram: Boolean = false,
     debugInfo: Boolean = false,
     optimize: Boolean = true,
+    // address, thread or undefined: see cli/Sanitize.scala
+    sanitize: Option[String] = None,
     linking: List[String] = Nil,
     compile: List[String] = Nil,
     cCompile: List[String] = Nil,
@@ -2629,6 +2648,11 @@ object ScalinoCli:
 
   def resolveNativeOpts(directives: Directives, o: RunOpts): NativeOpts =
     val triples = targetTriplesOf(directives, o)
+    o.cliSanitize.orElse(directives.nativeSanitize).foreach { s =>
+      // the sanitizer runtimes come with the host's clang, the cross sysroots have none
+      if triples.nonEmpty then fail(s"--sanitize $s builds for this machine, not for ${triples.mkString(", ")}")
+      if isWindows then fail("--sanitize isn't supported on Windows")
+    }
     // An explicit `--native-*` flag wins over the same setting's `//> using` directive (scala-cli's precedence).
     val pkgModules = (directives.nativePkgConfig ++ o.cliNativePkgConfig).distinct
     NativeOpts(
@@ -2650,10 +2674,13 @@ object ScalinoCli:
       // its static table would add ~7.5MB to every binary.
       heapHistogram = directives.nativeHeapHistogram.getOrElse(false) || o.cliNativeHeapHistogram,
       // Opt-in: source-level debug info (DWARF line/variable info) makes every
-      // binary noticeably bigger and slower to link, so it is only emitted on request.
-      debugInfo = o.cliNativeDebugInfo.orElse(directives.nativeDebugInfo).getOrElse(false),
+      // binary noticeably bigger and slower to link, so it is only emitted on request,
+      // or with --sanitize, whose reports then point at file:line.
+      debugInfo = o.cliNativeDebugInfo.orElse(directives.nativeDebugInfo)
+        .getOrElse(o.cliSanitize.orElse(directives.nativeSanitize).isDefined),
       // Default-on, same opt-out shape as multithreading above.
       optimize = o.cliNativeOptimize.orElse(directives.nativeOptimize).getOrElse(true),
+      sanitize = o.cliSanitize.orElse(directives.nativeSanitize),
       linking = directives.nativeLinking ++ o.cliNativeLinking ++ pkgConfig("--libs", pkgModules),
       compile = directives.nativeCompile ++ o.cliNativeCompile ++ pkgConfig("--cflags", pkgModules),
       cCompile = directives.nativeCCompile ++ o.cliNativeCCompile,
@@ -2898,6 +2925,7 @@ object ScalinoCli:
       (if nativeOpts.heapHistogram then List("--heap-histogram") else Nil) ++
       (if nativeOpts.debugInfo then List("--debug-info") else Nil) ++
       (if !nativeOpts.optimize then List("--no-opt") else Nil) ++
+      nativeOpts.sanitize.toList.flatMap(v => List("--sanitize", v)) ++
       nativeOpts.linking.flatMap(v => List("--linking", v)) ++
       nativeOpts.compile.flatMap(v => List("--compile", v)) ++
       nativeOpts.cCompile.flatMap(v => List("--c-compile", v)) ++
@@ -2906,7 +2934,11 @@ object ScalinoCli:
 
     val linkCmd = List(tool("scalino-linkdriver"), linkCp, linkDirArg, mainClasses.mkString(","), clang, clangpp, logLevel) ++ nativeFlags
     val linkExit = if longRunning then linkIncremental(linkCmd) else Progress.runTool(linkCmd, "Linking", extraEnv = linkerGcEnv)
-    if linkExit != 0 then fail(linkFailure(linkExit))
+    if linkExit != 0 then
+      // the usual cause: a distribution's clang without its sanitizer runtimes
+      if linkExit < 128 then
+        nativeOpts.sanitize.foreach(s => fail(s"${linkFailure(linkExit)} (if clang could not find libclang_rt.${Sanitize.runtimeName(s)}: --sanitize needs clang's sanitizer runtimes, ${Sanitize.runtimeHint})"))
+      fail(linkFailure(linkExit))
 
     def collect(mainClass: String, dir: Path, out: Path): Unit =
       val candidates = List(mainClass, mainClass.toLowerCase).flatMap(n => List(n, n + ".exe")).map(dir.resolve)
@@ -4055,6 +4087,29 @@ object ScalinoCli:
        |  --native-optimize[=true|false]  Scala Native's Interflow NIR optimizer pass
        |                                  (on by default; pass =false to skip it, e.g. for
        |                                  faster iterative builds or clearer debug binaries)
+       |  --sanitize <address|thread|undefined>  build with one of clang's sanitizers, and
+       |                             with debug info unless --native-debug-info=false
+       |                             (see "sanitizers" below)
+       |""".stripMargin
+
+  private def sanitizeNote: String =
+    """|`--sanitize` builds the program with one of clang's sanitizers. `run` and
+       |`test` print their reports with Scala names (`Main$.fill(Ptr, Int)`), and
+       |file:line from the debug info --sanitize turns on (--native-debug-info=false
+       |to leave it out).
+       |  address    out-of-bounds and use-after-free on memory from malloc, stackalloc
+       |             and C code, through `Ptr` or `@extern` calls. Not the GC heap: Scala
+       |             objects and arrays are bounds-checked already. Exits with 1.
+       |  thread     data races on fields and array elements between threads, in Scala
+       |             and C code. `@volatile`, atomics, `synchronized` and locks count as
+       |             synchronization. Exits with 66. Uses 10-50x the CPU time.
+       |  undefined  undefined behavior in the program's C code (signed overflow, bad
+       |             shifts, misaligned pointers...); Scala code has none to check.
+       |             Stops at the first error and exits with 1.
+       |The *SAN_OPTIONS environment variables still work (ASAN_OPTIONS, TSAN_OPTIONS,
+       |UBSAN_OPTIONS). Builds for this machine only, not on Windows, not with --js.
+       |  scalino run --sanitize address
+       |  scalino test --sanitize thread
        |""".stripMargin
 
   private def jsHeader: String =
@@ -4124,6 +4179,7 @@ object ScalinoCli:
        |  //> using nativeHeapHistogram true   (live-heap histogram GC debug dump; off by default, adds ~7.5MB to binary)
        |  //> using nativeDebugInfo true   (source-level debug info; off by default)
        |  //> using nativeOptimize false   (Interflow NIR optimizer; on by default)
+       |  //> using nativeSanitize address   (address|thread|undefined, see --sanitize)
        |  //> using jsClient ../client         (a Scala.js project, built to a browser script and embedded in this
        |                                             binary as resource /client/main.js; relative to this file, and
        |                                             not compiled into this project)
@@ -4371,6 +4427,7 @@ object ScalinoCli:
          |$benchNote
          |$coverageNote
          |$profileNote
+         |$sanitizeNote
          |$scriptsNote
          |$replNote
          |$setupIdeNote
@@ -4392,7 +4449,7 @@ object ScalinoCli:
         head("scalino run <sources...> [options] [-- <program args>]", "Compile and run.") +
           sourcesNote + "\n" + incrementalNote + "\n" +
           opts(oMain + common + oWatch + oInterpret + oCoverage + oProfile + oProgArgs) +
-          nativeHeader + nativeOpts + "\n" + jsHeader + "\n" + directivesBlock + "\n" + scriptsNote + "\n" + coverageNote + "\n" + profileNote
+          nativeHeader + nativeOpts + "\n" + jsHeader + "\n" + directivesBlock + "\n" + scriptsNote + "\n" + coverageNote + "\n" + profileNote + "\n" + sanitizeNote
       case "compile" =>
         head("scalino compile [options]", "Compile only, no link (see build output), the current directory by default.") +
           sourcesNote + "\n" + incrementalNote + "\n" +
@@ -4406,7 +4463,7 @@ object ScalinoCli:
         head("scalino test [options] [-- <framework args>]", "Compile and run tests in the current directory.") +
           sourcesNote + "\n" + incrementalNote + "\n" +
           opts(common + oWatch + oTestFw + oTestOnly + oCoverage + oProfile + oProgArgs) +
-          nativeHeader + nativeOpts + "\n" + directivesBlock + "\n" + testNote + "\n" + coverageNote + "\n" + profileNote
+          nativeHeader + nativeOpts + "\n" + directivesBlock + "\n" + testNote + "\n" + coverageNote + "\n" + profileNote + "\n" + sanitizeNote
       case "bench" =>
         head("scalino bench [options]", "Compile, link (release-fast or fullLinkJS) and run the benchmarks in the current directory.") +
           sourcesNote + "\n" + incrementalNote + "\n" +
@@ -4596,6 +4653,7 @@ object ScalinoCli:
     cliNativeHeapHistogram: Boolean = false,
     cliNativeDebugInfo: Option[Boolean] = None,
     cliNativeOptimize: Option[Boolean] = None,
+    cliSanitize: Option[String] = None,
     formats: List[String] = Nil,
     pkgName: Option[String] = None,
     pkgVersion: Option[String] = None,
@@ -4747,6 +4805,9 @@ object ScalinoCli:
         case f if Profile.isFlag(f) =>
           val (flags, used) = Profile.parseFlag(args, i, o.profile)
           o = o.copy(profile = flags); i += used
+        case f if Sanitize.isFlag(f) =>
+          val (v, used) = Sanitize.parseFlag(args, i)
+          o = o.copy(cliSanitize = Some(v)); i += used
         case f if f.startsWith("-") => unknownOption(f)
         case f => o = o.copy(sources = o.sources :+ Paths.get(f))
       i += 1
@@ -4817,19 +4878,20 @@ object ScalinoCli:
     val o = defaultToCwd(parseRunOpts(args))
     debugOptions.fold(o)(_(o))
 
-  def runMeasured(cmd: List[String], coverage: Option[Coverage.Config], o: RunOpts, env0: Map[String, String]): Int =
+  def runMeasured(cmd: List[String], coverage: Option[Coverage.Config], o: RunOpts, env0: Map[String, String],
+      filterStderr: Boolean = false): Int =
     val env = env0 ++ profileEnv(o)
     if o.profile.enabled then
-      if o.watch then runManaged(cmd, env, onExit = Some(_ => finishProfile(0, o)))
-      else finishProfile(runProgram(cmd, o.watch, env), o)
+      if o.watch then runManaged(cmd, env, onExit = Some(_ => finishProfile(0, o)), filterStderr = filterStderr)
+      else finishProfile(runProgram(cmd, o.watch, env, filterStderr), o)
     else if coverage.isDefined && o.watch then
       val only = Coverage.instrumentedSources
       runManaged(cmd, env, onExit = Some { _ =>
         try finishCoverage(coverage, 0, o, only)
         catch case e: BuildFailed => System.err.println(Color.error(s"scalino: coverage: ${e.getMessage}"))
         ()
-      })
-    else finishCoverage(coverage, runProgram(cmd, o.watch, env), o)
+      }, filterStderr = filterStderr)
+    else finishCoverage(coverage, runProgram(cmd, o.watch, env, filterStderr), o)
 
   /** Runs for every rebuild: re-parses directives (they may change under `-w`), resolves deps,
    *  detects the entry point, compiles and links, and for `run` executes the result. Throws
@@ -4853,6 +4915,9 @@ object ScalinoCli:
     jsPlatform = resolvePlatform(ownDirectives, o) == "js"
     jsRuntime = o.cliJsRuntime.getOrElse("node")
     checkProfile(o, mode)
+    if o.cliSanitize.isDefined then
+      if jsPlatform then fail("--sanitize: a Scala.js program runs on node, which has no clang sanitizers")
+      if o.interpret then fail("--sanitize: the interpreter (--interpret) runs no native code, drop one of the two")
     val coverage = startCoverage(o, expandedOrig, mode)
     // `//> using dependsOn`: upstream modules are compiled first, their classes go first on the class path
     val (directives, moduleCp) = Modules.prepare(ownDirectives, expandedOrig, if jsPlatform then "js" else "native", o)
@@ -4910,7 +4975,7 @@ object ScalinoCli:
           outForTriple = (mc, _) => targetPathFor(mc))
         programLauncher match
           case Some(launch) => launch(command(mainClass) ++ o.progArgs, runEnvOf(directives, o))
-          case None => runMeasured(command(mainClass) ++ o.progArgs, coverage, o, runEnvOf(directives, o))
+          case None => runMeasured(command(mainClass) ++ o.progArgs, coverage, o, runEnvOf(directives, o), filterStderr = hostOpts.sanitize.isDefined)
       case "package" if o.formats.nonEmpty && o.formats != List("binary") =>
         def binPathFor(mc: String): Path = Paths.get(".scalino-build").resolve(mc).resolve(hostBinName)
         def binPathForTriple(mc: String, t: String): Path = Paths.get(".scalino-build").resolve(mc).resolve(s"bin-$t")
@@ -5160,6 +5225,7 @@ object ScalinoCli:
       jsPlatform = resolvePlatform(ownDirectives, o) == "js"
       jsRuntime = o.cliJsRuntime.getOrElse("node")
       checkProfile(o, "test")
+      if o.cliSanitize.isDefined && jsPlatform then fail("--sanitize: Scala.js tests run on node, which has no clang sanitizers")
       val coverage = startCoverage(o, expanded, "test")
       // The root module's tests, with its upstream modules (main scope) on the class path.
       val (directives, moduleCp) = Modules.prepare(ownDirectives, expanded, if jsPlatform then "js" else "native", o)
@@ -5269,7 +5335,8 @@ object ScalinoCli:
         programLauncher match
           case Some(launch) => launch(cmd ++ o.progArgs, runEnvOf(directives, o))
           case None =>
-            val exit = runInherited(cmd ++ o.progArgs, extraEnv = runEnvOf(directives, o) ++ profileEnv(o))
+            val exit = runInheritedOrSignal(cmd ++ o.progArgs, None, runEnvOf(directives, o) ++ profileEnv(o), exitOnSignal = true,
+              filterStderr = testNativeOpts.sanitize.isDefined)
             finishProfile(finishCoverage(coverage, exit, o), o)
 
     if o.watch then
@@ -5459,7 +5526,7 @@ object ScalinoCli:
     "--color --test-framework --test-only --only --fail-on-regression --save --compare --time --warmup --samples --noise --list --coverage --coverage-report --coverage-dir --coverage-fail-under --coverage-fail-under-branches --coverage-fail-under-file --profile --profile-dir --profile-rate --no-incremental --no-daemon --offline --interpret --repl-init-script --repl-quit-after-init --native-mode --native-gc --native-lto " +
     "--native-target-triple --native-sysroot --native-clang --native-clangpp --native-linking --post-link --run-env --native-compile --native-c-compile " +
     "--native-cpp-compile --native-pkg-config --native-prune --native-target --embed-resources --native-multithreading " +
-    "--native-gc-stw-sweep --native-heap-histogram --native-debug-info --native-optimize " +
+    "--native-gc-stw-sweep --native-heap-histogram --native-debug-info --native-optimize --sanitize " +
     "--js --native --platform --js-mode --js-client-out --js-module-kind --js-emit-source-maps --js-no-opt --js-check-ir --js-header --js-es-version --js-module-split-style --js-small-module-for-package " +
     "--js-avoid-classes --js-avoid-lets-and-consts --js-allow-big-ints-for-longs --js-emit-wasm --js-runtime " +
     "--formats --package-name --package-version " +
@@ -5516,6 +5583,7 @@ object ScalinoCli:
        |    --native-mode) COMPREPLY=($$(compgen -W "debug release-fast release-size release-full" -- "$$cur")); return ;;
        |    --native-gc) COMPREPLY=($$(compgen -W "immix commix boehm none" -- "$$cur")); return ;;
        |    --native-lto) COMPREPLY=($$(compgen -W "none thin full" -- "$$cur")); return ;;
+       |    --sanitize) COMPREPLY=($$(compgen -W "address thread undefined" -- "$$cur")); return ;;
        |    --native-target) COMPREPLY=($$(compgen -W "app static dynamic" -- "$$cur")); return ;;
        |    --native-target-triple) COMPREPLY=($$(compgen -W "$completionTriples" -- "$$cur")); return ;;
        |    --js-module-kind) COMPREPLY=($$(compgen -W "$completionJsModuleKinds" -- "$$cur")); return ;;
@@ -5599,6 +5667,7 @@ object ScalinoCli:
        |    --native-mode) _values 'mode' debug release-fast release-size release-full; return ;;
        |    --native-gc) _values 'gc' immix commix boehm none; return ;;
        |    --native-lto) _values 'lto' none thin full; return ;;
+       |    --sanitize) _values 'sanitizer' address thread undefined; return ;;
        |    --native-target) _values 'target' app static dynamic; return ;;
        |    --native-target-triple) _values 'target triple' $completionTriples; return ;;
        |    --js-module-kind) _values 'module kind' $completionJsModuleKinds; return ;;
@@ -5663,6 +5732,7 @@ object ScalinoCli:
        |complete -c scalino -l native-mode -x -a "debug release-fast release-size release-full"
        |complete -c scalino -l native-gc -x -a "immix commix boehm none"
        |complete -c scalino -l native-lto -x -a "none thin full"
+       |complete -c scalino -l sanitize -x -a "address thread undefined"
        |complete -c scalino -l native-target -x -a "app static dynamic"
        |complete -c scalino -l native-target-triple -x -a "$completionTriples"
        |complete -c scalino -l js-module-kind -x -a "$completionJsModuleKinds"
