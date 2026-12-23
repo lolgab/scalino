@@ -122,6 +122,24 @@ jobs:
           path: ~/.ivy2/local/org.scala-native
           key: scalino-sn-published-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('patches/scala-native-*.patch', 'versions.env', 'build/01a-publish-scala-native.sh') }}
 
+      # What sbt and coursier download for the core build (sbt itself, Scala Native's build, the compiler
+      # jars). The sbt launcher ignores COURSIER_REPOSITORIES and goes straight to repo1.maven.org and
+      # repo.scala-sbt.org, which answer with 429s often enough to fail a run. Only this job downloads them:
+      # dotc and lsp get the coursier cache inside core's state tarball. Keyed per OS, not per arch, since
+      # the jars are the same; restore-keys keeps a near miss from starting empty. Not ~/.ivy2/local: that's
+      # what the build publishes, and the step above caches the part of it worth keeping.
+      - name: Cache sbt and coursier downloads
+        if: steps.core-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/Library/Caches/Coursier
+            ~/.sbt/boot
+            ~/.ivy2/cache
+          key: scalino-jvm-downloads-v1-${{ runner.os }}-${{ hashFiles('versions.env', 'patches/scala-native-*.patch') }}
+          restore-keys: scalino-jvm-downloads-v1-${{ runner.os }}-
+
       - name: Build toolchain (core)
         if: steps.core-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -174,7 +192,7 @@ jobs:
       # Compile dotc's (and the LSP's) sources with a released scalino-dotc instead of dotc on a
       # JVM (build/bootstrap-lib.sh). Pinned: a broken release can't break CI, bump it on purpose.
       SCALINO_BOOTSTRAP_DOTC: release
-      SCALINO_BOOTSTRAP_VERSION: v0.0.33
+      SCALINO_BOOTSTRAP_VERSION: v0.0.41
       GITHUB_TOKEN: ${{ github.token }}
     strategy:
       fail-fast: false
@@ -267,7 +285,7 @@ jobs:
       # Compile dotc's (and the LSP's) sources with a released scalino-dotc instead of dotc on a
       # JVM (build/bootstrap-lib.sh). Pinned: a broken release can't break CI, bump it on purpose.
       SCALINO_BOOTSTRAP_DOTC: release
-      SCALINO_BOOTSTRAP_VERSION: v0.0.33
+      SCALINO_BOOTSTRAP_VERSION: v0.0.41
       GITHUB_TOKEN: ${{ github.token }}
     strategy:
       fail-fast: false
