@@ -2632,7 +2632,8 @@ object ScalinoCli:
     // An explicit `--native-*` flag wins over the same setting's `//> using` directive (scala-cli's precedence).
     val pkgModules = (directives.nativePkgConfig ++ o.cliNativePkgConfig).distinct
     NativeOpts(
-      mode = o.cliNativeMode.orElse(directives.nativeMode),
+      // --profile: an unoptimized program's profile says little about the optimized one
+      mode = o.cliNativeMode.orElse(directives.nativeMode).orElse(Option.when(o.profile.enabled)("release-fast")),
       gc = o.cliNativeGc.orElse(directives.nativeGc),
       lto = o.cliNativeLto.orElse(directives.nativeLto),
       clang = o.cliNativeClang.orElse(directives.nativeClang),
@@ -3847,6 +3848,34 @@ object ScalinoCli:
        |  --coverage-fail-under-file <pct>       fail when any file's statement coverage is lower
        |""".stripMargin
 
+  private def oProfile: String =
+    s"""|  --profile                  run with the sampling profiler and write a flamegraph
+       |                             (`run` and `test`, Scala Native; see "profile" below)
+       |  --profile=alloc            sample allocations instead of CPU time
+       |  --profile-dir <dir>        where the flamegraph goes (default: profile)
+       |  --profile-rate <hz>        CPU samples per second of each thread's CPU time
+       |                             (default 100)
+       |""".stripMargin
+
+  private def profileNote: String =
+    s"""|profile:
+       |  `--profile` runs the program with Scala Native's sampling profiler on: 100
+       |  times a second of each thread's CPU time, its stack is recorded. When the
+       |  program exits, scalino prints the hottest functions and writes
+       |  profile/cpu.html (a flamegraph to open in a browser), cpu.speedscope.json
+       |  (https://www.speedscope.app) and cpu.folded (flamegraph.pl, inferno).
+       |  `--profile=alloc` records where memory is allocated instead, sampled about
+       |  every 512 KiB. Builds in release-fast unless --native-mode says otherwise.
+       |  The profile is written at exit: System.exit, the end of main, or Ctrl+C;
+       |  not when the program is killed. Not on Windows, Cosmopolitan or Scala.js.
+       |  A short run gives few samples: raise the rate with `--profile-rate 1000`.
+       |  With --native-debug-info, functions and the hottest lines get file and line
+       |  numbers (from llvm-symbolizer, atos or addr2line).
+       |
+       |  scalino run . --profile
+       |  scalino test --profile=alloc --test-only MySuite
+       |""".stripMargin
+
   private def coverageNote: String =
     s"""|`--coverage` compiles the program with the Scala 3 compiler's own coverage
        |instrumentation (`-coverage-out`, scoverage's data format), runs it, and
@@ -4267,6 +4296,7 @@ object ScalinoCli:
          |  scalino publish          publish the library to Maven Central
          |  scalino publish-local    publish the library to ~/.ivy2/local
          |  scalino coverage         reports from the last `--coverage` run
+         |  scalino profile          the flamegraph from the last `--profile` run, or from a file
          |  scalino setup-ide        set the project up for the editor (scalino-lsp)
          |
          |${Color.bold("toolchain:", out)}
@@ -4316,6 +4346,7 @@ object ScalinoCli:
          |  scalino clean                         delete the .scalino-build directory
          |  scalino daemon [status|stop [all]]    list or stop the background compilers (see --no-daemon)
          |  scalino coverage [options]             coverage reports from the last `test --coverage` / `run --coverage`
+         |  scalino profile [file] [options]       profile reports from the last `--profile` run, or from a SCALANATIVE_PROFILE file
          |  scalino init [dir] [-t <template>]     the files of a new project (templates: ${Init.templates.map(_.name).mkString(", ")})
          |  scalino add <dep>... [--test]          add `//> using dep` lines, at the latest stable version when none is given
          |  scalino remove <dep>...                remove them
@@ -4332,20 +4363,21 @@ object ScalinoCli:
          |$sourcesNote
          |$incrementalNote
          |${Color.bold("options:", out)}
-         |$oMain$oDeps$oRepo$oScala$oScalac$oWatch$oInterpret$oArgsFile$oOut$oVerbose$oQuiet$oColor$oTestFw$oTestOnly$oCoverage$oBench$oNoInc$oOffline$oProgArgs$oRepl
+         |$oMain$oDeps$oRepo$oScala$oScalac$oWatch$oInterpret$oArgsFile$oOut$oVerbose$oQuiet$oColor$oTestFw$oTestOnly$oCoverage$oBench$oProfile$oNoInc$oOffline$oProgArgs$oRepl
          |$nativeHeader$nativeOpts
          |$directivesBlock
          |$lockNote
          |$testNote
          |$benchNote
          |$coverageNote
+         |$profileNote
          |$scriptsNote
          |$replNote
          |$setupIdeNote
          |$completionsNote""".stripMargin, out))
 
   val HelpCommands: Set[String] =
-    Set("run", "compile", "package", "test", "bench", "debug", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version", "fmt")
+    Set("run", "compile", "package", "test", "bench", "debug", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version", "fmt")
 
   /** `scalino <command> --help`: usage plus only the options/notes that apply to
    *  that command. */
@@ -4359,8 +4391,8 @@ object ScalinoCli:
       case "run" =>
         head("scalino run <sources...> [options] [-- <program args>]", "Compile and run.") +
           sourcesNote + "\n" + incrementalNote + "\n" +
-          opts(oMain + common + oWatch + oInterpret + oCoverage + oProgArgs) +
-          nativeHeader + nativeOpts + "\n" + jsHeader + "\n" + directivesBlock + "\n" + scriptsNote + "\n" + coverageNote
+          opts(oMain + common + oWatch + oInterpret + oCoverage + oProfile + oProgArgs) +
+          nativeHeader + nativeOpts + "\n" + jsHeader + "\n" + directivesBlock + "\n" + scriptsNote + "\n" + coverageNote + "\n" + profileNote
       case "compile" =>
         head("scalino compile [options]", "Compile only, no link (see build output), the current directory by default.") +
           sourcesNote + "\n" + incrementalNote + "\n" +
@@ -4373,8 +4405,8 @@ object ScalinoCli:
       case "test" =>
         head("scalino test [options] [-- <framework args>]", "Compile and run tests in the current directory.") +
           sourcesNote + "\n" + incrementalNote + "\n" +
-          opts(common + oWatch + oTestFw + oTestOnly + oCoverage + oProgArgs) +
-          nativeHeader + nativeOpts + "\n" + directivesBlock + "\n" + testNote + "\n" + coverageNote
+          opts(common + oWatch + oTestFw + oTestOnly + oCoverage + oProfile + oProgArgs) +
+          nativeHeader + nativeOpts + "\n" + directivesBlock + "\n" + testNote + "\n" + coverageNote + "\n" + profileNote
       case "bench" =>
         head("scalino bench [options]", "Compile, link (release-fast or fullLinkJS) and run the benchmarks in the current directory.") +
           sourcesNote + "\n" + incrementalNote + "\n" +
@@ -4444,6 +4476,9 @@ object ScalinoCli:
       case "coverage" =>
         head("scalino coverage [report] [options]", "Print and write coverage reports from the last instrumented run, without building or running.") +
           opts(oCoverage.linesIterator.drop(2).mkString("", "\n", "\n") + oQuiet) + coverageNote
+      case "profile" =>
+        head("scalino profile [file] [options]", "Print and write the profile reports again: from the last `--profile` run, or from the file a program wrote with SCALANATIVE_PROFILE set.") +
+          opts(oProfile.linesIterator.slice(3, 4).mkString("", "\n", "\n") + oQuiet) + profileNote
       case "init" =>
         head("scalino init [dir] [-t <template>] [-y]", "Write the files of a new project, here or in a new directory.") +
           s"""|On a terminal it asks which template; -t names one, and -y takes the first.
@@ -4583,7 +4618,8 @@ object ScalinoCli:
     cliJsRuntime: Option[String] = None,
     cliPostLink: List[String] = Nil,
     cliRunEnv: List[String] = Nil,
-    coverage: Coverage.Flags = Coverage.Flags()
+    coverage: Coverage.Flags = Coverage.Flags(),
+    profile: Profile.Flags = Profile.Flags()
   ):
     // scala-cli-style: -v shows the full build-tool debug trace (clang/linker invocations,
     // NativeConfig dumps), the default ("info") progress lines, -q only warnings/errors. -v wins.
@@ -4708,6 +4744,9 @@ object ScalinoCli:
         case f if Coverage.isFlag(f) =>
           val (flags, used) = Coverage.parseFlag(args, i, o.coverage)
           o = o.copy(coverage = flags); i += used
+        case f if Profile.isFlag(f) =>
+          val (flags, used) = Profile.parseFlag(args, i, o.profile)
+          o = o.copy(profile = flags); i += used
         case f if f.startsWith("-") => unknownOption(f)
         case f => o = o.copy(sources = o.sources :+ Paths.get(f))
       i += 1
@@ -4740,6 +4779,32 @@ object ScalinoCli:
         val ok = Coverage.report(cfg, Some(only), o.quiet)
         if exit != 0 then exit else if ok then 0 else 1
 
+  /** `--profile` (cli/Profile.scala): checks it applies to this build. */
+  def checkProfile(o: RunOpts, mode: String): Unit =
+    if o.profile.enabled then
+      if mode != "run" && mode != "test" then fail(s"--profile: only `run` and `test` profile a program, not `$mode`")
+      if o.interpret then fail("--profile: the interpreter (--interpret) isn't profiled, drop one of the two")
+      if o.coverage.enabled then fail("--profile: coverage instrumentation would be in the profile, drop --coverage")
+      if jsPlatform then fail("--profile: only Scala Native programs can be profiled; for Scala.js, run node with --cpu-prof")
+      if isWindows then fail("--profile: not supported on Windows yet")
+
+  /** iOS and Apple's other devices: the runtime has no profiler there (it needs to suspend threads). */
+  def checkProfileTargets(o: RunOpts, triples: List[String]): Unit =
+    val devices = List("-apple-ios", "-apple-tvos", "-apple-watchos")
+    if o.profile.enabled then
+      triples.find(t => devices.exists(t.contains)).foreach(t => fail(s"--profile: $t programs can't be profiled"))
+
+  /** The environment that starts the runtime's profiler, when `--profile` asks for it. */
+  def profileEnv(o: RunOpts): Map[String, String] = if o.profile.enabled then Profile.env(o.profile) else Map.empty
+
+  /** The profile reports once the program exited with `exit`. */
+  def finishProfile(exit: Int, o: RunOpts): Int =
+    if o.profile.enabled then
+      if !o.quiet then println()
+      try Profile.report(o.profile, o.quiet)
+      catch case e: BuildFailed => System.err.println(Color.error(s"scalino: profile: ${e.getMessage}"))
+    exit
+
   /** Runs the program; with `--coverage`, reports once it has exited. Under `-w` the program runs in the
    *  background, and the report comes whenever it ends: by itself, stopped for a rebuild, or by Ctrl+C. */
   /** `scalino debug` (cli/Debug.scala): runs the program built by `run` or `test` under the debugger
@@ -4752,8 +4817,12 @@ object ScalinoCli:
     val o = defaultToCwd(parseRunOpts(args))
     debugOptions.fold(o)(_(o))
 
-  def runMeasured(cmd: List[String], coverage: Option[Coverage.Config], o: RunOpts, env: Map[String, String]): Int =
-    if coverage.isDefined && o.watch then
+  def runMeasured(cmd: List[String], coverage: Option[Coverage.Config], o: RunOpts, env0: Map[String, String]): Int =
+    val env = env0 ++ profileEnv(o)
+    if o.profile.enabled then
+      if o.watch then runManaged(cmd, env, onExit = Some(_ => finishProfile(0, o)))
+      else finishProfile(runProgram(cmd, o.watch, env), o)
+    else if coverage.isDefined && o.watch then
       val only = Coverage.instrumentedSources
       runManaged(cmd, env, onExit = Some { _ =>
         try finishCoverage(coverage, 0, o, only)
@@ -4783,6 +4852,7 @@ object ScalinoCli:
     }
     jsPlatform = resolvePlatform(ownDirectives, o) == "js"
     jsRuntime = o.cliJsRuntime.getOrElse("node")
+    checkProfile(o, mode)
     val coverage = startCoverage(o, expandedOrig, mode)
     // `//> using dependsOn`: upstream modules are compiled first, their classes go first on the class path
     val (directives, moduleCp) = Modules.prepare(ownDirectives, expandedOrig, if jsPlatform then "js" else "native", o)
@@ -4817,11 +4887,13 @@ object ScalinoCli:
 
     mode match
       case "run" =>
+        checkProfileTargets(o, nativeOpts.targetTriples)
         // Only the host's own binary can be run here, or a Cosmopolitan one (it runs everywhere), or a universal Mac one.
         if !runsTarget && (nativeOpts.targetTriples.exists(t => Packaging.hostFromTriple(t) != Packaging.detectHost()) || nativeOpts.targetTriples.size > 1) then
           fail(s"run: can't execute a binary for ${nativeOpts.targetTriples.mkString(", ")} on this machine -- use `scalino package`")
         val hostOpts = if runsTarget then nativeOpts else nativeOpts.copy(targetTriples = Nil, sysroots = Nil)
         val runsCosmo = runsTarget && nativeOpts.targetTriples.exists(Sysroot.isCosmo)
+        if runsCosmo && o.profile.enabled then fail("--profile: Cosmopolitan binaries can't be profiled")
         def binPathFor(mc: String): Path = Paths.get(".scalino-build").resolve(mc).resolve(hostBinName)
         def targetPathFor(mc: String): Path =
           Paths.get(".scalino-build").resolve(mc).resolve(if runsCosmo then (if isWindows then "bin-cosmo.com" else "bin-cosmo") else "bin-target")
@@ -5087,6 +5159,7 @@ object ScalinoCli:
       val ownDirectives = if expanded.size == expandedIn.size then directives0 else parseDirectives(expanded)
       jsPlatform = resolvePlatform(ownDirectives, o) == "js"
       jsRuntime = o.cliJsRuntime.getOrElse("node")
+      checkProfile(o, "test")
       val coverage = startCoverage(o, expanded, "test")
       // The root module's tests, with its upstream modules (main scope) on the class path.
       val (directives, moduleCp) = Modules.prepare(ownDirectives, expanded, if jsPlatform then "js" else "native", o)
@@ -5190,12 +5263,14 @@ object ScalinoCli:
         catch case BuildFailed(_) if excluded.nonEmpty =>
           System.err.println("scalino: warning: link with --test-only exclusions failed (a selected test references an excluded test class?) -- retrying with every test class linked")
           build(Set.empty)
+        if testNativeOpts.targetTriples.exists(Sysroot.isCosmo) && o.profile.enabled then fail("--profile: Cosmopolitan binaries can't be profiled")
+        checkProfileTargets(o, testNativeOpts.targetTriples)
         val cmd = if testNativeOpts.targetTriples.exists(Sysroot.isCosmo) then apeCommand(binPath) else List(binPath.toString)
         programLauncher match
           case Some(launch) => launch(cmd ++ o.progArgs, runEnvOf(directives, o))
           case None =>
-            val exit = runInherited(cmd ++ o.progArgs, extraEnv = runEnvOf(directives, o))
-            finishCoverage(coverage, exit, o)
+            val exit = runInherited(cmd ++ o.progArgs, extraEnv = runEnvOf(directives, o) ++ profileEnv(o))
+            finishProfile(finishCoverage(coverage, exit, o), o)
 
     if o.watch then
       def resolve() =
@@ -5352,7 +5427,7 @@ object ScalinoCli:
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test bench debug repl setup-ide lock publish publish-local clean sysroot daemon coverage init add remove outdated update fmt doctor upgrade version completions help"
+  private val completionSubcommands = "run compile package test bench debug repl setup-ide lock publish publish-local clean sysroot daemon coverage profile init add remove outdated update fmt doctor upgrade version completions help"
   private val completionSysrootActions = "build list path"
   private val completionDaemonActions = "status stop"
   private val completionCompletionsActions = "bash zsh fish install"
@@ -5381,7 +5456,7 @@ object ScalinoCli:
     "--main-class --dep --dependency --compile-dep --compile-only-dependency " +
     "-r --repo --repository -S --scala --scala-version -O --scalac-option --scalac-opt " +
     "-w --watch --watching --watching-path --args-file -o --output --format --pkg-name --pkg-version --release-url -v --verbose -q --quiet " +
-    "--color --test-framework --test-only --only --fail-on-regression --save --compare --time --warmup --samples --noise --list --coverage --coverage-report --coverage-dir --coverage-fail-under --coverage-fail-under-branches --coverage-fail-under-file --no-incremental --no-daemon --offline --interpret --repl-init-script --repl-quit-after-init --native-mode --native-gc --native-lto " +
+    "--color --test-framework --test-only --only --fail-on-regression --save --compare --time --warmup --samples --noise --list --coverage --coverage-report --coverage-dir --coverage-fail-under --coverage-fail-under-branches --coverage-fail-under-file --profile --profile-dir --profile-rate --no-incremental --no-daemon --offline --interpret --repl-init-script --repl-quit-after-init --native-mode --native-gc --native-lto " +
     "--native-target-triple --native-sysroot --native-clang --native-clangpp --native-linking --post-link --run-env --native-compile --native-c-compile " +
     "--native-cpp-compile --native-pkg-config --native-prune --native-target --embed-resources --native-multithreading " +
     "--native-gc-stw-sweep --native-heap-histogram --native-debug-info --native-optimize " +
@@ -5457,7 +5532,7 @@ object ScalinoCli:
        |    completions) COMPREPLY=($$(compgen -W "$completionCompletionsActions" -- "$$cur")); return ;;
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository| \\
        |    -S|--scala|--scala-version|-O|--scalac-option|--scalac-opt|--watching|--watching-path| \\
-       |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env| \\
+       |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--profile-dir|--profile-rate|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env| \\
        |    --native-compile|--native-c-compile|--native-cpp-compile|--native-prune|--break|--lldb-command)
        |      COMPREPLY=($$(compgen -f -- "$$cur")); return ;;
        |  esac
@@ -5540,7 +5615,7 @@ object ScalinoCli:
        |    completions) _values 'shell' $completionCompletionsActions; return ;;
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository|\\
        |    -S|--scala|--scala-version|-O|--scalac-option|--scalac-opt|--watching|--watching-path|\\
-       |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env|\\
+       |    --args-file|-o|--output|--test-framework|--test-only|--coverage-dir|--profile-dir|--profile-rate|--native-sysroot|--native-clang|--native-clangpp|--native-linking|--post-link|--run-env|\\
        |    --native-compile|--native-c-compile|--native-cpp-compile|--native-prune|--break|--lldb-command)
        |      _files; return ;;
        |  esac
@@ -5734,7 +5809,7 @@ object ScalinoCli:
       safe(e.printStackTrace(), ())
       sys.exit(1)
 
-  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "lock", "upgrade", "help", "init", "add", "remove", "outdated", "update", "doctor", "fmt")
+  private val KnownCommands = Set("version", "setup-ide", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "lock", "upgrade", "help", "init", "add", "remove", "outdated", "update", "doctor", "fmt")
 
   /** A command that is not a build: what the shared code reports with `fail` (a directive it cannot
    *  read, a tool missing from the PATH) is this command's error message, not an unexpected one. */
@@ -5777,6 +5852,7 @@ object ScalinoCli:
       case "sysroot" => Sysroot.handle(args.drop(1))
       case "daemon" => DotcDaemon.handle(args.drop(1))
       case "coverage" => Coverage.handle(args.drop(1))
+      case "profile" => Profile.handle(args.drop(1))
       case "upgrade" => plain(Upgrade.handle(args.drop(1)))
       case "init" => plain(Init.handle(args.drop(1)))
       case "add" => plain(Deps.add(args.drop(1)))
