@@ -1,0 +1,35 @@
+diff --git a/nativelib/src/main/resources/scala-native/gc/shared/Time.c b/nativelib/src/main/resources/scala-native/gc/shared/Time.c
+index 80b45b84d..f2a773ee7 100644
+--- a/nativelib/src/main/resources/scala-native/gc/shared/Time.c
++++ b/nativelib/src/main/resources/scala-native/gc/shared/Time.c
+@@ -33,10 +33,15 @@ static int winFreqQuadPart(long long *quad) {
+ 
+ long long Time_current_millis(void) {
+ #if defined(_WIN32)
+-    // GetTickCount64 returns monotonic time in milliseconds
+-    return (long long)GetTickCount64();
++    // GetTickCount64 counts sleep, unbiased interrupt time (100 ns) doesn't
++    ULONGLONG ticks = 0;
++    QueryUnbiasedInterruptTime(&ticks);
++    return (long long)(ticks / 10000);
++#elif defined(__APPLE__)
++    // CLOCK_MONOTONIC keeps counting while asleep on macOS
++    return (long long)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000);
+ #else
+-    // Use CLOCK_MONOTONIC for elapsed time measurement
++    // Linux CLOCK_MONOTONIC does not count suspend
+     struct timespec ts = {};
+     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+         return (long long)ts.tv_sec * 1000 + (long long)ts.tv_nsec / 1000000;
+diff --git a/nativelib/src/main/resources/scala-native/gc/shared/Time.h b/nativelib/src/main/resources/scala-native/gc/shared/Time.h
+index 2bd0b0467..4c670813c 100644
+--- a/nativelib/src/main/resources/scala-native/gc/shared/Time.h
++++ b/nativelib/src/main/resources/scala-native/gc/shared/Time.h
+@@ -5,6 +5,7 @@
+ // Uses monotonic clocks that are immune to system time adjustments
+ // Suitable for measuring elapsed time, timeouts, etc.
+ 
++// Excludes time the system was asleep; use for timeouts
+ long long Time_current_millis(void);
+ long long Time_current_nanos(void);
+ 
