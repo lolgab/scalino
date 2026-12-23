@@ -31,8 +31,12 @@
         stdlibSources = pkgs.lib.mapAttrsToList
           (name: v: {
             inherit name;
+            # Google's mirror of Maven Central first: Central answers 429 to busy hosts (CI runners).
             jar = pkgs.fetchurl {
-              url = "https://repo1.maven.org/maven2/org/scala-lang/${name}/${sources.scalaVersion}/${name}-${sources.scalaVersion}-sources.jar";
+              urls = map (repo: "${repo}/org/scala-lang/${name}/${sources.scalaVersion}/${name}-${sources.scalaVersion}-sources.jar") [
+                "https://maven-central.storage-download.googleapis.com/maven2"
+                "https://repo1.maven.org/maven2"
+              ];
               sha256 = v.sha256;
             };
           })
