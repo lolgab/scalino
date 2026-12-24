@@ -600,8 +600,20 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
       (padded, s"https://docs.scala-lang.org/scala3/reference/error-codes/$padded.html")
     }
 
+  /** The fixes the compiler attached to the diagnostics last published for each document (dotc's
+   *  `Message.actions`, e.g. removing an unused import), offered by `codeAction` as quick fixes. */
+  private val diagnosticFixes: mutable.Map[URI, List[(Range, l.CodeAction)]] = mutable.Map.empty
+
+  private def fixesOf(d: l.Diagnostic): List[l.CodeAction] = d.getData() match {
+    case actions: java.util.List[?] => actions.asScala.toList.collect { case a: l.CodeAction if a.getEdit() != null => a }
+    case _ => Nil
+  }
+
   private def publishDiagnosticsFor(uri: URI, uriString: String): Unit = {
     val diags = requirePc(uri).didChange(CompilerVirtualFileParams(uri, textOf(uri)))
+    thisServer.synchronized {
+      diagnosticFixes(uri) = diags.asScala.toList.flatMap(d => fixesOf(d).map(toRange(d.getRange()) -> _))
+    }
     val lspDiags = diags.asScala.map { d =>
       val severity = Option(d.getSeverity()).map(_.getValue()).getOrElse(1)
       val (code, codeDescription) = Option(d.getCode()).map(eitherToString).flatMap(formatDiagnosticCode) match {
@@ -618,6 +630,7 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
     buffers.remove(uri)
     bufferVersions.remove(uri)
     pendingDiagnostics.remove(uri).foreach(_.cancel(false))
+    diagnosticFixes.remove(uri)
     Option(projectFor(uri).pc).foreach(_.didClose(uri))
   }
 
@@ -911,6 +924,22 @@ class PcLanguageServer(publishDiagnostics: (String, List[Lsp.Diagnostic]) => Uni
     val actions = List.newBuilder[Lsp.CodeAction]
     def addIfNonEmpty(title: String, kind: String, edits: List[TextEdit]): Unit =
       if (edits.nonEmpty) actions += Lsp.CodeAction(title, kind, WorkspaceEdit(Map(params.textDocument.uri -> edits)))
+
+    // Quick fixes of the diagnostics the requested range touches. dotc keys the edits by source
+    // path; the document's own edits go under the URI the client sent.
+    def touches(r: Range): Boolean = {
+      def before(a: Position, b: Position) = a.line < b.line || (a.line == b.line && a.character <= b.character)
+      before(r.start, params.range.end) && before(params.range.start, r.end)
+    }
+    // the path SourceFile.virtual gives the document
+    val ownPath = try Paths.get(uri).toString catch { case NonFatal(_) => "" }
+    for ((range, fix) <- diagnosticFixes.getOrElse(uri, Nil) if touches(range)) {
+      val changes = fix.getEdit().getChanges().asScala.toList.map { (path, edits) =>
+        val target = if (path == ownPath) params.textDocument.uri else Paths.get(path).toUri.toString
+        target -> edits.asScala.toList.map(toTextEdit)
+      }.filter(_._2.nonEmpty)
+      if (changes.nonEmpty) actions += Lsp.CodeAction(fix.getTitle(), "quickfix", WorkspaceEdit(changes.toMap))
+    }
 
     addIfNonEmpty("Implement abstract members", "quickfix", tryEdits(CodeActionId.ImplementAbstractMembers, cursorParams))
     addIfNonEmpty("Insert inferred type", "refactor.rewrite", tryEdits(CodeActionId.InsertInferredType, cursorParams))

@@ -404,9 +404,8 @@ object ScalinoCli:
         "./" + (if rest.startsWith("./") then rest.drop(2) else rest)
       else path
 
-    private def render(h: Header, body: List[String]): List[String] =
-      val tag = if h.isWarning then Color.yellow("warn") else Color.red("error")
-      val prefix = s"[$tag] "
+    /** A diagnostic's body: its message and its source snippet, without the gutter. */
+    private def parts(body: List[String]): (List[String], List[String]) =
       val (snippet, msg0) =
         val (a, b) = body.span(l => isSourceLine(l) || isCaretLine(l))
         (a.map(l => l.substring(gutter(l) + 1)), b.map(l => l.substring(gutter(l) + 1)))
@@ -415,7 +414,46 @@ object ScalinoCli:
         .map(l => l.drop(math.min(firstIndent, l.takeWhile(_ == ' ').length)))
         .filterNot(_.trim.startsWith("longer explanation available when compiling with"))
         .reverse.dropWhile(_.trim.isEmpty).reverse
+      (msg, snippet)
+
+    private def render(h: Header, body: List[String]): List[String] =
+      val tag = if h.isWarning then Color.yellow("warn") else Color.red("error")
+      val prefix = s"[$tag] "
+      val (msg, snippet) = parts(body)
       (s"${displayPath(h.path)}:${h.line}:${h.col + 1}" :: msg ::: snippet).map(prefix + _)
+
+    /** One diagnostic of a compile's output: where, and its message without the source snippet. */
+    final case class Found(isWarning: Boolean, path: String, line: Int, col: Int, message: List[String])
+
+    /** The diagnostics in `raw`, as `render` shows them (`col` counted from 1). */
+    def parse(raw: String): List[Found] =
+      val out = scala.collection.mutable.ListBuffer.empty[Found]
+      var rest = raw.split("\n", -1).toList.map(_.stripSuffix("\r"))
+      while rest.nonEmpty do
+        parseHeader(rest.head) match
+          case Some(h) =>
+            val (body, tail) = rest.tail.span(b => gutter(b) >= 0)
+            out += Found(h.isWarning, h.path, h.line, h.col + 1, parts(body)._1)
+            rest = tail
+          case None => rest = rest.tail
+      out.toList
+
+    /** `raw` cut into its diagnostics, each with its source path and its own lines; the other lines
+     *  (summaries left out) come with no path. */
+    def blocks(raw: String): List[(Option[String], List[String])] =
+      val out = scala.collection.mutable.ListBuffer.empty[(Option[String], List[String])]
+      var rest = raw.split("\n", -1).toList.map(_.stripSuffix("\r"))
+      while rest.nonEmpty do
+        val l = rest.head
+        parseHeader(l) match
+          case Some(h) =>
+            val (body, tail) = rest.tail.span(b => gutter(b) >= 0)
+            out += Some(h.path) -> (l :: body)
+            rest = tail
+          case None =>
+            if l.trim.nonEmpty && !isSummary(l) then out += None -> List(l)
+            rest = rest.tail
+      out.toList
 
     def render(raw: String): List[String] =
       val lines = raw.split("\n", -1).toList.map(_.stripSuffix("\r"))
@@ -806,7 +844,7 @@ object ScalinoCli:
       if line.startsWith("//>") then
         anyDirectiveKeyRe.findFirstMatchIn(line).foreach { m =>
           val key = m.group(1)
-          if !recognizedDirectiveKeys(key) && !Publish.isKnownDirective(key) && !Coverage.isKnownDirective(key) && warnedKeys.add(key) then
+          if !recognizedDirectiveKeys(key) && !Publish.isKnownDirective(key) && !Coverage.isKnownDirective(key) && !Lint.isKnownDirective(key) && warnedKeys.add(key) then
             // scala-cli-style diagnostic (it hard-errors on these; we keep going).
             val keyIdx = rawLine.indexOf(key, rawLine.indexOf("using") + 5)
             val values = rawLine.substring(keyIdx + key.length).trim
@@ -2370,6 +2408,10 @@ object ScalinoCli:
    *  `incremental = false` always recompiles fully (`--no-incremental`). `daemon`: compile through the
    *  warm `scalino-dotc --daemon` (cli/DotcDaemon.scala) unless it's turned off; false for one-off
    *  probe compiles, which would only start a daemon nobody reuses. */
+  /** What a `compileToClasses` did: the compiler's output (script paths unwrapped) and the sources it
+   *  compiled, a subset of those it was given (all of them on a full build). */
+  final case class Compiled(output: String, compiled: List[Path])
+
   def compileToClasses(
     sources: List[Path],
     classesDir: Path,
@@ -2379,8 +2421,11 @@ object ScalinoCli:
     js: Boolean = false,
     daemon: Boolean = true,
     // what the progress lines call it: "module core" for an upstream module (cli/Modules.scala)
-    what: String = "project"
-  ): Unit =
+    what: String = "project",
+    // `scalino lint` prints the diagnostics itself: those of a failed compile unless `showErrors` is false too
+    showDiagnostics: Boolean = true,
+    showErrors: Boolean = true
+  ): Compiled =
     val manifestPath = manifestPathFor(classesDir)
     val fingerprint = computeFingerprint(cc, extraOptions)
     val prev = if incremental then loadManifest(manifestPath) else None
@@ -2465,6 +2510,7 @@ object ScalinoCli:
       for (_, r) <- removedRecords do
         purgeArtifactsFor(classesDir, r.pkg, r.declaredNames)
 
+    var output = ""
     if toCompile.nonEmpty then
       // scalino-dotc is silent on success, so print a line like scala-cli/sbt or a long compile looks hung.
       Progress.begin(s"Compiling $what", s"Compiling $what (${if js then jsBuildLabel else buildLabel})")
@@ -2505,7 +2551,8 @@ object ScalinoCli:
         runCaptureAll(tool("scalino-dotc") :: compileOptions ++ files)
       }
       Progress.clear()
-      Diagnostics.render(unwrapScriptPaths(compileOut)).foreach(System.err.println)
+      output = unwrapScriptPaths(compileOut)
+      if showDiagnostics || (compileExit != 0 && showErrors) then Diagnostics.render(output).foreach(System.err.println)
       if compileExit != 0 then
         Progress.end(s"Error compiling $what (${if js then jsBuildLabel else buildLabel})")
         // The manifest keeps the last good state, except that this batch's outputs are gone (purged
@@ -2533,6 +2580,7 @@ object ScalinoCli:
     else
       Files.deleteIfExists(manifestPath)
       Files.deleteIfExists(upstreamSnapshotPathFor(classesDir))
+    Compiled(output, toCompile)
 
   /** A copy of `dir` in a temp directory, for SCALINO_DOTC_DAEMON=verify. */
   private def snapshotDir(dir: Path): Path =
@@ -4147,6 +4195,8 @@ object ScalinoCli:
        |  //> using mainClass Foo
        |  //> using options -flag1, -flag2
        |  //> using test.scalacOption -flag        (test scope only, in addition to `options` above)
+       |  //> using lint.options -flag             (`scalino lint` only, after its own checks)
+       |  //> using lint.maxWarnings 10             (`scalino lint` fails only above 10 warnings)
        |  //> using jar ./lib/local.jar            (add a local jar straight to the classpath)
        |  //> using resourceDir ./resources        (dir on the classpath; combine with
        |                                             --embed-resources/nativeEmbedResources
@@ -4348,6 +4398,8 @@ object ScalinoCli:
          |  scalino outdated         the dependencies that have a newer version
          |  scalino update           move them to it
          |  scalino fmt              format the sources (scalafmt)
+         |  scalino lint             the compiler's checks: unused code, discarded values, ... (`--fix`)
+         |  scalino migrate          rewrite Scala 2 or older Scala 3 code for this Scala version
          |  scalino lock             resolve dependencies and write $LockFileName
          |  scalino publish          publish the library to Maven Central
          |  scalino publish-local    publish the library to ~/.ivy2/local
@@ -4409,6 +4461,8 @@ object ScalinoCli:
          |  scalino outdated [dep...]              the dependencies that have a newer stable version
          |  scalino update [dep...]                move them to it
          |  scalino fmt [scalafmt options] [path...]  format the sources with scalafmt (the version in .scalafmt.conf)
+         |  scalino lint [sources...] [--fix] [--max-warnings <n>|--warn-only] [options]  the compiler's warnings for the main and test sources; fails on any
+         |  scalino migrate [sources...] [--future] [options]  rewrite the sources for this Scala version
          |  scalino doctor                         check the installation and what it needs from this machine
          |  scalino upgrade [version]              install the latest scalino (or that version)
          |  scalino version                        print version info
@@ -4434,7 +4488,7 @@ object ScalinoCli:
          |$completionsNote""".stripMargin, out))
 
   val HelpCommands: Set[String] =
-    Set("run", "compile", "package", "test", "bench", "debug", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version", "fmt")
+    Set("run", "compile", "package", "test", "bench", "debug", "repl", "setup-ide", "lock", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "init", "add", "remove", "outdated", "update", "doctor", "upgrade", "version", "fmt", "lint", "migrate")
 
   /** `scalino <command> --help`: usage plus only the options/notes that apply to
    *  that command. */
@@ -4592,6 +4646,50 @@ object ScalinoCli:
               |  scalino fmt --test
               |  scalino fmt src/Main.scala
               |""".stripMargin
+      case "lint" =>
+        head("scalino lint [sources...] [--fix] [--max-warnings <n> | --warn-only] [options]", "Compile the main and test sources with the compiler's checks, and fail on any warning.") +
+          s"""|The checks are the Scala compiler's own: ${Lint.DefaultOptions.mkString(" ")}. That is unused imports,
+              |private members, local definitions, parameters and pattern variables, discarded non-Unit
+              |values, implausible patterns, `toString` in interpolations, @nowarn that silences nothing,
+              |deprecations and language features. Add or silence some in a source file:
+              |
+              |  //> using lint.options -Wsafe-init                  one more check
+              |  //> using lint.options "-Wconf:msg=unused value:s"  silence those warnings
+              |
+              |`@nowarn("msg=...")` silences one place. The project's `//> using options` apply too.
+              |`scalino setup-ide` gives the editor the same checks, so it shows these warnings as you
+              |type, with the compiler's fixes (an unused import) as quick fixes.
+              |
+              |The compile goes to its own directory, so it never makes the next build start over, and
+              |it is incremental: the files that changed and those that use them are compiled again,
+              |the others' warnings are the ones they had (--no-incremental compiles everything).
+              |Under GitHub Actions each warning is also printed as an annotation for the pull request.
+              |
+              |  --fix                apply the fixes the compiler knows (it removes unused imports)
+              |                       and show them, then report what is left
+              |  --max-warnings <n>   fail only with more than n warnings
+              |                       (in a source file: //> using lint.maxWarnings <n>)
+              |  --warn-only          report the warnings and never fail on them
+              |
+              |Exits with 1 when there are errors or more warnings than allowed (none by default).
+              |
+              |""".stripMargin +
+          opts(oDeps + oRepo + oScalac + oArgsFile + oVerbose + oQuiet + oColor + oOffline) + jsHeader
+      case "migrate" =>
+        head("scalino migrate [sources...] [--future] [options]", "Rewrite the sources for this Scala version, with the compiler's migration rewrites.") +
+          s"""|For Scala 2 code and code written for an older Scala 3. It compiles with
+              |-source:<this version>-migration -rewrite, which rewrites what this version deprecates
+              |(`_` to `?` in types, `(using x)` for implicit arguments given by hand, ...). When that does
+              |not compile because of Scala 2 syntax (procedure syntax, symbol literals, ...), it rewrites
+              |with -source:3.0-migration first. What can't be rewritten is reported as errors, to fix by
+              |hand. The files are changed in place: commit first, and look at the diff after.
+              |
+              |  --future    go on to -source:future-migration (what the next versions will deprecate)
+              |
+              |Then it compiles the result with the project's own options.
+              |
+              |""".stripMargin +
+          opts(oDeps + oRepo + oScalac + oArgsFile + oVerbose + oQuiet + oColor + oOffline) + jsHeader
       case "doctor" =>
         head("scalino doctor", "Check the installation and what it needs from this machine.") +
           s"""|Prints the version and how it was installed, whether clang and a JavaScript runtime are
@@ -5392,14 +5490,17 @@ object ScalinoCli:
     // (vendor/scala3 dotc.interactive) runs a fixed phase list (no backend/scalanative phase) and
     // scalino-lsp doesn't bundle nscplugin, so requiring the plugin fails to load and every request
     // after `initialize` times out.
+    // The editor shows what `scalino lint` reports: its checks follow the project's own options, as there.
+    val rootLint = Lint.DefaultOptions ++ Lint.directiveOptions(allExpanded)
     def project(
-        id: String, dependsOn: List[String], sources: List[Path], classpathParts: List[String], options: List[String]
+        id: String, dependsOn: List[String], sources: List[Path], classpathParts: List[String], options: List[String],
+        lint: List[String] = rootLint
     ): String =
       val cpArg = classpathParts.filter(_.nonEmpty).mkString(CP_SEP)
       val cc = if jsPlatform then computeJsCompileClasspath(cpArg, extraCompileOnlyClasspath) else computeCompileClasspath(cpArg, extraCompileOnlyClasspath)
       // `-scalajs` makes the interactive compiler use SJSPlatform (js.| pseudo-unions, JS SAMs, ...).
       val compilerArguments = List("-javabootclasspath", cc.javaBase) ++ (if jsPlatform then List("-scalajs") else Nil) ++
-        List("-Yretain-trees") ++ javalibTastyOptions ++ options
+        List("-Yretain-trees") ++ javalibTastyOptions ++ options ++ lint
       val sourceDirectories = sources.map(_.toAbsolutePath.getParent.toString).distinct.sorted
       val dependencyClasspath = cc.compileCp.split(CP_SEP).filter(_.nonEmpty).toList
       s"""  {
@@ -5430,7 +5531,8 @@ object ScalinoCli:
     def moduleProjects(ms: List[Modules.Module]): List[String] = ms.map { m =>
       val cp = Modules.classpathOf(m.closure, Some(m), o, depsCache).split(CP_SEP).filter(_.nonEmpty)
         .filterNot(e => m.closure.exists(_.classesDir.toString == e)).toList
-      project(Modules.lspId(m), moduleIds(m.directives, ms), m.sources, cp, m.directives.options ++ o.cliOptions)
+      project(Modules.lspId(m), moduleIds(m.directives, ms), m.sources, cp, m.directives.options ++ o.cliOptions,
+        Lint.DefaultOptions ++ Lint.directiveOptions(m.sources))
     }
     val mainProject = project(
       "main", moduleIds(ownDirectives, modules), expanded,
@@ -5467,7 +5569,8 @@ object ScalinoCli:
       try
         val cd = Modules.withUpstream(c.own, c.modules)
         val cp = resolveJsDeps((jsBaseDeps ++ cd.deps).distinct, depsCache, repos)
-        project("client", moduleIds(c.own, c.modules), c.sources, List(cp) ++ cd.jars ++ cd.resourceDirs, cd.options ++ o.cliOptions) ::
+        project("client", moduleIds(c.own, c.modules), c.sources, List(cp) ++ cd.jars ++ cd.resourceDirs, cd.options ++ o.cliOptions,
+          Lint.DefaultOptions ++ Lint.directiveOptions(c.sources)) ::
           moduleProjects(c.modules)
       finally jsPlatform = saved
     }
@@ -5494,7 +5597,7 @@ object ScalinoCli:
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test bench debug repl setup-ide lock publish publish-local clean sysroot daemon coverage profile init add remove outdated update fmt doctor upgrade version completions help"
+  private val completionSubcommands = "run compile package test bench debug repl setup-ide lock publish publish-local clean sysroot daemon coverage profile init add remove outdated update fmt lint migrate doctor upgrade version completions help"
   private val completionSysrootActions = "build list path"
   private val completionDaemonActions = "status stop"
   private val completionCompletionsActions = "bash zsh fish install"
@@ -5532,7 +5635,7 @@ object ScalinoCli:
     "--formats --package-name --package-version " +
     "--organization --name --module-name --project-version --compute-version --url --license --vcs --description --developer " +
     "--version-scheme --publish-repository --gpg-key --gpg-option --secret-key --secret-key-password --signer --user --password " +
-    "--sources --doc --ivy2-home --m2 --m2-home --dummy --manual-release --test --break --lldb-command --batch --dap -h --help --help-full"
+    "--sources --doc --ivy2-home --m2 --m2-home --dummy --manual-release --test --break --lldb-command --batch --dap --fix --future --max-warnings --warn-only -h --help --help-full"
 
   private def bashCompletion: String =
     s"""_scalino() {
@@ -5595,7 +5698,7 @@ object ScalinoCli:
        |    --js-header) return ;;
        |    --format|--formats) COMPREPLY=($$(compgen -W "binary tar deb rpm docker brew" -- "$$cur")); return ;;
        |    --coverage-report) COMPREPLY=($$(compgen -W "$completionCoverageFormats" -- "$$cur")); return ;;
-       |    --coverage-fail-under|--coverage-fail-under-branches|--coverage-fail-under-file) return ;;
+       |    --coverage-fail-under|--coverage-fail-under-branches|--coverage-fail-under-file|--max-warnings) return ;;
        |    --pkg-name|--pkg-version|--package-name|--package-version|--release-url) return ;;
        |    completions) COMPREPLY=($$(compgen -W "$completionCompletionsActions" -- "$$cur")); return ;;
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository| \\
@@ -5679,7 +5782,7 @@ object ScalinoCli:
        |    --js-header) return ;;
        |    --format|--formats) _values 'format' binary tar deb rpm docker brew; return ;;
        |    --coverage-report) _values -s , 'report format' $completionCoverageFormats; return ;;
-       |    --coverage-fail-under|--coverage-fail-under-branches|--coverage-fail-under-file) return ;;
+       |    --coverage-fail-under|--coverage-fail-under-branches|--coverage-fail-under-file|--max-warnings) return ;;
        |    --pkg-name|--pkg-version|--package-name|--package-version|--release-url) return ;;
        |    completions) _values 'shell' $completionCompletionsActions; return ;;
        |    --main-class|--dep|--dependency|--compile-dep|--compile-only-dependency|-r|--repo|--repository|\\
@@ -5897,7 +6000,7 @@ object ScalinoCli:
     Completions.check(args(0))
     // commands that build into ./.scalino-build
     val builds = args(0) match
-      case "run" | "compile" | "package" | "test" | "bench" | "debug" | "repl" | "console" | "publish-local" | "publish" => true
+      case "run" | "compile" | "package" | "test" | "bench" | "debug" | "repl" | "console" | "publish-local" | "publish" | "lint" | "migrate" => true
       case "-h" | "--help" | "--help-full" | "--full-help" | "--version" => false
       case first => first.startsWith("-") || (!KnownCommands.contains(first) && Files.exists(Paths.get(first)))
     if builds then resetBuildDirIfToolchainChanged()
@@ -5915,6 +6018,8 @@ object ScalinoCli:
       case "test" => handleTest(args.drop(1))
       case "bench" => Bench.handle(args.drop(1))
       case "debug" => Debug.handle(args.drop(1))
+      case "lint" => Lint.handleLint(args.drop(1))
+      case "migrate" => Lint.handleMigrate(args.drop(1))
       case "repl" | "console" => handleRepl(args.drop(1))
       case "setup-ide" => handleSetupIde(args.drop(1))
       case "completions" => handleCompletions(args.drop(1))

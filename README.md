@@ -411,6 +411,108 @@ The options are scalafmt's own: `--test` for CI, `--list`, `--stdin`,
 scalafmt formats with its defaults for Scala 3. scalafmt has a Scala Native
 build from 3.8.4 on, so an older `version` does not work here.
 
+### Lint
+
+`scalino lint` compiles the main and test sources with the compiler's own
+checks turned on (`-Wall -deprecation -feature`) and fails if there is any
+warning. That covers unused imports, privates, locals, parameters and pattern
+variables, discarded non-Unit values, `toString` in string interpolations,
+`@nowarn` that silences nothing, deprecations and the rest of `-Wall`.
+
+```console
+$ scalino lint
+[warn] ./Main.scala:8:22
+[warn] unused value of type List[Int]
+[warn]     List(1, 2, 3).map(_ * 2)
+[warn]     ^^^^^^^^^^^^^^^^^^^^^^^^
+[warn] ./Main.scala:1:33
+[warn] unused import
+[warn] import scala.collection.mutable.ListBuffer
+[warn]                                 ^^^^^^^^^^
+...
+[warn] ./Main.scala:13:22
+[warn] interpolation uses toString
+[warn]     println(s"hello $user, you rolled ${roll(new Random)}")
+[warn]                      ^^^^
+5 warnings in 1 file (2 can be fixed with `scalino lint --fix`)
+$ echo $?
+1
+$ scalino lint --fix
+Fixed 1 file:
+  ./Main.scala  -2 +1
+       1 - import scala.collection.mutable.ListBuffer
+       2 - import java.util.{UUID, Random}
+       1 + import java.util.Random
+...
+3 warnings in 1 file
+```
+
+`--fix` applies what the compiler knows how to rewrite (for now, that's
+removing unused imports), then reports what is left. A file is only rewritten
+when the whole project compiles.
+
+To add a check or silence one for the whole project:
+
+```scala
+//> using lint.options -Wsafe-init
+//> using lint.options "-Wconf:msg=interpolation uses toString:s"
+```
+
+and `@nowarn("msg=...")` for a single place. Your `//> using options` apply
+too. Under GitHub Actions each warning also becomes an annotation on the pull
+request.
+
+Any warning fails the command. To get there step by step, allow some:
+
+```console
+$ scalino lint --max-warnings 5
+...
+3 warnings in 3 files, 5 allowed (2 can be fixed with `scalino lint --fix`)
+$ echo $?
+0
+```
+
+`//> using lint.maxWarnings 5` does the same from a source file, and
+`--warn-only` reports without ever failing.
+
+`scalino setup-ide` gives the editor the same options, so it shows these
+warnings as you type, and the compiler's fixes (removing an unused import)
+come up as quick fixes. `scalino compile` and `run` don't see them.
+
+Lint compiles into a directory of its own, so it doesn't throw away the
+incremental state of your normal build, and it is incremental itself: it
+compiles the files that changed and every file that uses something they
+define, and shows the warnings it found last time for the rest. On an 80-file
+project a second run with nothing changed takes half a second instead of 30.
+`--no-incremental` compiles everything.
+
+There is no scalafix: it runs on the JVM only, and its rules load classes at
+run time, which a native binary can't do.
+
+`scalino migrate` moves Scala 2 code, or code written for an older Scala 3, to
+this version with the compiler's migration rewrites:
+
+```console
+$ scalino migrate
+Rewrote 1 file:
+  ./Shapes.scala  -5 +5
+       2 -   def area(shapes: List[_]): Int = shapes.size
+       3 -   def log(msg: String) { println(msg) }
+       4 -   def largest(xs: List[Int])(implicit ord: Ordering[Int]) = xs.max(ord)
+       2 +   def area(shapes: List[?]): Int = shapes.size
+       3 +   def log(msg: String): Unit = { println(msg) }
+       4 +   def largest(xs: List[Int])(implicit ord: Ordering[Int]) = xs.max(using ord)
+       6 -     log("max " + largest(List(3, 1, 2))(Ordering.Int))
+       7 -     println('done)
+       6 +     log("max " + largest(List(3, 1, 2))(using Ordering.Int))
+       7 +     println(Symbol("done"))
+```
+
+It changes the files in place, so commit first. What it can't rewrite (a type
+error, say) is reported, and nothing is changed until that is fixed by hand.
+`--future` goes one step further, to what the next Scala versions will
+deprecate (`(using ord: Ordering[Int])`, `for x <- xs yield ...`).
+
 ### Tests
 
 The test framework is detected from the classpath, so anything with a Scala
