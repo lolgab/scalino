@@ -257,7 +257,8 @@ object Deps:
     val stack = scala.collection.mutable.ArrayBuffer.empty[String]
     for raw <- out.linesIterator do
       val line = raw.replaceAll(Ansi, "")
-      val at = List(line.indexOf("├─ "), line.indexOf("└─ ")).filter(_ >= 0).minOption
+      // scalino-cs on Linux writes the box lines as `??` (its stdout isn't UTF-8): same width
+      val at = List("├─ ", "└─ ", "?? ").map(line.indexOf).filter(_ >= 0).minOption
       for i <- at do
         val depth = i / 3
         line.substring(i + 3).trim match
