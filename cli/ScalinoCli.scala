@@ -1244,7 +1244,10 @@ object ScalinoCli:
         if d.testDeps.nonEmpty then addSet((base ++ d.testDeps).distinct, repos, true)
         if d.compileOnlyDeps.nonEmpty || o.cliCompileOnlyDeps.nonEmpty then addSet((d.compileOnlyDeps ++ o.cliCompileOnlyDeps).distinct, repos, true)
       else
-        for ds <- List((d.deps ++ o.cliDeps).distinct, d.testDeps, (d.compileOnlyDeps ++ o.cliCompileOnlyDeps).distinct) if ds.nonEmpty do
+        // `test` resolves the main and test dependencies together
+        val main = (d.deps ++ o.cliDeps).distinct
+        val test = if d.testDeps.nonEmpty then (main ++ d.testDeps).distinct else Nil
+        for ds <- List(main, test, (d.compileOnlyDeps ++ o.cliCompileOnlyDeps).distinct) if ds.nonEmpty do
           addSet(ds, repos, false)
         // a jsClient is a Scala.js project of its own
         for dir <- d.jsClients do
@@ -5340,11 +5343,12 @@ object ScalinoCli:
       val clientResources = directives.jsClients.flatMap(buildJsClient(_, directives.shared, o, out = o.cliJsClientOut.orElse(directives.jsClientOut), serverNativeMode = o.cliNativeMode.orElse(directives.nativeMode)))
       val repos = (directives.repositories ++ o.cliRepositories).distinct
       val depsCache = Paths.get(".scalino-build").resolve("deps-cache")
-      val mainClasspath = resolveDeps((directives.deps ++ o.cliDeps).distinct, depsCache, repos)
-      val testOnlyClasspath = resolveDeps(directives.testDeps, depsCache, repos)
+      // Main and test dependencies in one resolution, as on Scala.js: resolved apart, a library both
+      // need could come in twice, at two versions.
+      val depsClasspath = resolveDeps((directives.deps ++ o.cliDeps ++ directives.testDeps).distinct, depsCache, repos)
       if programLauncher.isDefined then fetchSourcesBestEffort((directives.deps ++ o.cliDeps ++ directives.testDeps).distinct, depsCache, repos)
       val extraCompileOnlyClasspath = resolveDeps((directives.compileOnlyDeps ++ o.cliCompileOnlyDeps).distinct, depsCache, repos)
-      val testClasspath = (moduleCp ++ List(mainClasspath, testOnlyClasspath) ++ directives.jars ++ directives.resourceDirs ++ clientResources.map(_.toString)).filter(_.nonEmpty).mkString(CP_SEP)
+      val testClasspath = (moduleCp ++ List(depsClasspath) ++ directives.jars ++ directives.resourceDirs ++ clientResources.map(_.toString)).filter(_.nonEmpty).mkString(CP_SEP)
       val options = directives.options ++ o.cliOptions ++ directives.testOptions
       val cc = computeCompileClasspath(testClasspath, extraCompileOnlyClasspath)
 
@@ -5543,10 +5547,8 @@ object ScalinoCli:
       else
         // Same classpath handleTest compiles tests with: main's, test.dep, and the test sources' jars/resources.
         val testCp =
-          if jsPlatform then List(resolveDeps((jsBaseDeps ++ allDirectives.deps ++ o.cliDeps ++ testDeps).distinct, depsCache, repos)) ++ allDirectives.jars ++ allDirectives.resourceDirs
-          else List(
-            resolveDeps((allDirectives.deps ++ o.cliDeps).distinct, depsCache, repos),
-            resolveDeps(testDeps, depsCache, repos)) ++ allDirectives.jars ++ allDirectives.resourceDirs
+          List(resolveDeps(((if jsPlatform then jsBaseDeps else Nil) ++ allDirectives.deps ++ o.cliDeps ++ testDeps).distinct, depsCache, repos)) ++
+            allDirectives.jars ++ allDirectives.resourceDirs
         List(
           mainProject,
           project("test", "main" :: moduleIds(ownDirectives, modules), testSources, testCp,
