@@ -111,7 +111,7 @@
         # follow the usual lockfile -> one fixed-output fetch per artifact ->
         # offline build scheme (same as importCargoLock for Rust):
         #
-        #   1. in your project:  scalino lock .     # writes scalino.lock.json
+        #   1. in your project:  scalino deps lock .     # writes scalino.lock.json
         #   2. commit scalino.lock.json
         #   3. in your flake:    scalino.lib.${system}.mkScalinoApp { ... }
         #
@@ -127,7 +127,7 @@
             postInstall = ''[ -e "$out/lib/scalino/scalino-lsp" ] || rm "$out/bin/scalino-lsp"'';
           });
 
-          # withSources also fetches the -sources.jar files `scalino lock`
+          # withSources also fetches the -sources.jar files `scalino deps lock`
           # recorded; they land next to their classes jars, which is where
           # scalino-lsp looks (go-to-definition into library code).
           mkScalinoCache = { lockFile, withSources ? false }:
@@ -344,7 +344,7 @@
           # scalino-lsp.json) and scalino-lsp work with no network. The cache
           # is a read-only store path and SCALINO_OFFLINE=1, so after changing
           # dependencies re-lock with a writable cache:
-          #   SCALINO_OFFLINE=0 SCALINO_CACHE= scalino lock .
+          #   SCALINO_OFFLINE=0 SCALINO_CACHE= scalino deps lock .
           # then let Nix rebuild the shell from the new lockfile.
           mkScalinoDevShell = { lockFile, packages ? [ ], buildInputs ? [ ], pkgConfig ? [ ] }:
             pkgs.mkShell {
