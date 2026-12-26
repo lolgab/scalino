@@ -67,4 +67,27 @@ out="$("$SCALINO" run -q . 2> log)" || { tail -20 log >&2; fail "nativePkgConfig
 "$SCALINO" test . > log 2>&1 || { tail -20 log >&2; fail "nativePkgConfig: test"; }
 grep -q "1 passed, 0 failed" log || { tail -20 log >&2; fail "nativePkgConfig: suite did not pass"; }
 
+echo "== scopes come from the path inside the project, not from the directories around it"
+# A project checked out under a directory called test, bench or fuzz: `run .` builds its main sources
+# (the path to it used to put everything in that scope). Its own test/ is still tests: a test file
+# that doesn't compile without munit would fail `run`.
+cd "$WORK"
+for outer in test bench fuzz; do
+  mkdir -p "scopes/$outer/app/test"
+  printf '@main def main() = println("main in %s")\n' "$outer" > "scopes/$outer/app/Main.scala"
+  printf 'class AppSuite extends munit.FunSuite:\n  test("t")(assert(true))\n' > "scopes/$outer/app/test/AppSuite.scala"
+  out="$(cd "scopes/$outer/app" && "$SCALINO" run -q . 2> "$WORK/log")" || { tail -20 log >&2; fail "scopes: run . under $outer/"; }
+  [[ "$out" == "main in $outer" ]] || fail "scopes: run . under $outer/: $out"
+done
+# from outside the project (an absolute path, the working directory elsewhere)
+mkdir -p elsewhere
+out="$(cd elsewhere && "$SCALINO" run -q "$WORK/scopes/test/app" 2> "$WORK/log")" || { tail -20 log >&2; fail "scopes: run <dir> from outside"; }
+[[ "$out" == "main in test" ]] || fail "scopes: run <dir> from outside: $out"
+# a directory of tests run from inside it
+mkdir -p suites/test
+printf '//> using test.dep org.scalameta::munit::1.2.1\n' > suites/test/project.scala
+printf 'class InsideSuite extends munit.FunSuite:\n  test("inside")(assertEquals(1 + 1, 2))\n' > suites/test/InsideSuite.scala
+(cd suites/test && "$SCALINO" test . > "$WORK/log" 2>&1) || { tail -20 log >&2; fail "scopes: cd test && scalino test ."; }
+grep -q "1 passed, 0 failed" log || { tail -20 log >&2; fail "scopes: cd test && scalino test .: suite did not pass"; }
+
 echo "OK"
