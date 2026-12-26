@@ -2425,17 +2425,30 @@ object ScalinoCli:
       val lines = records.toList.map { case (k, r) => s"$k\t${r.hash}\t${r.pkg}\t${r.declaredNames.mkString(",")}\t${r.terms.mkString(",")}" }
       Files.write(path, lines.mkString("\n").getBytes("UTF-8"))
 
-  /** Deletes what `classesDir` holds for the given (package, declared top-level names):
+  /** Deletes what `classesDir` holds for the given (package, declared top-level names) pairs:
    *  `Name.class`/`Name.tasty`/`Name.nir` plus nested outputs (`Name$.class`, `Name$Inner.class`),
-   *  matched by filename prefix. Called before recompiling a changed file (a renamed or removed
-   *  class would otherwise stay on the link classpath) and for files dropped from the source set. */
-  def purgeArtifactsFor(classesDir: Path, pkg: String, names: List[String]): Unit =
-    val dir = if pkg.isEmpty then classesDir else pkg.split("\\.").foldLeft(classesDir)(_.resolve(_))
-    if Files.exists(dir) then
-      names.foreach { n =>
-        Option(dir.toFile.listFiles((_, name) => name == s"$n.class" || name == s"$n.tasty" || name == s"$n.nir" || name == s"$n.sjsir" || name.startsWith(s"$n$$")))
-          .foreach(_.foreach(f => Files.deleteIfExists(f.toPath)))
-      }
+   *  matched by filename prefix. Called before recompiling the changed files (a renamed or removed
+   *  class would otherwise stay on the link classpath) and for files dropped from the source set.
+   *  Each package directory is listed once, whatever the number of names: listing it once per name
+   *  made purging 40 files of a 6000-output package take longer than compiling them. */
+  def purgeArtifacts(classesDir: Path, records: Iterable[(String, List[String])]): Unit =
+    records.groupMap(_._1)(_._2).foreach { (pkg, nameLists) =>
+      val dir = if pkg.isEmpty then classesDir else pkg.split("\\.").foldLeft(classesDir)(_.resolve(_))
+      val names = nameLists.flatten.toSet
+      // Outputs by the part of their name before the first `$` or `.`: a name's outputs all share
+      // the first part of the name (`Fib$package` -> `Fib`), so only that bucket is checked.
+      def stem(n: String): String =
+        val i = n.indexWhere(c => c == '$' || c == '.')
+        if i < 0 then n else n.substring(0, i)
+      val byStem = names.groupBy(stem)
+      if names.nonEmpty && Files.isDirectory(dir) then
+        Option(dir.toFile.list()).foreach(_.foreach { file =>
+          byStem.get(stem(file)).foreach { candidates =>
+            if candidates.exists(n => file == s"$n.class" || file == s"$n.tasty" || file == s"$n.nir" || file == s"$n.sjsir" || file.startsWith(s"$n$$")) then
+              Files.deleteIfExists(dir.resolve(file))
+          }
+        })
+    }
 
   /** The scalino-dotc compile step, shared by `buildBinary` and `scalino test` (which compiles once
    *  to scan classfiles for test discovery before a mainClass exists). Incremental by default;
@@ -2511,8 +2524,10 @@ object ScalinoCli:
         val identifierRe = "[A-Za-z_][A-Za-z0-9_]*".r
         def usedNames(text: String): Set[String] =
           identifierRe.findAllMatchIn(text).map(_.matched).toSet.intersect(allKnownNames)
-        val usedBy = texts.view.mapValues(usedNames).toMap
-        def dependentsOf(n: String): Iterable[String] = usedBy.collect { case (p, used) if used(n) => p }
+        // name -> the files mentioning it, built once (a scan of every file per name was quadratic)
+        lazy val usersOf: Map[String, List[String]] =
+          texts.toList.flatMap { case (p, t) => usedNames(t).toList.map(_ -> p) }.groupMap(_._1)(_._2)
+        def dependentsOf(n: String): Iterable[String] = usersOf.getOrElse(n, Nil)
 
         // BFS closure: if A is invalidated, so is anyone mentioning a name A declares.
         val invalid = scala.collection.mutable.LinkedHashSet.empty[String]
@@ -2524,9 +2539,17 @@ object ScalinoCli:
         // `test/Fib.scala`; `object Fib`, whose purge takes every `Fib$*`, and `Fib$package`) lose
         // each other's outputs when one is purged: they recompile together.
         def overlap(a: String, b: String) = a == b || a.startsWith(b + "$") || b.startsWith(a + "$")
+        // Overlapping names share the part before their first `$`: only files declaring a name with
+        // that stem in the same package are compared (comparing against every file was quadratic).
+        def stem(n: String): String = n.indexOf('$') match { case -1 => n; case i => n.substring(0, i) }
+        val declarersByStem: Map[(String, String), List[String]] =
+          curDeclared.toList.flatMap { case (q, ns) => ns.map(n => (curPkg(q), stem(n)) -> q) }.groupMap(_._1)(_._2)
         def sameOutputs(p: String): Iterable[String] =
           val names = (curDeclared.getOrElse(p, Nil) ++ m.files.get(p).toList.flatMap(_.declaredNames)).distinct
-          curDeclared.collect { case (q, ns) if q != p && curPkg(q) == curPkg(p) && ns.exists(n => names.exists(overlap(n, _))) => q }
+          val pkg = curPkg(p)
+          names.flatMap(n => declarersByStem.getOrElse((pkg, stem(n)), Nil)).distinct.filter { q =>
+            q != p && curDeclared(q).exists(n => names.exists(overlap(n, _)))
+          }
         while queue.nonEmpty do
           val p = queue.dequeue()
           sameOutputs(p).foreach(markInvalid)
@@ -2539,10 +2562,8 @@ object ScalinoCli:
       Files.createDirectories(classesDir)
     else
       Files.createDirectories(classesDir)
-      for p <- toCompile do
-        prev.flatMap(_.files.get(p.toString)).foreach(r => purgeArtifactsFor(classesDir, r.pkg, r.declaredNames))
-      for (_, r) <- removedRecords do
-        purgeArtifactsFor(classesDir, r.pkg, r.declaredNames)
+      val purged = toCompile.flatMap(p => prev.flatMap(_.files.get(p.toString))) ++ removedRecords.map(_._2)
+      purgeArtifacts(classesDir, purged.map(r => r.pkg -> r.declaredNames))
 
     var output = ""
     if toCompile.nonEmpty then
