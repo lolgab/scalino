@@ -2195,6 +2195,7 @@ object ScalinoCli:
     seen.toList
 
   def expandSources(paths: List[Path]): List[Path] =
+    paths.filter(Files.isDirectory(_)).foreach(noteScopeRoot)
     val base = paths.flatMap(p => if Files.isDirectory(p) then collectScalaFiles(p) else List(p)).distinct
     applyFileAndExcludeDirectives(base, paths)
 
@@ -2219,22 +2220,44 @@ object ScalinoCli:
 
   // Anything under `src/main/` is main scope even if a package directory is called `test`
   // (`src/main/scala/app/test/Foo.scala` is `package app.test`).
+  /** Directories named on the command line (or as modules) outside the working directory. */
+  private val outsideScopeRoots = scala.collection.mutable.LinkedHashSet.empty[Path]
+
+  private def noteScopeRoot(dir: Path): Unit =
+    val abs = dir.toAbsolutePath.normalize
+    if !abs.startsWith(Paths.get("").toAbsolutePath.normalize) then outsideScopeRoots += abs
+
+  /** The path segments the scopes look at: the path from the working directory, or for a source
+   *  outside it, from the parent of the directory it was found in (a file named on its own: its name).
+   *  Never the absolute path: a project checked out under a directory called `test`, `bench` or
+   *  `fuzz` is not all tests. (Sources found by walking a directory are absolute here: Scala Native's
+   *  Path.toFile makes them so.) */
+  private def scopeSegments(p: Path): List[String] =
+    val abs = p.toAbsolutePath.normalize
+    val cwd = Paths.get("").toAbsolutePath.normalize
+    val rel =
+      if abs.startsWith(cwd) then cwd.relativize(abs)
+      else outsideScopeRoots.filter(abs.startsWith(_)).maxByOption(_.getNameCount) match
+        case Some(root) => Option(root.getParent).fold(abs)(_.relativize(abs))
+        case None => abs.getFileName
+    rel.iterator().asScala.map(_.toString).toList
+
   def isTestSource(p: Path): Boolean =
-    val segments = p.iterator().asScala.map(_.toString).toList
+    val segments = scopeSegments(p)
     val underSrcMain = segments.zip(segments.drop(1)).contains(("src", "main"))
     p.getFileName.toString.endsWith(".test.scala") || (!underSrcMain && segments.contains("test"))
 
   /** Benchmark scope, only `scalino bench` builds it: `<name>.bench.scala`, or a path segment named `bench`
    *  or `benches` (outside `src/main/`, as for tests). A benchmark under `test/` is a benchmark. */
   def isBenchSource(p: Path): Boolean =
-    val segments = p.iterator().asScala.map(_.toString).toList
+    val segments = scopeSegments(p)
     val underSrcMain = segments.zip(segments.drop(1)).contains(("src", "main"))
     p.getFileName.toString.endsWith(".bench.scala") || (!underSrcMain && segments.exists(s => s == "bench" || s == "benches"))
 
   /** Fuzz scope, only `scalino fuzz` builds it: `<name>.fuzz.scala`, or a path segment named `fuzz` (outside
    *  `src/main/`, as for tests). The corpus and artifacts directories under `fuzz/` hold inputs, not sources. */
   def isFuzzSource(p: Path): Boolean =
-    val segments = p.iterator().asScala.map(_.toString).toList
+    val segments = scopeSegments(p)
     val underSrcMain = segments.zip(segments.drop(1)).contains(("src", "main"))
     p.getFileName.toString.endsWith(".fuzz.scala") || (!underSrcMain && segments.contains("fuzz"))
 
