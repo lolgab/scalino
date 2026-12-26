@@ -47,9 +47,12 @@ object Sanitize:
       val bytes = line.toByteArray
       line.reset()
       val text = new String(bytes, StandardCharsets.UTF_8)
-      val replaced = if text.contains("_S") then demangleAll(text) else text
-      out.write(replaced.getBytes(StandardCharsets.UTF_8))
-      out.flush()
+      // libFuzzer on macOS, in a `scalino fuzz` build without a sanitizer: it looks the sanitizer's hooks
+      // up by name and says so for each one it doesn't find, on every run
+      if !text.startsWith("WARNING: Failed to find function \"__sanitizer_") then
+        val replaced = if text.contains("_S") then demangleAll(text) else text
+        out.write(replaced.getBytes(StandardCharsets.UTF_8))
+        out.flush()
     val buf = new Array[Byte](8192)
     var n = in.read(buf)
     while n != -1 do
