@@ -465,6 +465,96 @@ and the Scala.js library on Scala.js) are left out. When the locale isn't UTF-8
 (`LANG=C`), or in the old Windows console, the tree is drawn with `|--` and
 `` `-- `` instead; `--charset utf8` or `--charset ascii` picks one.
 
+### Known vulnerabilities
+
+`scalino deps audit` looks every dependency of the build up in the
+[OSV database](https://osv.dev), which carries GitHub's security advisories for
+Maven artifacts:
+
+```console
+$ scalino deps audit
+Checking 41 dependencies (Scala Native) against osv.dev (only their group:artifact:version is sent)
+
+org.http4s::http4s-ember-core::0.23.34  (via org.http4s::http4s-ember-server::0.23.34)
+  CRITICAL GHSA-8h4c-x2wg-6xp8 (CVE-2026-69204)  Http4s Ember accepts Transfer-Encoding combined with Content-Length (CL.TE request smuggling)
+           fixed in 0.23.35, 1.0.0-M47 -- https://osv.dev/vulnerability/GHSA-8h4c-x2wg-6xp8
+  HIGH     GHSA-6m4x-pp6q-5jmm (CVE-2026-69202)  Http4s Ember HTTP/2: unbounded inbound body buffering
+           fixed in 0.23.35, 1.0.0-M47 -- https://osv.dev/vulnerability/GHSA-6m4x-pp6q-5jmm
+...
+org.http4s::http4s-ember-server::0.23.34  (dependency)
+  HIGH     GHSA-fm4g-76c9-7w69 (CVE-2026-69208)  Http4s: DigestAuth nonce map grows unbounded
+           fixed in 0.23.35, 1.0.0-M47 -- https://osv.dev/vulnerability/GHSA-fm4g-76c9-7w69
+...
+16 vulnerabilities in 4 of 41 dependencies (1 critical, 11 high, 4 medium)
+```
+
+Advisories name the JVM artifact (`http4s-ember-core_3`). The code of
+`http4s-ember-core_native0.5_3` is the same library built for another platform,
+so scalino looks a Scala Native or Scala.js artifact up under both names. The
+versions are the ones `scalino.lock.json` pins, or else a fresh resolution; the
+Scala Native runtime and Scala library that scalino adds are checked too.
+`--test` adds the test dependencies.
+
+It exits with 1 when it finds something, and with 2 when it could not check
+(no network, no database), so CI can tell the two apart. `--severity high` fails
+only from high up (an advisory that gives no severity counts as medium). To accept one,
+give its GHSA or CVE id to `--ignore`, or write it down with the reason in a
+source file:
+
+```scala
+//> using audit.ignore "GHSA-9xww-74xv-gjfp: we don't use DigestAuth"
+```
+
+An ignore that no longer matches anything is pointed out. `--format json` is
+for scripts, and on GitHub Actions each finding is also an annotation.
+
+What goes to osv.dev is the group, artifact and version of each dependency, and
+nothing else: no project name, no paths. To send nothing at all, download OSV's
+Maven database once (about 11 MB) and check against that copy:
+
+```console
+$ scalino deps audit --update-db
+Downloaded 7372 advisories into ~/.cache/scalino/osv
+$ scalino deps audit --offline
+```
+
+`--db <dir>` points at a copy somewhere else (`all.zip` and `index.tsv` as
+`--update-db` writes them, or a directory of OSV `.json` files, such as an
+internal mirror). The check itself is the same as osv.dev's: the two gave the
+same 16 findings on the project above.
+
+`scalino deps sbom` prints a [CycloneDX](https://cyclonedx.org) 1.5 bill of
+materials, and `scalino package --sbom -o app` writes `app.cdx.json` next to the
+binary. Each dependency is there with its purl and the SHA-256 of its jar (from
+the lockfile, or the coursier cache), as is the runtime scalino links in, and
+which artifact depends on which. Test dependencies are not part of the binary
+and are left out (`deps sbom --test` adds them).
+
+`scalino deps lock` and `scalino package` run the same check when they are done,
+as a warning:
+
+```console
+$ scalino deps lock
+scalino: locking org.http4s::http4s-ember-server::0.23.34, org.http4s::http4s-dsl::0.23.34
+Wrote scalino.lock.json (32 artifacts in 1 dependency set(s))
+scalino: warning: 16 known vulnerabilities in the dependencies (1 critical, 11 high, 4 medium)
+  org.http4s::http4s-ember-core::0.23.34: GHSA-8h4c-x2wg-6xp8 (critical) and 11 more, fixed in 0.23.35
+  org.http4s::http4s-core::0.23.34: GHSA-3j86-pj9g-jchr (high) and 1 more, fixed in 0.23.35
+  org.http4s::http4s-ember-server::0.23.34: GHSA-fm4g-76c9-7w69 (high), fixed in 0.23.35
+  org.http4s::http4s-server::0.23.34: GHSA-crq5-92j2-j7wv (medium), fixed in 0.23.35
+  `scalino deps audit` for the details, `--no-audit` or `//> using audit.warn false` to not check here
+```
+
+They never fail because of it, and when the check can't be made (no network)
+they say so in one line. They use the downloaded database when there is one,
+and osv.dev otherwise, with a short timeout. They don't check on CI (when `CI` is set),
+where `deps audit` is the step to run; `SCALINO_AUDIT=1` turns it on there, and
+`--no-audit`, `SCALINO_AUDIT=0` or this line in a source file turn it off:
+
+```scala
+//> using audit.warn false
+```
+
 ### Formatting
 
 `scalino fmt` is scalafmt. scalafmt is published for Scala Native, so scalino
@@ -1314,6 +1404,9 @@ scalino package --format brew --release-url https://github.com/me/app/releases/d
 The package metadata comes from these directives:
 `//> using packageName|packageVersion|packageDescription|packageMaintainer|packageLicense|packageHomepage|packageDep|packageFile|packageDockerBase|packageDockerImage|packageReleaseUrl`
 (see `scalino package --help`).
+
+`--sbom` also writes a CycloneDX bill of materials next to the output (see
+[Known vulnerabilities](#known-vulnerabilities)).
 
 With [cross-compilation](#cross-compilation) one machine can build every target
 into the same output directory. Building each OS and architecture on its own CI

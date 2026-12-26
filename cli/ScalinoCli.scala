@@ -1163,7 +1163,7 @@ object ScalinoCli:
 
   /** Parsed `scalino.lock.json` (dependency-set key -> artifacts in classpath
    *  order); empty if the file doesn't exist. */
-  private def loadLock(): Map[String, List[LockArtifact]] =
+  def loadLock(): Map[String, List[LockArtifact]] =
     lockCache.getOrElse {
       val p = Paths.get(LockFileName)
       val parsed =
@@ -3840,6 +3840,9 @@ object ScalinoCli:
        |  --pkg-name <name>         package name (default: the main class, lowercased)
        |  --pkg-version <version>   package version
        |  --release-url <url>       where the tarballs will be published (brew)
+       |  --sbom                    also write <out>.cdx.json, a CycloneDX bill of materials (see `deps sbom`)
+       |  --no-audit                do not look the dependencies up for known vulnerabilities afterwards
+       |                             (see `deps audit`)
        |""".stripMargin
 
   private def packageDirectivesBlock: String =
@@ -4069,7 +4072,8 @@ object ScalinoCli:
        |  `scalino deps lock <sources...>` resolves all dependencies and writes $LockFileName
        |  (per artifact: cache-relative path, URL, sha256; per set, the dependency graph). While
        |  it exists, builds and `deps tree` use it instead of resolving -- reproducible, and
-       |  fetchable up front by Nix and friends.
+       |  fetchable up front by Nix and friends. Like `package`, it then warns about dependencies
+       |  with known vulnerabilities (`deps audit`); --no-audit to skip that.
        |""".stripMargin
 
   private def publishOpts(local: Boolean): String =
@@ -4498,6 +4502,8 @@ object ScalinoCli:
          |  scalino deps outdated [dep...]         the dependencies that have a newer stable version
          |  scalino deps update [dep...]           move them to it
          |  scalino deps lock <sources...>         resolve dependencies and write scalino.lock.json
+         |  scalino deps audit [options]           check the dependencies for known vulnerabilities (osv.dev)
+         |  scalino deps sbom [-o file]            a CycloneDX bill of materials of the dependencies
          |  scalino fmt [scalafmt options] [path...]  format the sources with scalafmt (the version in .scalafmt.conf)
          |  scalino lint [sources...] [--fix] [--max-warnings <n>|--warn-only] [options]  the compiler's warnings for the main and test sources; fails on any
          |  scalino migrate [sources...] [--future] [options]  rewrite the sources for this Scala version
@@ -4677,6 +4683,8 @@ object ScalinoCli:
               |  scalino deps outdated [dep...]       the dependencies that have a newer stable version
               |  scalino deps update [dep...]         move them to it
               |  scalino deps lock [sources]          resolve every dependency set and write $LockFileName
+              |  scalino deps audit [sources]         check them for known vulnerabilities (osv.dev)
+              |  scalino deps sbom [sources] [-o f]   a CycloneDX bill of materials of them
               |
               |`scalino deps <command> --help` for one command's options.
               |""".stripMargin
@@ -4705,6 +4713,44 @@ object ScalinoCli:
               |
               |The build options that change what is resolved apply: --js, --dep, -r, --offline.
               |With $LockFileName the graph it recorded is shown; else only POMs are read.
+              |""".stripMargin
+      case "deps audit" | "deps sbom" =>
+        head("scalino deps audit [options]\n  scalino deps sbom [-o <file>] [options]",
+          "Check the dependencies for known vulnerabilities, or list them as a bill of materials.") +
+          s"""|`deps audit` looks every dependency of the build up in the OSV database (https://osv.dev),
+              |which has GitHub's advisories for Maven artifacts. A Scala Native or Scala.js artifact is
+              |also looked up under its JVM name (http4s-core_native0.5_3 as http4s-core_3), which is what
+              |advisories name. The versions are the ones scalino.lock.json pins, or a fresh resolution.
+              |Exit status: 1 when it finds a vulnerability at or above --severity, 2 when it could not check.
+              |
+              |What is sent to osv.dev is each dependency's group:artifact:version, nothing else. To send
+              |nothing, download OSV's Maven database once (about 11 MB) and check against that copy:
+              |
+              |  --update-db              download it into ${Audit.dbRoot} ($$SCALINO_OSV_DB)
+              |  --offline                check against it, no network
+              |  --db <dir>               check against the database in <dir> (all.zip + index.tsv, or OSV .json files)
+              |  --test                   the test dependencies too
+              |  --severity <level>       fail only from this level up: low (default), medium, high, critical;
+              |                           an advisory that gives no severity counts as medium
+              |  --ignore <id>[,<id>]     do not fail on these advisories (GHSA or CVE id); or in a source file:
+              |                             //> using audit.ignore "GHSA-xxxx-xxxx-xxxx: why it does not apply"
+              |  --format json            machine-readable output
+              |
+              |On GitHub Actions each finding is also an annotation.
+              |
+              |`deps lock` and `package` run the same check when they are done, as a warning that never
+              |fails them: against the downloaded database when there is one, else osv.dev with a short
+              |timeout. Not on CI ($$CI set) unless SCALINO_AUDIT=1; never with --no-audit,
+              |SCALINO_AUDIT=0, or in a source file:
+              |                             //> using audit.warn false
+              |
+              |`deps sbom` prints a CycloneDX 1.5 JSON bill of materials (or writes it with -o): every
+              |dependency with its purl and SHA-256, the Scala Native or Scala.js runtime scalino adds, and
+              |which depends on which. `scalino package --sbom -o app` writes app.cdx.json next to the binary.
+              |
+              |  scalino deps audit
+              |  scalino deps audit --severity high --test
+              |  scalino deps sbom -o bom.json
               |""".stripMargin
       case "fmt" =>
         head("scalino fmt [scalafmt options] [files or directories...]", "Format Scala sources with scalafmt.") +
@@ -5266,7 +5312,8 @@ object ScalinoCli:
         checkSignal()
         watching()
 
-  def handleRunOrCompile(mode: String, args: Array[String]): Unit =
+  /** `afterBuild` runs once a build without `-w` has succeeded, before scalino exits (`package --sbom`). */
+  def handleRunOrCompile(mode: String, args: Array[String], afterBuild: () => Unit = () => ()): Unit =
     val o = commandOpts(args)
     if mode == "compile" && o.out.isDefined then
       die("compile: -o/--output is not valid here -- use 'scalino package -o' to produce a binary")
@@ -5300,7 +5347,10 @@ object ScalinoCli:
         catch case BuildFailed(msg) => reportBuildFailure(msg)
       }
     else
-      try sys.exit(buildAndMaybeRun(mode, expanded, o))
+      try
+        val exit = buildAndMaybeRun(mode, expanded, o)
+        if exit == 0 then afterBuild()
+        sys.exit(exit)
       catch case BuildFailed(msg) => exitBuildFailure(msg)
 
   // `run --interpret` and `repl`: scalino-dotc runs the program's TASTy on its tree interpreter (the
@@ -5676,8 +5726,9 @@ object ScalinoCli:
   private val completionSubcommands = "run compile package test bench debug repl setup-ide publish publish-local clean sysroot daemon coverage profile init deps fmt lint migrate doctor upgrade version completions help"
   private val completionSysrootActions = "build list path"
   private val completionDaemonActions = "status stop"
-  private val completionDepsActions = "tree why add remove outdated update lock"
+  private val completionDepsActions = "tree why add remove outdated update lock audit sbom"
   private val completionDepsOptions = "--depth --test -t --duplicates -d --json --charset -h --help"
+  private val completionAuditOptions = "--test --format --severity --ignore --db --update-db --offline -h --help"
   private val completionCompletionsActions = "bash zsh fish install"
   private def completionTemplates: String = Init.templates.map(_.name).mkString(" ")
   // The commands that are not builds have options of their own, offered after their name only.
@@ -5710,7 +5761,7 @@ object ScalinoCli:
     "--native-gc-stw-sweep --native-heap-histogram --native-debug-info --native-optimize --sanitize " +
     "--js --native --platform --js-mode --js-client-out --js-module-kind --js-emit-source-maps --js-no-opt --js-check-ir --js-header --js-es-version --js-module-split-style --js-small-module-for-package " +
     "--js-avoid-classes --js-avoid-lets-and-consts --js-allow-big-ints-for-longs --js-emit-wasm --js-runtime " +
-    "--formats --package-name --package-version " +
+    "--formats --package-name --package-version --sbom --no-audit " +
     "--organization --name --module-name --project-version --compute-version --url --license --vcs --description --developer " +
     "--version-scheme --publish-repository --gpg-key --gpg-option --secret-key --secret-key-password --signer --user --password " +
     "--sources --doc --ivy2-home --m2 --m2-home --dummy --manual-release --test --break --lldb-command --batch --dap --fix --future --max-warnings --warn-only -h --help --help-full"
@@ -5753,6 +5804,14 @@ object ScalinoCli:
        |        add) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "$completionAddOptions" -- "$$cur")); return ;;
        |        remove|outdated|update) [[ "$$cur" == -* ]] && COMPREPLY=($$(compgen -W "-h --help" -- "$$cur")); return ;;
        |        lock) ;;
+       |        audit|sbom)
+       |          case "$$prev" in
+       |            --severity) COMPREPLY=($$(compgen -W "low medium high critical" -- "$$cur")); return ;;
+       |            --format) COMPREPLY=($$(compgen -W "text json" -- "$$cur")); return ;;
+       |            --ignore) return ;;
+       |            --db) COMPREPLY=($$(compgen -d -- "$$cur")); return ;;
+       |          esac
+       |          if [[ "$$cur" == -* ]]; then COMPREPLY=($$(compgen -W "$completionAuditOptions $$options" -- "$$cur")); return; fi ;;
        |        *)
        |          case "$$prev" in --depth) return ;; --charset) COMPREPLY=($$(compgen -W "utf8 ascii" -- "$$cur")); return ;; esac
        |          if [[ "$$cur" == -* ]]; then COMPREPLY=($$(compgen -W "$completionDepsOptions $$options" -- "$$cur")); return; fi ;;
@@ -5847,6 +5906,14 @@ object ScalinoCli:
        |        add) [[ "$$words[CURRENT]" == -* ]] && compadd -- $completionAddOptions; return ;;
        |        remove|outdated|update) [[ "$$words[CURRENT]" == -* ]] && compadd -- -h --help; return ;;
        |        lock) if [[ "$$words[CURRENT]" == -* ]]; then compadd -- $${options[@]}; else _files; fi; return ;;
+       |        audit|sbom)
+       |          case "$${words[CURRENT-1]}" in
+       |            --severity) _values 'severity' low medium high critical; return ;;
+       |            --format) _values 'format' text json; return ;;
+       |            --db) _files -/; return ;;
+       |          esac
+       |          if [[ "$$words[CURRENT]" == -* ]]; then compadd -- $completionAuditOptions $${options[@]}; else _files; fi
+       |          return ;;
        |      esac
        |      case "$${words[CURRENT-1]}" in --depth) return ;; --charset) _values 'charset' utf8 ascii; return ;; esac
        |      if [[ "$$words[CURRENT]" == -* ]]; then compadd -- $completionDepsOptions $${options[@]}; else _files; fi
@@ -5961,6 +6028,10 @@ object ScalinoCli:
        |complete -c scalino -n '__fish_seen_subcommand_from completions' -f -a "$completionCompletionsActions"
        |complete -c scalino -n '__fish_seen_subcommand_from help; and test (count (commandline -opc)) -eq 2' -f -a "$completionSubcommands"
        |complete -c scalino -n '__fish_seen_subcommand_from daemon; and not __fish_seen_subcommand_from $completionDaemonActions' -f -a "$completionDaemonActions"
+       |complete -c scalino -n '__fish_seen_subcommand_from deps; and __fish_seen_subcommand_from audit' -l severity -x -a "low medium high critical"
+       |complete -c scalino -n '__fish_seen_subcommand_from deps; and __fish_seen_subcommand_from audit' -l ignore -x
+       |complete -c scalino -n '__fish_seen_subcommand_from deps; and __fish_seen_subcommand_from audit' -l db -x -a "(__fish_complete_directories)"
+       |complete -c scalino -n '__fish_seen_subcommand_from deps; and __fish_seen_subcommand_from audit' -l update-db
        |complete -c scalino -n '__fish_seen_subcommand_from daemon; and __fish_seen_subcommand_from stop' -f -a "all"
        |complete -c scalino -n '__fish_seen_subcommand_from deps; and not __fish_seen_subcommand_from $completionDepsActions' -f -a "$completionDepsActions"
        |${ownOptions("deps", completionDepsOptions)}
@@ -6117,7 +6188,7 @@ object ScalinoCli:
       // step, no native binary, no -o requirement. `package` is the one that
       // links a native binary and requires -o.
       case "compile" => handleRunOrCompile("compile", args.drop(1))
-      case "package" => handleRunOrCompile("package", args.drop(1))
+      case "package" => Audit.packageCommand(args.drop(1))
       case "test" => handleTest(args.drop(1))
       case "bench" => Bench.handle(args.drop(1))
       case "debug" => Debug.handle(args.drop(1))

@@ -566,6 +566,14 @@ jobs:
         shell: bash
         run: ./tests/deps/run.sh dist/scalino
 
+      - name: Smoke test -- deps audit and SBOM
+        if: matrix.test == 'js'
+        # `deps audit` against made-up advisories in an offline database (never osv.dev), the
+        # Scala Native -> JVM name matching, ignores, exit codes; `deps sbom` and `package --sbom`.
+        # See tests/audit/run.sh.
+        shell: bash
+        run: ./tests/audit/run.sh dist/scalino
+
       - name: Smoke test -- coverage
         if: matrix.test == 'js'
         # `test --coverage` / `run --coverage`: what is measured, incremental statement maps, every
