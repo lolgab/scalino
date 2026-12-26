@@ -20,6 +20,8 @@
 //   would have called into Scala before the runtime existed.
 // - A Scala exception escaping the target is a crash: the driver prints it with its stack trace and
 //   aborts, which is libFuzzer's cue to write the input to the artifacts directory.
+// - Built with AddressSanitizer unless `--sanitize` (or `//> using nativeSanitize`) picks another one
+//   or `none`, as cargo fuzz does, and in release-fast mode.
 // - The binary's stderr goes through `Sanitize.pump`, which demangles symbols in sanitizer reports and
 //   drops libFuzzer's warnings about sanitizer hooks a build without a sanitizer doesn't have.
 //
@@ -150,8 +152,12 @@ object Fuzz:
     val driverClasses = compileTestDriver(driverSrc, "fuzz-driver-classes", classesDir, cc, options, !o.noIncremental, js = false)
 
     // release-fast unless the project or --native-mode says otherwise: libFuzzer gets through more
-    // inputs a second, and coverage, cmp tracing and the sanitizers work the same in it
-    val ob = o.copy(cliNativeMode = o.cliNativeMode.orElse(directives.nativeMode).orElse(Some("release-fast")))
+    // inputs a second, and coverage, cmp tracing and the sanitizers work the same in it.
+    // AddressSanitizer unless --sanitize or the project says otherwise (`--sanitize none`), as cargo
+    // fuzz does: an overflow in C or Ptr code is a bug a fuzzer is there to find, and costs 10-15%.
+    val ob = o.copy(
+      cliNativeMode = o.cliNativeMode.orElse(directives.nativeMode).orElse(Some("release-fast")),
+      cliSanitize = o.cliSanitize.orElse(directives.nativeSanitize).orElse(Some("address")))
     val base = resolveNativeOpts(directives, ob)
     if base.targetTriples.nonEmpty then
       fail(s"fuzz: builds for this machine, not for ${base.targetTriples.mkString(", ")}: libFuzzer comes with the host's clang")
@@ -173,12 +179,10 @@ object Fuzz:
     Files.createDirectories(corpus)
     Files.createDirectories(artifacts)
     val before = listFiles(artifacts).toSet
-    // Value profiling: a comparison that comes closer to equal counts as progress. Scala Native widens a
-    // byte to an Int before comparing it and turns short `&&` chains into straight-line code, so plain
-    // edge coverage often can't tell that an input got one byte closer to a magic value; with it,
-    // libFuzzer gets there in seconds. `-- -use_value_profile=0` turns it off.
+    // libFuzzer's defaults otherwise. `-- -use_value_profile=1` is the one worth knowing about (see the
+    // README): a byte compared with a constant is often found only with it.
     val libFuzzerArgs =
-      List(s"-artifact_prefix=$artifacts/", "-use_value_profile=1") ++
+      List(s"-artifact_prefix=$artifacts/") ++
         flags.maxLen.map(n => s"-max_len=$n") ++
         o.progArgs
     val mode =
@@ -193,7 +197,12 @@ object Fuzz:
           List(corpus.toString)
     // the binary's own path as libFuzzer sees it: it runs it again for --jobs and --minimize
     val cmd = List(binPath.toAbsolutePath.toString) ++ libFuzzerArgs ++ mode
-    val env = runEnvOf(directives, o) ++ Map("SCALINO_FUZZ_TARGET" -> target)
+    // macOS: AddressSanitizer looks up names with atos unless told otherwise, and atos now and then
+    // gave up on a fuzzing run's report (1 run in 4 came out as bare addresses, 0 in 6 with this)
+    val symbolizer =
+      if !nativeOpts.sanitize.contains("address") || sys.env.contains("ASAN_SYMBOLIZER_PATH") then Map.empty
+      else Profile.findLlvmSymbolizer.map(p => Map("ASAN_SYMBOLIZER_PATH" -> p)).getOrElse(Map.empty)
+    val env = runEnvOf(directives, o) ++ symbolizer ++ Map("SCALINO_FUZZ_TARGET" -> target)
     if !o.quiet then
       val what =
         if flags.minimize then s"Minimizing ${inputs.head}"
@@ -415,6 +424,10 @@ object Fuzz:
        |  private def printTrace(t: Throwable, prefix: String): Unit =
        |    System.err.println(prefix + t)
        |    val frames = t.getStackTrace
+       |    // Scala Native captures no stack traces in an AddressSanitizer build
+       |    if scala.scalanative.meta.LinktimeInfo.asanEnabled then
+       |      if frames.isEmpty && prefix != "Caused by: " then
+       |        System.err.println("\t(no stack trace with AddressSanitizer: replay the input with --sanitize none for one)")
        |    var k = 0
        |    while k < frames.length && !frames(k).getClassName.startsWith("scalino.fuzz.Driver") do
        |      System.err.println("\tat " + frames(k))

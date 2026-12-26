@@ -2768,7 +2768,8 @@ object ScalinoCli:
 
   def resolveNativeOpts(directives: Directives, o: RunOpts): NativeOpts =
     val triples = targetTriplesOf(directives, o)
-    o.cliSanitize.orElse(directives.nativeSanitize).foreach { s =>
+    val sanitizer = Sanitize.chosen(o.cliSanitize.orElse(directives.nativeSanitize))
+    sanitizer.foreach { s =>
       // the sanitizer runtimes come with the host's clang, the cross sysroots have none
       if triples.nonEmpty then fail(s"--sanitize $s builds for this machine, not for ${triples.mkString(", ")}")
       if isWindows then fail("--sanitize isn't supported on Windows")
@@ -2797,10 +2798,10 @@ object ScalinoCli:
       // binary noticeably bigger and slower to link, so it is only emitted on request,
       // or with --sanitize, whose reports then point at file:line.
       debugInfo = o.cliNativeDebugInfo.orElse(directives.nativeDebugInfo)
-        .getOrElse(o.cliSanitize.orElse(directives.nativeSanitize).isDefined),
+        .getOrElse(sanitizer.isDefined),
       // Default-on, same opt-out shape as multithreading above.
       optimize = o.cliNativeOptimize.orElse(directives.nativeOptimize).getOrElse(true),
-      sanitize = o.cliSanitize.orElse(directives.nativeSanitize),
+      sanitize = sanitizer,
       linking = directives.nativeLinking ++ o.cliNativeLinking ++ pkgConfig("--libs", pkgModules),
       compile = directives.nativeCompile ++ o.cliNativeCompile ++ pkgConfig("--cflags", pkgModules),
       cCompile = directives.nativeCCompile ++ o.cliNativeCCompile,
@@ -3995,11 +3996,15 @@ object ScalinoCli:
        |
        |The corpus, the inputs worth keeping, is fuzz/corpus/<target>/: put seed inputs there
        |and commit it, each run starts from it. Without --time or --runs a run goes on until
-       |Ctrl+C. The program is linked in release-fast mode unless `--native-mode` says
-       |otherwise, and combines with `--sanitize address` or `--sanitize undefined` to also
-       |catch memory errors in C code and in Ptr/stackalloc/Zone code (Scala objects are the
+       |Ctrl+C. A magic value compared byte by byte is often found only with libFuzzer's value
+       |profile (`-- -use_value_profile=1`), a keyword compared as a String with a dictionary
+       |(`-- -dict=<file>`) or a seed input that has it.
+       |
+       |The program is linked in release-fast mode with AddressSanitizer, so memory errors in
+       |C code and in Ptr/stackalloc/Zone code are bugs it finds too (Scala objects are the
        |GC's, which AddressSanitizer doesn't look into: an out-of-bounds Array index is an
-       |exception anyway).
+       |exception anyway). `--native-mode` picks another mode, `--sanitize undefined` another
+       |sanitizer, `--sanitize none` none, for 10-15% more inputs a second.
        |
        |libFuzzer comes with clang's compiler-rt: Homebrew's llvm has it, Apple's clang doesn't;
        |on Debian/Ubuntu it is in libclang-rt-<version>-dev. Linux and macOS only.
@@ -4253,9 +4258,10 @@ object ScalinoCli:
        |  --native-optimize[=true|false]  Scala Native's Interflow NIR optimizer pass
        |                                  (on by default; pass =false to skip it, e.g. for
        |                                  faster iterative builds or clearer debug binaries)
-       |  --sanitize <address|thread|undefined>  build with one of clang's sanitizers, and
-       |                             with debug info unless --native-debug-info=false
-       |                             (see "sanitizers" below)
+       |  --sanitize <address|thread|undefined|none>  build with one of clang's sanitizers,
+       |                             and with debug info unless --native-debug-info=false
+       |                             (see "sanitizers" below); none: without (`fuzz` uses
+       |                             address unless told otherwise)
        |""".stripMargin
 
   private def sanitizeNote: String =
@@ -4347,7 +4353,7 @@ object ScalinoCli:
        |  //> using nativeHeapHistogram true   (live-heap histogram GC debug dump; off by default, adds ~7.5MB to binary)
        |  //> using nativeDebugInfo true   (source-level debug info; off by default)
        |  //> using nativeOptimize false   (Interflow NIR optimizer; on by default)
-       |  //> using nativeSanitize address   (address|thread|undefined, see --sanitize)
+       |  //> using nativeSanitize address   (address|thread|undefined|none, see --sanitize)
        |  //> using jsClient ../client         (a Scala.js project, built to a browser script and embedded in this
        |                                             binary as resource /client/main.js; relative to this file, and
        |                                             not compiled into this project)
@@ -5224,7 +5230,7 @@ object ScalinoCli:
     jsPlatform = resolvePlatform(ownDirectives, o) == "js"
     jsRuntime = o.cliJsRuntime.getOrElse("node")
     checkProfile(o, mode)
-    if o.cliSanitize.isDefined then
+    if Sanitize.chosen(o.cliSanitize).isDefined then
       if jsPlatform then fail("--sanitize: a Scala.js program runs on node, which has no clang sanitizers")
       if o.interpret then fail("--sanitize: the interpreter (--interpret) runs no native code, drop one of the two")
     val coverage = startCoverage(o, expandedOrig, mode)
@@ -5538,7 +5544,7 @@ object ScalinoCli:
       jsPlatform = resolvePlatform(ownDirectives, o) == "js"
       jsRuntime = o.cliJsRuntime.getOrElse("node")
       checkProfile(o, "test")
-      if o.cliSanitize.isDefined && jsPlatform then fail("--sanitize: Scala.js tests run on node, which has no clang sanitizers")
+      if Sanitize.chosen(o.cliSanitize).isDefined && jsPlatform then fail("--sanitize: Scala.js tests run on node, which has no clang sanitizers")
       val coverage = startCoverage(o, expanded, "test")
       // The root module's tests, with its upstream modules (main scope) on the class path.
       val (directives, moduleCp) = Modules.prepare(ownDirectives, expanded, if jsPlatform then "js" else "native", o)
