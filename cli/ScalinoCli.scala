@@ -2051,12 +2051,17 @@ object ScalinoCli:
   // directory-arg commands hang for minutes.
   private val skipDirNames = Set(".scalino-build", "target", "out", "vendor")
 
+  /** `fuzz/corpus` and `fuzz/artifacts`: `scalino fuzz`'s inputs, whatever their names. */
+  private def isFuzzInputsDir(dir: Path): Boolean =
+    val name = dir.getFileName.toString
+    (name == "corpus" || name == "artifacts") && Option(dir.getParent).exists(p => Option(p.getFileName).exists(_.toString == "fuzz"))
+
   def collectScalaFiles(dir: Path): List[Path] =
     val entries = Option(dir.toFile.listFiles()).map(_.toList).getOrElse(Nil).sortBy(_.getName)
     entries.flatMap { f =>
       val name = f.getName
       if f.isDirectory then
-        if name.startsWith(".") || skipDirNames(name) then Nil
+        if name.startsWith(".") || skipDirNames(name) || isFuzzInputsDir(f.toPath) then Nil
         else collectScalaFiles(f.toPath)
       else if name.endsWith(".scala") then List(f.toPath)
       else Nil
@@ -2190,6 +2195,7 @@ object ScalinoCli:
     seen.toList
 
   def expandSources(paths: List[Path]): List[Path] =
+    paths.filter(Files.isDirectory(_)).foreach(noteScopeRoot)
     val base = paths.flatMap(p => if Files.isDirectory(p) then collectScalaFiles(p) else List(p)).distinct
     applyFileAndExcludeDirectives(base, paths)
 
@@ -2214,21 +2220,53 @@ object ScalinoCli:
 
   // Anything under `src/main/` is main scope even if a package directory is called `test`
   // (`src/main/scala/app/test/Foo.scala` is `package app.test`).
+  /** Directories named on the command line (or as modules) outside the working directory. */
+  private val outsideScopeRoots = scala.collection.mutable.LinkedHashSet.empty[Path]
+
+  private def noteScopeRoot(dir: Path): Unit =
+    val abs = dir.toAbsolutePath.normalize
+    if !abs.startsWith(Paths.get("").toAbsolutePath.normalize) then outsideScopeRoots += abs
+
+  /** The path segments the scopes look at: the path from the working directory, or for a source
+   *  outside it, from the parent of the directory it was found in (a file named on its own: its name).
+   *  Never the absolute path: a project checked out under a directory called `test`, `bench` or
+   *  `fuzz` is not all tests. (Sources found by walking a directory are absolute here: Scala Native's
+   *  Path.toFile makes them so.) */
+  private def scopeSegments(p: Path): List[String] =
+    val abs = p.toAbsolutePath.normalize
+    val cwd = Paths.get("").toAbsolutePath.normalize
+    val rel =
+      if abs.startsWith(cwd) then cwd.relativize(abs)
+      else outsideScopeRoots.filter(abs.startsWith(_)).maxByOption(_.getNameCount) match
+        case Some(root) => Option(root.getParent).fold(abs)(_.relativize(abs))
+        case None => abs.getFileName
+    rel.iterator().asScala.map(_.toString).toList
+
   def isTestSource(p: Path): Boolean =
-    val segments = p.iterator().asScala.map(_.toString).toList
+    val segments = scopeSegments(p)
     val underSrcMain = segments.zip(segments.drop(1)).contains(("src", "main"))
     p.getFileName.toString.endsWith(".test.scala") || (!underSrcMain && segments.contains("test"))
 
   /** Benchmark scope, only `scalino bench` builds it: `<name>.bench.scala`, or a path segment named `bench`
    *  or `benches` (outside `src/main/`, as for tests). A benchmark under `test/` is a benchmark. */
   def isBenchSource(p: Path): Boolean =
-    val segments = p.iterator().asScala.map(_.toString).toList
+    val segments = scopeSegments(p)
     val underSrcMain = segments.zip(segments.drop(1)).contains(("src", "main"))
     p.getFileName.toString.endsWith(".bench.scala") || (!underSrcMain && segments.exists(s => s == "bench" || s == "benches"))
 
-  /** (main, test): benchmarks are in neither. */
+  /** Fuzz scope, only `scalino fuzz` builds it: `<name>.fuzz.scala`, or a path segment named `fuzz` (outside
+   *  `src/main/`, as for tests). The corpus and artifacts directories under `fuzz/` hold inputs, not sources. */
+  def isFuzzSource(p: Path): Boolean =
+    val segments = scopeSegments(p)
+    val underSrcMain = segments.zip(segments.drop(1)).contains(("src", "main"))
+    p.getFileName.toString.endsWith(".fuzz.scala") || (!underSrcMain && segments.contains("fuzz"))
+
+  /** A source of a scope only its own command builds: a benchmark or a fuzz target. */
+  def isOwnScopeSource(p: Path): Boolean = isBenchSource(p) || isFuzzSource(p)
+
+  /** (main, test): benchmarks and fuzz targets are in neither. */
   def partitionSources(sources: List[Path]): (List[Path], List[Path]) =
-    sources.filterNot(isBenchSource).partition(s => !isTestSource(s))
+    sources.filterNot(isOwnScopeSource).partition(s => !isTestSource(s))
 
   // Compile + link, mirroring bin/scalino-bootstrap with directive-resolved deps on the classpath.
 
@@ -2730,7 +2768,8 @@ object ScalinoCli:
 
   def resolveNativeOpts(directives: Directives, o: RunOpts): NativeOpts =
     val triples = targetTriplesOf(directives, o)
-    o.cliSanitize.orElse(directives.nativeSanitize).foreach { s =>
+    val sanitizer = Sanitize.chosen(o.cliSanitize.orElse(directives.nativeSanitize))
+    sanitizer.foreach { s =>
       // the sanitizer runtimes come with the host's clang, the cross sysroots have none
       if triples.nonEmpty then fail(s"--sanitize $s builds for this machine, not for ${triples.mkString(", ")}")
       if isWindows then fail("--sanitize isn't supported on Windows")
@@ -2759,10 +2798,10 @@ object ScalinoCli:
       // binary noticeably bigger and slower to link, so it is only emitted on request,
       // or with --sanitize, whose reports then point at file:line.
       debugInfo = o.cliNativeDebugInfo.orElse(directives.nativeDebugInfo)
-        .getOrElse(o.cliSanitize.orElse(directives.nativeSanitize).isDefined),
+        .getOrElse(sanitizer.isDefined),
       // Default-on, same opt-out shape as multithreading above.
       optimize = o.cliNativeOptimize.orElse(directives.nativeOptimize).getOrElse(true),
-      sanitize = o.cliSanitize.orElse(directives.nativeSanitize),
+      sanitize = sanitizer,
       linking = directives.nativeLinking ++ o.cliNativeLinking ++ pkgConfig("--libs", pkgModules),
       compile = directives.nativeCompile ++ o.cliNativeCompile ++ pkgConfig("--cflags", pkgModules),
       cCompile = directives.nativeCCompile ++ o.cliNativeCCompile,
@@ -3926,6 +3965,51 @@ object ScalinoCli:
        |  --list                     print the benchmark ids, run nothing (bench only)
        |""".stripMargin
 
+  private def oFuzz: String =
+    s"""|  --time <duration>          stop after this long (whole seconds: 30s, 10m); with --minimize,
+       |                             how long to look for smaller inputs, 60s by default (fuzz only)
+       |  --runs <n>                 stop after n inputs (fuzz only)
+       |  --jobs <n>                 fuzz in n processes at once, sharing the corpus (fuzz only)
+       |  --max-len <n>              inputs of at most n bytes; libFuzzer picks 4096 otherwise (fuzz only)
+       |  --minimize                 shrink the crashing input given after the target (fuzz only)
+       |  --list                     print the fuzz targets, run nothing (fuzz only)
+       |  -- <libFuzzer options>     passed to libFuzzer as they are: `-- -dict=fuzz/json.dict -timeout=5`
+       |""".stripMargin
+
+  private def fuzzNote: String =
+    s"""|`fuzz` builds the main sources with the fuzz targets: `<name>.fuzz.scala` files and
+       |the files under a `fuzz/` directory, which `run`, `test` and `package` leave out. A
+       |target is an object extending scalino.fuzz.FuzzTarget (the small library `fuzz`
+       |compiles in with them):
+       |
+       |  object ParseFuzz extends scalino.fuzz.FuzzTarget:
+       |    def fuzz(data: Array[Byte]): Unit =
+       |      Parser.parse(new String(data, "UTF-8"))
+       |
+       |libFuzzer calls `fuzz` with input after input, keeping the ones that reach code no
+       |earlier input reached and changing those. An exception escaping `fuzz`, a crash, a
+       |sanitizer report, a timeout (libFuzzer's -timeout, 1200s by default) or running out
+       |of memory stops the run; the input is written to fuzz/artifacts/<target>/ and the
+       |command prints how to replay it. scalino.fuzz.Input(data) reads typed values off the
+       |input (int(0, 10), boolean(), string(16), pick(choices)) for targets that take more
+       |than bytes.
+       |
+       |The corpus, the inputs worth keeping, is fuzz/corpus/<target>/: put seed inputs there
+       |and commit it, each run starts from it. Without --time or --runs a run goes on until
+       |Ctrl+C. A magic value compared byte by byte is often found only with libFuzzer's value
+       |profile (`-- -use_value_profile=1`), a keyword compared as a String with a dictionary
+       |(`-- -dict=<file>`) or a seed input that has it.
+       |
+       |The program is linked in release-fast mode with AddressSanitizer, so memory errors in
+       |C code and in Ptr/stackalloc/Zone code are bugs it finds too (Scala objects are the
+       |GC's, which AddressSanitizer doesn't look into: an out-of-bounds Array index is an
+       |exception anyway). `--native-mode` picks another mode, `--sanitize undefined` another
+       |sanitizer, `--sanitize none` none, for 10-15% more inputs a second.
+       |
+       |libFuzzer comes with clang's compiler-rt: Homebrew's llvm has it, Apple's clang doesn't;
+       |on Debian/Ubuntu it is in libclang-rt-<version>-dev. Linux and macOS only.
+       |""".stripMargin
+
   private def benchNote: String =
     s"""|`bench` builds the main sources with the benchmark ones: `<name>.bench.scala` files and
        |the files under a `bench/` or `benches/` directory, which `run`, `test` and `package`
@@ -4174,9 +4258,10 @@ object ScalinoCli:
        |  --native-optimize[=true|false]  Scala Native's Interflow NIR optimizer pass
        |                                  (on by default; pass =false to skip it, e.g. for
        |                                  faster iterative builds or clearer debug binaries)
-       |  --sanitize <address|thread|undefined>  build with one of clang's sanitizers, and
-       |                             with debug info unless --native-debug-info=false
-       |                             (see "sanitizers" below)
+       |  --sanitize <address|thread|undefined|none>  build with one of clang's sanitizers,
+       |                             and with debug info unless --native-debug-info=false
+       |                             (see "sanitizers" below); none: without (`fuzz` uses
+       |                             address unless told otherwise)
        |""".stripMargin
 
   private def sanitizeNote: String =
@@ -4268,7 +4353,7 @@ object ScalinoCli:
        |  //> using nativeHeapHistogram true   (live-heap histogram GC debug dump; off by default, adds ~7.5MB to binary)
        |  //> using nativeDebugInfo true   (source-level debug info; off by default)
        |  //> using nativeOptimize false   (Interflow NIR optimizer; on by default)
-       |  //> using nativeSanitize address   (address|thread|undefined, see --sanitize)
+       |  //> using nativeSanitize address   (address|thread|undefined|none, see --sanitize)
        |  //> using jsClient ../client         (a Scala.js project, built to a browser script and embedded in this
        |                                             binary as resource /client/main.js; relative to this file, and
        |                                             not compiled into this project)
@@ -4335,7 +4420,8 @@ object ScalinoCli:
        |and excluded from `run`/`compile` -- scala-cli's convention. `test`
        |compiles both scopes together (test sources depend on main scope).
        |files called `<name>.bench.scala` and files under `bench/` or `benches/`
-       |are benchmarks: only `bench` builds them, with the main scope.
+       |are benchmarks: only `bench` builds them, with the main scope. Likewise
+       |`<name>.fuzz.scala` files and files under `fuzz/` are fuzz targets, for `fuzz`.
        |""".stripMargin
 
   private def incrementalNote: String =
@@ -4425,6 +4511,7 @@ object ScalinoCli:
          |  scalino run              compile and run
          |  scalino test             compile and run the tests
          |  scalino bench            compile and run the benchmarks (release build)
+         |  scalino fuzz             fuzz the fuzz targets with libFuzzer, replay or shrink a crash
          |  scalino debug            run it in the debugger (LLDB): `scalino debug . --break Main.scala:12`
          |  scalino repl             interactive Scala REPL
          |  scalino compile          compile only
@@ -4481,6 +4568,7 @@ object ScalinoCli:
          |  scalino package <sources...> [options] -o <out>   compile and link a native binary
          |  scalino test [options] [-- <framework args>]   compile and run tests in the current directory
          |  scalino bench [options]                compile, link (release-fast) and run the benchmarks
+         |  scalino fuzz [target] [options]        fuzz a target with libFuzzer (`fuzz <target> <file>`: replay an input)
          |  scalino debug <sources...> [options]   build with debug info and run under LLDB (`--test`: the tests)
          |  scalino debug --dap                    the debug adapter, for editors (launch configuration: see `debug --help`)
          |  scalino repl [sources...] [options]    interactive Scala REPL (interpreted, no linking)
@@ -4532,7 +4620,7 @@ object ScalinoCli:
          |$completionsNote""".stripMargin, out))
 
   val HelpCommands: Set[String] =
-    Set("run", "compile", "package", "test", "bench", "debug", "repl", "setup-ide", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "init", "deps", "doctor", "upgrade", "version", "fmt", "lint", "migrate") ++
+    Set("run", "compile", "package", "test", "bench", "fuzz", "debug", "repl", "setup-ide", "publish", "publish-local", "completions", "clean", "sysroot", "daemon", "coverage", "profile", "init", "deps", "doctor", "upgrade", "version", "fmt", "lint", "migrate") ++
       Deps.Commands.map("deps " + _)
 
   /** `scalino <command> --help`: usage plus only the options/notes that apply to
@@ -4568,6 +4656,12 @@ object ScalinoCli:
           sourcesNote + "\n" + incrementalNote + "\n" +
           opts(common + oWatch + oBench) +
           nativeHeader + nativeOpts + "\n" + jsHeader + "\n" + directivesBlock + "\n" + benchNote
+      case "fuzz" =>
+        head("scalino fuzz [target] [options] [-- <libFuzzer options>]\n  scalino fuzz <target> <input files...>\n  scalino fuzz <target> --minimize <crash file>",
+          "Fuzz a target with libFuzzer, replay inputs on it, or shrink a crashing input.") +
+          sourcesNote + "\n" + incrementalNote + "\n" +
+          opts(common + oFuzz) +
+          nativeHeader + nativeOpts + "\n" + directivesBlock + "\n" + fuzzNote
       case "debug" =>
         head("scalino debug <sources...> [options] [-- <program args>]\n  scalino debug --test [options] [-- <framework args>]\n  scalino debug --dap",
           "Build with debug info and run the program, or the tests, under LLDB.") +
@@ -5136,7 +5230,7 @@ object ScalinoCli:
     jsPlatform = resolvePlatform(ownDirectives, o) == "js"
     jsRuntime = o.cliJsRuntime.getOrElse("node")
     checkProfile(o, mode)
-    if o.cliSanitize.isDefined then
+    if Sanitize.chosen(o.cliSanitize).isDefined then
       if jsPlatform then fail("--sanitize: a Scala.js program runs on node, which has no clang sanitizers")
       if o.interpret then fail("--sanitize: the interpreter (--interpret) runs no native code, drop one of the two")
     val coverage = startCoverage(o, expandedOrig, mode)
@@ -5437,7 +5531,7 @@ object ScalinoCli:
   def handleTest(args: Array[String]): Unit =
     val o = commandOpts(args)
     o.sources.find(!Files.exists(_)).foreach(p => fileNotFound(p))
-    val expanded = expandSources(o.sources).filterNot(isBenchSource)
+    val expanded = expandSources(o.sources).filterNot(isOwnScopeSource)
     if expanded.isEmpty then die("no .scala files found")
 
     def attempt(expandedIn: List[Path]): Int =
@@ -5450,7 +5544,7 @@ object ScalinoCli:
       jsPlatform = resolvePlatform(ownDirectives, o) == "js"
       jsRuntime = o.cliJsRuntime.getOrElse("node")
       checkProfile(o, "test")
-      if o.cliSanitize.isDefined && jsPlatform then fail("--sanitize: Scala.js tests run on node, which has no clang sanitizers")
+      if Sanitize.chosen(o.cliSanitize).isDefined && jsPlatform then fail("--sanitize: Scala.js tests run on node, which has no clang sanitizers")
       val coverage = startCoverage(o, expanded, "test")
       // The root module's tests, with its upstream modules (main scope) on the class path.
       val (directives, moduleCp) = Modules.prepare(ownDirectives, expanded, if jsPlatform then "js" else "native", o)
@@ -5567,7 +5661,7 @@ object ScalinoCli:
 
     if o.watch then
       def resolve() =
-        val srcs = try expandSources(o.sources.filter(Files.exists(_))).filterNot(isBenchSource) catch case _: java.io.IOException => Nil
+        val srcs = try expandSources(o.sources.filter(Files.exists(_))).filterNot(isOwnScopeSource) catch case _: java.io.IOException => Nil
         (srcs, try Modules.watchedSources(parseDirectives(srcs)) catch case _: java.io.IOException => Nil)
       watchLoop(resolve) { current =>
         try attempt(current)
@@ -5700,7 +5794,17 @@ object ScalinoCli:
           moduleProjects(c.modules)
       finally jsPlatform = saved
     }
-    val json = (projects ++ benchProjects ++ moduleProjects(modules) ++ clientProjects).mkString("[\n", ",\n", "\n]\n")
+    // Fuzz targets see main and the `scalino.fuzz` library `fuzz` compiles in with them (Scala Native only).
+    val fuzzSources = allExpanded.filter(p => isFuzzSource(p) && !isBenchSource(p))
+    val fuzzProjects =
+      if fuzzSources.isEmpty || jsPlatform then Nil
+      else
+        val fuzzDirectives = Modules.withUpstream(parseDirectives(fuzzSources), modules)
+        val fuzzCp = resolveDeps((mainDirectives.deps ++ fuzzDirectives.deps ++ o.cliDeps).distinct, depsCache, repos)
+        List(project("fuzz", "main" :: moduleIds(ownDirectives, modules), fuzzSources :+ Fuzz.writeApiSource(),
+          List(fuzzCp) ++ mainDirectives.jars ++ mainDirectives.resourceDirs ++ fuzzDirectives.jars ++ fuzzDirectives.resourceDirs,
+          mainDirectives.options ++ fuzzDirectives.options ++ o.cliOptions))
+    val json = (projects ++ benchProjects ++ fuzzProjects ++ moduleProjects(modules) ++ clientProjects).mkString("[\n", ",\n", "\n]\n")
 
     // Inside .scalino-build/ (patches/scala3-0015) rather than dotty's ".dotty-ide.json" at the
     // root, so one .gitignore entry covers it.
@@ -5723,7 +5827,7 @@ object ScalinoCli:
   // `Sysroot.Supported`) and `sysroot`'s sub-arguments. Prints to stdout, like cargo/rustup
   // (e.g. `scalino completions bash > /etc/bash_completion.d/scalino`).
 
-  private val completionSubcommands = "run compile package test bench debug repl setup-ide publish publish-local clean sysroot daemon coverage profile init deps fmt lint migrate doctor upgrade version completions help"
+  private val completionSubcommands = "run compile package test bench fuzz debug repl setup-ide publish publish-local clean sysroot daemon coverage profile init deps fmt lint migrate doctor upgrade version completions help"
   private val completionSysrootActions = "build list path"
   private val completionDaemonActions = "status stop"
   private val completionDepsActions = "tree why add remove outdated update lock audit sbom"
@@ -5755,7 +5859,7 @@ object ScalinoCli:
     "--main-class --dep --dependency --compile-dep --compile-only-dependency " +
     "-r --repo --repository -S --scala --scala-version -O --scalac-option --scalac-opt " +
     "-w --watch --watching --watching-path --args-file -o --output --format --pkg-name --pkg-version --release-url -v --verbose -q --quiet " +
-    "--color --test-framework --test-only --only --fail-on-regression --save --compare --time --warmup --samples --noise --list --coverage --coverage-report --coverage-dir --coverage-fail-under --coverage-fail-under-branches --coverage-fail-under-file --profile --profile-dir --profile-rate --no-incremental --no-daemon --offline --interpret --repl-init-script --repl-quit-after-init --native-mode --native-gc --native-lto " +
+    "--color --test-framework --test-only --only --fail-on-regression --save --compare --time --warmup --samples --noise --list --runs --jobs --max-len --minimize --coverage --coverage-report --coverage-dir --coverage-fail-under --coverage-fail-under-branches --coverage-fail-under-file --profile --profile-dir --profile-rate --no-incremental --no-daemon --offline --interpret --repl-init-script --repl-quit-after-init --native-mode --native-gc --native-lto " +
     "--native-target-triple --native-sysroot --native-clang --native-clangpp --native-linking --post-link --run-env --native-compile --native-c-compile " +
     "--native-cpp-compile --native-pkg-config --native-prune --native-target --embed-resources --native-multithreading " +
     "--native-gc-stw-sweep --native-heap-histogram --native-debug-info --native-optimize --sanitize " +
@@ -6134,7 +6238,7 @@ object ScalinoCli:
   // Boolean flags are also accepted before the sub-command (`scalino -w compile`, mill/bun-style)
   // and hoisted after it. Value-taking flags aren't: their value looks like the sub-command.
   private val HoistableFlags = Set("-w", "--watch", "-v", "--verbose", "-q", "--quiet", "--no-incremental", "--no-daemon", "--offline")
-  private val HoistTargets = Set("run", "compile", "package", "test", "bench", "setup-ide", "deps", "publish", "publish-local", "repl")
+  private val HoistTargets = Set("run", "compile", "package", "test", "bench", "fuzz", "setup-ide", "deps", "publish", "publish-local", "repl")
 
   def hoistLeadingFlags(args: Array[String]): Array[String] =
     val lead = args.takeWhile(HoistableFlags.contains)
@@ -6174,7 +6278,7 @@ object ScalinoCli:
     Completions.check(args(0))
     // commands that build into ./.scalino-build
     val builds = args(0) match
-      case "run" | "compile" | "package" | "test" | "bench" | "debug" | "repl" | "console" | "publish-local" | "publish" | "lint" | "migrate" => true
+      case "run" | "compile" | "package" | "test" | "bench" | "fuzz" | "debug" | "repl" | "console" | "publish-local" | "publish" | "lint" | "migrate" => true
       case "-h" | "--help" | "--help-full" | "--full-help" | "--version" => false
       case first => first.startsWith("-") || (!KnownCommands.contains(first) && Files.exists(Paths.get(first)))
     if builds then resetBuildDirIfToolchainChanged()
@@ -6191,6 +6295,7 @@ object ScalinoCli:
       case "package" => Audit.packageCommand(args.drop(1))
       case "test" => handleTest(args.drop(1))
       case "bench" => Bench.handle(args.drop(1))
+      case "fuzz" => Fuzz.handle(args.drop(1))
       case "debug" => Debug.handle(args.drop(1))
       case "lint" => Lint.handleLint(args.drop(1))
       case "migrate" => Lint.handleMigrate(args.drop(1))
