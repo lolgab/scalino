@@ -12,6 +12,12 @@ import scala.collection.mutable
 object Sanitize:
   val Names = List("address", "thread", "undefined")
 
+  /** `none`: no sanitizer, for a command that builds with one by default (`fuzz`), or over a directive. */
+  val None_ = "none"
+
+  /** The sanitizer a build gets from `--sanitize` or the directive, `none` being none. */
+  def chosen(v: Option[String]): Option[String] = v.filter(_ != None_)
+
   def isFlag(a: String): Boolean = a == "--sanitize" || a.startsWith("--sanitize=")
 
   /** The sanitizer named at `args(i)`, and how many extra arguments it used. */
@@ -19,14 +25,14 @@ object Sanitize:
     val (v, used) =
       if args(i).startsWith("--sanitize=") then (args(i).drop("--sanitize=".length), 0)
       else if i + 1 < args.length then (args(i + 1), 1)
-      else ScalinoCli.die("--sanitize needs a value: address, thread or undefined")
-    if !Names.contains(v) then ScalinoCli.die(s"--sanitize $v: expected address, thread or undefined")
+      else ScalinoCli.die("--sanitize needs a value: address, thread, undefined or none")
+    if !Names.contains(v) && v != None_ then ScalinoCli.die(s"--sanitize $v: expected address, thread, undefined or none")
     (v, used)
 
   /** The value of a `//> using nativeSanitize` directive. */
   def checkDirective(v: String): String =
-    if Names.contains(v) then v
-    else ScalinoCli.fail(s"//> using nativeSanitize $v: expected address, thread or undefined")
+    if Names.contains(v) || v == None_ then v
+    else ScalinoCli.fail(s"//> using nativeSanitize $v: expected address, thread, undefined or none")
 
   def runtimeName(sanitizer: String): String = sanitizer match
     case "address" => "asan"
@@ -43,13 +49,30 @@ object Sanitize:
   /** Copies `in` to `out` line by line, Scala Native symbols demangled, until `in` ends. */
   def pump(in: InputStream, out: OutputStream): Unit =
     val line = new java.io.ByteArrayOutputStream()
+    // `scalino fuzz`: after the driver has printed the exception a target threw, libFuzzer reports the
+    // abort that follows as a deadly signal, with the stack trace of the abort and a note to use a
+    // sanitizer. That block says nothing about the bug: drop it, through its SUMMARY line, and keep
+    // what comes after (the input). Whatever else turns up in it goes too, as llvm-symbolizer's
+    // complaints about linux-vdso.so.1 on Linux.
+    var thrown = false
+    var inAbortReport = false
+    def endsAbortReport(t: String): Boolean =
+      t.startsWith("MS: ") || t.startsWith("artifact_prefix=") || t.startsWith("fuzz: ")
     def flushLine(): Unit =
       val bytes = line.toByteArray
       line.reset()
       val text = new String(bytes, StandardCharsets.UTF_8)
-      val replaced = if text.contains("_S") then demangleAll(text) else text
-      out.write(replaced.getBytes(StandardCharsets.UTF_8))
-      out.flush()
+      val bare = text.stripLineEnd
+      if bare.startsWith("scalino fuzz: the target threw ") then thrown = true
+      else if thrown && bare.matches("==\\d+== ERROR: libFuzzer: deadly signal") then inAbortReport = true
+      val drop = inAbortReport && !endsAbortReport(bare)
+      if inAbortReport && (bare == "SUMMARY: libFuzzer: deadly signal" || !drop) then { inAbortReport = false; thrown = false }
+      // libFuzzer on macOS, in a `scalino fuzz` build without a sanitizer: it looks the sanitizer's hooks
+      // up by name and says so for each one it doesn't find, on every run
+      if !drop && !text.startsWith("WARNING: Failed to find function \"__sanitizer_") then
+        val replaced = if text.contains("_S") then demangleAll(text) else text
+        out.write(replaced.getBytes(StandardCharsets.UTF_8))
+        out.flush()
     val buf = new Array[Byte](8192)
     var n = in.read(buf)
     while n != -1 do

@@ -146,7 +146,7 @@ object Bench:
 
     def attempt(all: List[Path]): Int =
       // main scope and benchmarks, not tests
-      val sources = all.filter(p => isBenchSource(p) || !isTestSource(p))
+      val sources = all.filter(p => isBenchSource(p) || !isTestSource(p) && !isFuzzSource(p))
       val directives0 = parseDirectives(sources)
       val platform = resolvePlatform(directives0, o)
       val js = platform == "js"
@@ -260,7 +260,7 @@ object Bench:
     if o.watch then
       def resolve() =
         val srcs = try expandSources(o.sources.filter(Files.exists(_))) catch case _: java.io.IOException => Nil
-        (srcs, try Modules.watchedSources(parseDirectives(srcs.filter(p => isBenchSource(p) || !isTestSource(p)))) catch case _: java.io.IOException => Nil)
+        (srcs, try Modules.watchedSources(parseDirectives(srcs.filter(p => isBenchSource(p) || !isTestSource(p) && !isFuzzSource(p)))) catch case _: java.io.IOException => Nil)
       watchLoop(resolve) { current =>
         try attempt(current)
         catch case BuildFailed(msg) => reportBuildFailure(msg)
