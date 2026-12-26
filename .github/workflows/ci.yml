@@ -427,6 +427,13 @@ jobs:
         shell: bash
         run: ./tests/dotc-daemon/run.sh dist/scalino
 
+      - name: Smoke test -- incremental compilation
+        if: matrix.test == 'native'
+        # Which files an edit recompiles, outputs equal to a clean build's after renames and removals,
+        # and recompiling every file in about the time of a clean build. See tests/incremental/run.sh.
+        shell: bash
+        run: ./tests/incremental/run.sh dist/scalino
+
       - name: Smoke test -- run hooks, build directory stamp
         if: matrix.test == 'native'
         # --post-link, --run-env and `run -w` signals; a .scalino-build made by another scalino is
