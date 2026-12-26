@@ -225,7 +225,7 @@ echo "ok: undefined"
 cd "$WORK/asan"
 run run -q --sanitize memory Main.scala
 [[ $code != 0 ]] || fail "--sanitize memory was accepted"
-expect "$out" "expected address, thread or undefined"
+expect "$out" "expected address, thread, undefined or none"
 run run -q --js --sanitize address Main.scala
 [[ $code != 0 ]] || fail "--js --sanitize was accepted"
 expect "$out" "no clang sanitizers"

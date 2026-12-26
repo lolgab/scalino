@@ -221,7 +221,7 @@ object Profile:
     }.filter(_.length == addrs.length)
 
   /** llvm-symbolizer on the PATH or next to clang. */
-  private def findLlvmSymbolizer: Option[String] =
+  def findLlvmSymbolizer: Option[String] =
     ScalinoCli.findOnPathOpt("llvm-symbolizer").orElse {
       ScalinoCli.findOnPathOpt("clang").flatMap { clang =>
         val dir = Paths.get(clang).toRealPath().getParent
