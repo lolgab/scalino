@@ -2347,20 +2347,42 @@ object ScalinoCli:
   // which this project's vendor+patch approach avoids. Instead an approximate dependency graph is
   // built from source text: the top-level names each file declares, and which files mention them.
   //
-  // On a rebuild: hash each source, diff against the last successful build's manifest, and widen
-  // the changed set along the "mentions a declared name" graph to a fixed point. Only that closure
-  // goes to scalino-dotc; the rest resolves from the .class/.tasty already in classesDir (on the
-  // compile classpath).
+  // On a rebuild: hash each source, diff against the last successful build's manifest, and compile
+  // the changed files; the rest resolves from the .class/.tasty already in classesDir (on the compile
+  // classpath). Like zinc, in rounds: scalino-dotc reports each compiled file's API hash
+  // (`-Yscalino-api-hashes`, patch scala3-0083), and the files depending on one whose API changed
+  // compile in the next round. A body edit compiles one file. The graph is the union of the
+  // compiler's (the project classes a file's code uses, types included) and the source text's
+  // (files mentioning a name a file declares). Files expanding macros, which can read any tree,
+  // follow every change of what they depend on; files defining them make every change an API change.
+  // After 4 rounds the rest of the transitive closure compiles at once.
   //
-  // More conservative than Zinc's name-hashing (any change invalidates dependents, not just
-  // API-visible ones) but never under-invalidates: any mention of a changed or removed name
-  // recompiles the mentioning file. A whole-project fingerprint (compile classpath, scalac
-  // options, scalino-dotc's mtime) forces a full rebuild when any of those change.
+  // A whole-project fingerprint (compile classpath, scalac options, scalino-dotc's mtime) forces a
+  // full rebuild when any of those change.
 
   /** `declaredNames`: top-level types, what the file's outputs are named after (purged by name).
-   *  `terms`: its top-level `def`/`val`/`var`/`type`/`given` names, which only widen invalidation. */
-  case class FileRecord(hash: String, pkg: String, declaredNames: List[String], terms: List[String] = Nil):
+   *  `terms`: its top-level `def`/`val`/`var`/`type`/`given` names, which only widen invalidation.
+   *  From the compiler (`-Yscalino-api-hashes`, patch scala3-0083): `api`, the hash of what other files
+   *  can see of this one ("" when unknown: any recompile counts as an API change); `flags`, `M` for a
+   *  file defining macros, `U` for one expanding them; `classes`, its top-level classes; `deps`, the
+   *  project classes its code uses, types included (a file calling `a.f.m` uses the class of `a.f`). */
+  case class FileRecord(hash: String, pkg: String, declaredNames: List[String], terms: List[String] = Nil,
+                        api: String = "", flags: String = "", classes: List[String] = Nil, deps: List[String] = Nil):
     def mentionable: List[String] = declaredNames ++ terms
+    def definesMacros: Boolean = flags.contains('M')
+    def expandsMacros: Boolean = flags.contains('U')
+
+  private def splitList(s: String): List[String] = if s.isEmpty then Nil else s.split(",").toList
+
+  /** A record's tab-separated fields after the source path, as `parseRecord` reads them. */
+  private def recordFields(r: FileRecord): String =
+    List(r.hash, r.pkg, r.declaredNames.mkString(","), r.terms.mkString(","), r.api, r.flags,
+      r.classes.mkString(","), r.deps.mkString(",")).mkString("\t")
+
+  private def parseRecord(parts: Array[String], at: Int): FileRecord =
+    def field(i: Int) = parts.lift(at + i).getOrElse("")
+    FileRecord(parts(at), parts(at + 1), splitList(parts(at + 2)), splitList(field(3)), field(4), field(5),
+      splitList(field(6)), splitList(field(7)))
   case class IncrManifest(fingerprint: String, files: Map[String, FileRecord])
 
   // Top-level by convention, not indentation tracking. Missing a nested name only drops its edges
@@ -2408,9 +2430,7 @@ object ScalinoCli:
           case fingerprint :: rest =>
             val files = rest.filter(_.nonEmpty).map { line =>
               val parts = line.split("\t", -1)
-              val names = if parts(3).isEmpty then Nil else parts(3).split(",").toList
-              val terms = parts.lift(4).filter(_.nonEmpty).map(_.split(",").toList).getOrElse(Nil)
-              parts(0) -> FileRecord(parts(1), parts(2), names, terms)
+              parts(0) -> parseRecord(parts, 1)
             }.toMap
             Some(IncrManifest(fingerprint, files))
           case Nil => None
@@ -2418,9 +2438,7 @@ object ScalinoCli:
 
   def saveManifest(path: Path, m: IncrManifest): Unit =
     Files.createDirectories(Option(path.getParent).getOrElse(Paths.get(".")))
-    val lines = m.fingerprint :: m.files.toList.map { case (p, r) =>
-      s"$p\t${r.hash}\t${r.pkg}\t${r.declaredNames.mkString(",")}\t${r.terms.mkString(",")}"
-    }
+    val lines = m.fingerprint :: m.files.toList.map { case (p, r) => s"$p\t${recordFields(r)}" }
     Files.write(path, lines.mkString("\n").getBytes("UTF-8"))
 
   private def manifestPathFor(classesDir: Path): Path =
@@ -2450,9 +2468,7 @@ object ScalinoCli:
       if !Files.exists(path) then None
       else Some(readFile(path).linesIterator.filter(_.nonEmpty).map { line =>
         val parts = line.split("\t", -1)
-        val names = if parts(4).isEmpty then Nil else parts(4).split(",").toList
-        val terms = parts.lift(5).filter(_.nonEmpty).map(_.split(",").toList).getOrElse(Nil)
-        s"${parts(0)}\t${parts(1)}" -> FileRecord(parts(2), parts(3), names, terms)
+        s"${parts(0)}\t${parts(1)}" -> parseRecord(parts, 2)
       }.toMap)
     catch case _: Exception => None
 
@@ -2460,7 +2476,7 @@ object ScalinoCli:
     val path = upstreamSnapshotPathFor(classesDir)
     if records.isEmpty then Files.deleteIfExists(path)
     else
-      val lines = records.toList.map { case (k, r) => s"$k\t${r.hash}\t${r.pkg}\t${r.declaredNames.mkString(",")}\t${r.terms.mkString(",")}" }
+      val lines = records.toList.map { case (k, r) => s"$k\t${recordFields(r)}" }
       Files.write(path, lines.mkString("\n").getBytes("UTF-8"))
 
   /** Deletes what `classesDir` holds for the given (package, declared top-level names) pairs:
@@ -2529,113 +2545,162 @@ object ScalinoCli:
 
     val upstreamNow = upstreamRecords(cc.compileCp, classesDir)
     val upstreamPrev = if incremental && upstreamNow.nonEmpty then loadUpstreamSnapshot(classesDir) else None
-    // Names declared by upstream files that were added, edited or removed since the last compile.
-    val upstreamChangedNames: Set[String] = upstreamPrev.toList.flatMap { before =>
+    // Upstream files that were added, edited or removed since the last compile, as (before, now).
+    val upstreamChanged: List[(Option[FileRecord], Option[FileRecord])] = upstreamPrev.toList.flatMap { before =>
       (before.keySet ++ upstreamNow.keySet).toList.filter(k => before.get(k).map(_.hash) != upstreamNow.get(k).map(_.hash))
-        .flatMap(k => before.get(k).toList.flatMap(_.mentionable) ++ upstreamNow.get(k).toList.flatMap(_.mentionable))
-    }.toSet
+        .map(k => (before.get(k), upstreamNow.get(k)))
+    }
 
     val fullRebuild = !incremental || prev.isEmpty || prev.exists(_.fingerprint != fingerprint) || !Files.isDirectory(classesDir) ||
       (upstreamNow.nonEmpty && upstreamPrev.isEmpty)
 
-    val (toCompile, removedRecords) =
-      if fullRebuild then (sources, Nil)
+    val curPaths = sources.map(_.toString).toSet
+    val removedRecords: List[(String, FileRecord)] =
+      if fullRebuild then Nil else prev.get.files.toList.filter { case (p, _) => !curPaths(p) }
+    // What is known of each current source: the last build's record, replaced by this build's as
+    // each round compiles it.
+    val records = scala.collection.mutable.HashMap.empty[String, FileRecord]
+    if !fullRebuild then records ++= prev.get.files.filter { case (p, _) => curPaths(p) }
+    def textChanged(p: String): Boolean = prev.forall(_.files.get(p).forall(_.hash != curHash(p)))
+
+    // The dependency graph, two ways, unioned. The compiler's (`FileRecord.deps`): which files use a
+    // file's classes, also through types they never name. The source text's: which files mention a
+    // name a file declares (or declared), which also catches a new name shadowing an imported one.
+    val identifierRe = "[A-Za-z_][A-Za-z0-9_]*".r
+    lazy val usersOf: Map[String, List[String]] =
+      val known = curMentionable.values.flatten.toSet ++ prev.toList.flatMap(_.files.values.flatMap(_.mentionable)) ++
+        upstreamChanged.flatMap { (b, n) => b.toList.flatMap(_.mentionable) ++ n.toList.flatMap(_.mentionable) }
+      texts.toList.flatMap { case (p, t) =>
+        identifierRe.findAllMatchIn(t).map(_.matched).toSet.intersect(known).toList.map(_ -> p)
+      }.groupMap(_._1)(_._2)
+    /** The current sources depending on files that had these names and classes. */
+    def dependents(names: Iterable[String], classes: Iterable[String]): Set[String] =
+      val cs = classes.toSet
+      names.iterator.flatMap(n => usersOf.getOrElse(n, Nil)).toSet ++
+        (if cs.isEmpty then Set.empty else records.iterator.collect { case (p, r) if r.deps.exists(cs) => p }.toSet)
+    def dependentsOfRecords(rs: Iterable[FileRecord]): Set[String] =
+      dependents(rs.flatMap(_.mentionable), rs.flatMap(_.classes))
+    def namesOf(p: String): List[String] = curMentionable.getOrElse(p, Nil) ++ records.get(p).toList.flatMap(_.mentionable)
+    def classesOf(p: String): List[String] = records.get(p).toList.flatMap(_.classes)
+
+    // Files of one package whose outputs share names (`<File>$package` of `Fib.scala` and
+    // `test/Fib.scala`; `object Fib`, whose purge takes every `Fib$*`, and `Fib$package`) lose
+    // each other's outputs when one is purged: they recompile together.
+    def overlap(a: String, b: String) = a == b || a.startsWith(b + "$") || b.startsWith(a + "$")
+    // Overlapping names share the part before their first `$`: only files declaring a name with
+    // that stem in the same package are compared (comparing against every file was quadratic).
+    def stem(n: String): String = n.indexOf('$') match { case -1 => n; case i => n.substring(0, i) }
+    lazy val declarersByStem: Map[(String, String), List[String]] =
+      curDeclared.toList.flatMap { case (q, ns) => ns.map(n => (curPkg(q), stem(n)) -> q) }.groupMap(_._1)(_._2)
+    def sameOutputs(p: String): Iterable[String] =
+      val names = (curDeclared.getOrElse(p, Nil) ++ records.get(p).toList.flatMap(_.declaredNames)).distinct
+      val pkg = curPkg(p)
+      names.flatMap(n => declarersByStem.getOrElse((pkg, stem(n)), Nil)).distinct.filter { q =>
+        q != p && curDeclared(q).exists(n => names.exists(overlap(n, _)))
+      }
+    def withSameOutputs(ps: Set[String]): Set[String] =
+      val out = scala.collection.mutable.LinkedHashSet.empty[String] ++ ps
+      val queue = scala.collection.mutable.Queue.from(ps)
+      while queue.nonEmpty do sameOutputs(queue.dequeue()).foreach(q => if out.add(q) then queue.enqueue(q))
+      out.toSet
+    /** `ps` and every file depending on them, transitively, whatever changed: the closure the
+     *  rounds below fall back to. */
+    def transitively(ps: Set[String]): Set[String] =
+      val out = scala.collection.mutable.LinkedHashSet.empty[String] ++ ps
+      val queue = scala.collection.mutable.Queue.from(ps)
+      while queue.nonEmpty do
+        val p = queue.dequeue()
+        (dependents(namesOf(p), classesOf(p)) ++ sameOutputs(p)).foreach(q => if out.add(q) then queue.enqueue(q))
+      out.toSet
+
+    // Round 1: the edited and new files, and the users of removed files and of upstream files whose API
+    // changed (or that expand macros, which can read any tree, and so depend on any edit).
+    val firstRound: Set[String] =
+      if fullRebuild then curPaths
       else
-        val m = prev.get
-        val curPaths = sources.map(_.toString).toSet
-        val removed = m.files.filter { case (p, _) => !curPaths(p) }
-        val changed = sources.filter(p => m.files.get(p.toString).forall(_.hash != curHash(p.toString)))
-
-        // name -> declaring file(s), recomputed from the current sources every run; stands in for
-        // dotc's symbol table: any textual mention of a name is an edge to its declarer.
-        val nameToFile = curMentionable.toList.flatMap { case (p, names) => names.map(_ -> p) }.groupMap(_._1)(_._2)
-        // Names that vanished, with their declaring file or from a file that still exists (a renamed
-        // class), still invalidate their referrers: dotc then reports a real "not found" instead of
-        // the referrer keeping a stale reference to outputs that were purged.
-        val curNames = curMentionable.values.flatten.toSet
-        val vanishedNames = changed.flatMap(p => m.files.get(p.toString).toList.flatMap(_.mentionable)).filterNot(curNames)
-        val removedNames = removed.values.flatMap(_.mentionable).toSet ++ vanishedNames ++ upstreamChangedNames
-        val allKnownNames = nameToFile.keySet ++ removedNames
-
-        // Tokenize each text once and intersect with the known names, rather than one regex per name
-        // (O(files * names * textLen)).
-        val identifierRe = "[A-Za-z_][A-Za-z0-9_]*".r
-        def usedNames(text: String): Set[String] =
-          identifierRe.findAllMatchIn(text).map(_.matched).toSet.intersect(allKnownNames)
-        // name -> the files mentioning it, built once (a scan of every file per name was quadratic)
-        lazy val usersOf: Map[String, List[String]] =
-          texts.toList.flatMap { case (p, t) => usedNames(t).toList.map(_ -> p) }.groupMap(_._1)(_._2)
-        def dependentsOf(n: String): Iterable[String] = usersOf.getOrElse(n, Nil)
-
-        // BFS closure: if A is invalidated, so is anyone mentioning a name A declares.
-        val invalid = scala.collection.mutable.LinkedHashSet.empty[String]
-        val queue = scala.collection.mutable.Queue.empty[String]
-        def markInvalid(p: String): Unit = if invalid.add(p) then queue.enqueue(p)
-        changed.foreach(p => markInvalid(p.toString))
-        removedNames.foreach(n => dependentsOf(n).foreach(markInvalid))
-        // Files of one package whose outputs share names (`<File>$package` of `Fib.scala` and
-        // `test/Fib.scala`; `object Fib`, whose purge takes every `Fib$*`, and `Fib$package`) lose
-        // each other's outputs when one is purged: they recompile together.
-        def overlap(a: String, b: String) = a == b || a.startsWith(b + "$") || b.startsWith(a + "$")
-        // Overlapping names share the part before their first `$`: only files declaring a name with
-        // that stem in the same package are compared (comparing against every file was quadratic).
-        def stem(n: String): String = n.indexOf('$') match { case -1 => n; case i => n.substring(0, i) }
-        val declarersByStem: Map[(String, String), List[String]] =
-          curDeclared.toList.flatMap { case (q, ns) => ns.map(n => (curPkg(q), stem(n)) -> q) }.groupMap(_._1)(_._2)
-        def sameOutputs(p: String): Iterable[String] =
-          val names = (curDeclared.getOrElse(p, Nil) ++ m.files.get(p).toList.flatMap(_.declaredNames)).distinct
-          val pkg = curPkg(p)
-          names.flatMap(n => declarersByStem.getOrElse((pkg, stem(n)), Nil)).distinct.filter { q =>
-            q != p && curDeclared(q).exists(n => names.exists(overlap(n, _)))
-          }
-        while queue.nonEmpty do
-          val p = queue.dequeue()
-          sameOutputs(p).foreach(markInvalid)
-          curMentionable.getOrElse(p, Nil).foreach(n => dependentsOf(n).foreach(markInvalid))
-
-        (sources.filter(p => invalid(p.toString)), removed.toList)
+        val upstreamApiChanged = upstreamChanged.filter { (b, n) =>
+          b.isEmpty || n.isEmpty || b.exists(r => r.api.isEmpty || r.definesMacros) || n.exists(r => r.api.isEmpty || r.definesMacros) ||
+            b.map(_.api) != n.map(_.api)
+        }
+        val upstreamAll = upstreamChanged.flatMap((b, n) => b.toList ++ n.toList)
+        withSameOutputs(
+          sources.map(_.toString).filter(textChanged).toSet ++
+            dependentsOfRecords(removedRecords.map(_._2)) ++
+            dependentsOfRecords(upstreamApiChanged.flatMap((b, n) => b.toList ++ n.toList)) ++
+            dependentsOfRecords(upstreamAll).filter(q => records.get(q).exists(_.expandsMacros)))
 
     if fullRebuild then
       deleteRecursively(classesDir)
       Files.createDirectories(classesDir)
     else
       Files.createDirectories(classesDir)
-      val purged = toCompile.flatMap(p => prev.flatMap(_.files.get(p.toString))) ++ removedRecords.map(_._2)
-      purgeArtifacts(classesDir, purged.map(r => r.pkg -> r.declaredNames))
+      purgeArtifacts(classesDir, removedRecords.map((_, r) => r.pkg -> r.declaredNames))
+      // Removed files are stale in the daemon's warm state: told with the first round's compile, or,
+      // with nothing to compile, by starting the next one cold.
+      if removedRecords.nonEmpty && firstRound.isEmpty then DotcDaemon.forgetGeneration(classesDir)
 
-    var output = ""
-    if toCompile.nonEmpty then
+    val apiHashesPath = classesDir.resolveSibling(classesDir.getFileName.toString + ".api-hashes")
+    def readApiHashes(): Map[String, Array[String]] =
+      try
+        if !Files.exists(apiHashesPath) then Map.empty
+        else readFile(apiHashesPath).linesIterator.filter(_.nonEmpty).map(_.split("\t", -1))
+          .filter(_.length >= 5).map(a => Paths.get(a(0)).toAbsolutePath.normalize.toString -> a).toMap
+      catch case _: Exception => Map.empty
+
+    // classesDir on the compile classpath (harmless on a full rebuild, it's emptied above) lets
+    // scalino-dotc resolve symbols of files not recompiled this round from their .tasty/.class.
+    val compileCp = s"$classesDir$CP_SEP${cc.compileCp}"
+    val compileOptions = List(
+      "-javabootclasspath", cc.javaBase,
+      "-classpath", compileCp,
+    ) ++ (
+      if js then List("-scalajs")
+      else List("-Xplugin:" + cc.pluginJar, "-Xplugin-require:scalanative")
+    ) ++ List(
+      "-Yretain-trees",
+    ) ++ javalibTastyOptions ++ List(
+      // The reduced dotc has no JVM backend, so this early (pipelined)
+      // output is the only way a .tasty gets written next to the .nir.
+      "-Xearly-tasty-output", classesDir.toString
+    ) ++ (
+      if incremental then List("-Yscalino-api-hashes", apiHashesPath.toString) else Nil
+    ) ++ extraOptions ++ List(
+      "-color:never", "-d", classesDir.toString
+    )
+    // The daemon's warm symbols for an upstream module's classes are those before its change: start cold.
+    if upstreamChanged.nonEmpty then DotcDaemon.forgetGeneration(classesDir)
+
+    // Compiles in rounds: a file's users recompile in the next round only when its API changed (or
+    // they expand macros). A file compiled again in a later round counts in that round's output only.
+    val rounds = scala.collection.mutable.ListBuffer.empty[(List[String], String)]
+    def combinedOutput: String =
+      if rounds.size <= 1 then rounds.headOption.fold("")(_._2)
+      else
+        def norm(p: String) = Paths.get(p).toAbsolutePath.normalize.toString
+        rounds.toList.zipWithIndex.flatMap { case ((_, out), i) =>
+          val later = rounds.drop(i + 1).flatMap(_._1).map(f => norm(unwrapScriptPaths(f))).toSet
+          Diagnostics.blocks(out).filter { case (path, _) => path.forall(pa => !later(norm(pa))) }.flatMap(_._2)
+        }.mkString("\n")
+    val compiledAll = scala.collection.mutable.LinkedHashSet.empty[String]
+    val maxRounds = 4
+    var round = firstRound
+    var roundNo = 0
+    var last = false
+    while round.nonEmpty do
+      roundNo += 1
+      val files = sources.map(_.toString).filter(round)
+      if !fullRebuild then
+        purgeArtifacts(classesDir, files.flatMap(p => records.get(p).map(r => r.pkg -> (r.declaredNames ++ curDeclared(p)).distinct)))
       // scalino-dotc is silent on success, so print a line like scala-cli/sbt or a long compile looks hung.
-      Progress.begin(s"Compiling $what", s"Compiling $what (${if js then jsBuildLabel else buildLabel})")
-      // classesDir on the compile classpath (harmless on a full rebuild, it's emptied above) lets
-      // scalino-dotc resolve symbols of files not recompiled this round from their .tasty/.class.
-      val compileCp = s"$classesDir$CP_SEP${cc.compileCp}"
-      val compileOptions = List(
-        "-javabootclasspath", cc.javaBase,
-        "-classpath", compileCp,
-      ) ++ (
-        if js then List("-scalajs")
-        else List("-Xplugin:" + cc.pluginJar, "-Xplugin-require:scalanative")
-      ) ++ List(
-        "-Yretain-trees",
-      ) ++ javalibTastyOptions ++ List(
-        // The reduced dotc has no JVM backend, so this early (pipelined)
-        // output is the only way a .tasty gets written next to the .nir.
-        "-Xearly-tasty-output", classesDir.toString
-      ) ++ extraOptions ++ List(
-        "-color:never", "-d", classesDir.toString
-      )
-      val files = toCompile.map(_.toString)
+      if roundNo == 1 then Progress.begin(s"Compiling $what", s"Compiling $what (${if js then jsBuildLabel else buildLabel})")
+      Files.deleteIfExists(apiHashesPath)
       // Sources whose outputs were purged above: the daemon drops their symbols from its warm state.
-      val staleSources = if fullRebuild then Nil else files ++ removedRecords.map(_._1)
-
-      // The daemon's warm symbols for an upstream module's classes are those before its change: start cold.
-      if upstreamChangedNames.nonEmpty then DotcDaemon.forgetGeneration(classesDir)
+      val staleSources = if fullRebuild then Nil else files ++ (if roundNo == 1 then removedRecords.map(_._1) else Nil)
       val viaDaemon =
         if !daemon || DotcDaemon.mode == DotcDaemon.Mode.Off then None
         else
           val snapshot = Option.when(DotcDaemon.mode == DotcDaemon.Mode.Verify)(snapshotDir(classesDir))
-          DotcDaemon.compile(classesDir, compileOptions, files, staleSources, fullRebuild).map { result =>
+          DotcDaemon.compile(classesDir, compileOptions, files, staleSources, fullRebuild && roundNo == 1).map { result =>
             snapshot.foreach(snap => verifyDaemonCompile(snap, classesDir, compileOptions, files, result._1))
             result
           }
@@ -2643,37 +2708,67 @@ object ScalinoCli:
         DotcDaemon.forgetGeneration(classesDir)
         runCaptureAll(tool("scalino-dotc") :: compileOptions ++ files)
       }
-      Progress.clear()
-      output = unwrapScriptPaths(compileOut)
-      if showDiagnostics || (compileExit != 0 && showErrors) then Diagnostics.render(output).foreach(System.err.println)
+      rounds += files -> unwrapScriptPaths(compileOut)
       if compileExit != 0 then
+        Progress.clear()
+        val output = combinedOutput
+        if showDiagnostics || showErrors then Diagnostics.render(output).foreach(System.err.println)
         Progress.end(s"Error compiling $what (${if js then jsBuildLabel else buildLabel})")
-        // The manifest keeps the last good state, except that this batch's outputs are gone (purged
-        // above): its records lose their hash, so the next attempt recompiles them even if their
-        // text is then back to what the manifest had (an upstream module's edit reverted, or a
+        // The manifest keeps the last good state, except that the outputs of what this build compiled
+        // are gone or new: their records lose their hash, so the next attempt recompiles them even if
+        // their text is then back to what the manifest had (an upstream module's edit reverted, or a
         // reverted file whose dependents failed).
         if incremental && !fullRebuild then
           val m = prev.get
-          val batch = toCompile.map(_.toString).toSet
+          val batch = compiledAll.toSet ++ files
           saveManifest(manifestPath, m.copy(files = m.files.map { case (p, r) => p -> (if batch(p) then r.copy(hash = "") else r) }))
         fail(CompilationFailed)
+      compiledAll ++= files
+      if incremental then
+        val hashes = readApiHashes()
+        val projectClasses = records.valuesIterator.flatMap(_.classes).toSet ++
+          hashes.valuesIterator.flatMap(a => splitList(a(3))) ++ upstreamNow.valuesIterator.flatMap(_.classes)
+        val before = files.map(p => p -> records.get(p)).toMap
+        files.foreach { p =>
+          val a = hashes.get(Paths.get(p).toAbsolutePath.normalize.toString)
+          records(p) = FileRecord(curHash(p), curPkg(p), curDeclared(p), curTerms(p),
+            api = a.fold("")(_(1)), flags = a.fold("")(_(2)), classes = a.fold(Nil)(x => splitList(x(3))),
+            deps = a.fold(Nil)(x => splitList(x(4)).filter(projectClasses)))
+        }
+        if !fullRebuild && !last then
+          val apiChanged = files.filter { p =>
+            val after = records(p)
+            before(p).forall(b => b.api.isEmpty || b.api != after.api || b.definesMacros) || after.api.isEmpty || after.definesMacros
+          }
+          val compiledNow = files.toSet
+          val users =
+            dependents(apiChanged.flatMap(p => namesOf(p) ++ before(p).toList.flatMap(_.mentionable)),
+              apiChanged.flatMap(p => classesOf(p) ++ before(p).toList.flatMap(_.classes))) ++
+            dependents(files.flatMap(namesOf), files.flatMap(classesOf)).filter(q => records.get(q).exists(_.expandsMacros))
+          val next = users -- compiledNow
+          round =
+            if next.isEmpty then Set.empty
+            else if roundNo >= maxRounds then
+              last = true
+              withSameOutputs(transitively(next))
+            else withSameOutputs(next)
+        else round = Set.empty
+      else round = Set.empty
+    Files.deleteIfExists(apiHashesPath)
+
+    val output = combinedOutput
+    if rounds.nonEmpty then
+      Progress.clear()
+      if showDiagnostics then Diagnostics.render(output).foreach(System.err.println)
       Progress.end(s"Compiled $what (${if js then jsBuildLabel else buildLabel})")
 
     if incremental then
-      val toCompileSet = toCompile.toSet
-      val newFiles = sources.map { p =>
-        val key = p.toString
-        val record =
-          if fullRebuild || toCompileSet(p) then FileRecord(curHash(key), curPkg(key), curDeclared(key), curTerms(key))
-          else prev.get.files(key)
-        key -> record
-      }.toMap
-      saveManifest(manifestPath, IncrManifest(fingerprint, newFiles))
+      saveManifest(manifestPath, IncrManifest(fingerprint, sources.map(p => p.toString -> records(p.toString)).toMap))
       saveUpstreamSnapshot(classesDir, upstreamNow)
     else
       Files.deleteIfExists(manifestPath)
       Files.deleteIfExists(upstreamSnapshotPathFor(classesDir))
-    Compiled(output, toCompile)
+    Compiled(output, sources.filter(p => compiledAll(p.toString)))
 
   /** A copy of `dir` in a temp directory, for SCALINO_DOTC_DAEMON=verify. */
   private def snapshotDir(dir: Path): Path =
@@ -2701,9 +2796,14 @@ object ScalinoCli:
    *  instances of a type (one from an earlier run) where a cold one has one, so the same trees may be
    *  laid out with a different set of shared references. */
   private def verifyDaemonCompile(snapshot: Path, classesDir: Path, options: List[String], files: List[String], daemonExit: Int): Unit =
+    // The cold compile's API hashes go elsewhere: the daemon's are the ones read after this.
+    val apiHashes = classesDir.resolveSibling(classesDir.getFileName.toString + ".api-hashes").toString
+    val coldApiHashes = Files.createTempFile("scalino-daemon-verify", ".api-hashes")
     val coldOptions = options.map(o => if o == classesDir.toString then snapshot.toString else o)
       .map(o => if o.startsWith(s"$classesDir$CP_SEP") then snapshot.toString + o.stripPrefix(classesDir.toString) else o)
+      .map(o => if o == apiHashes then coldApiHashes.toString else o)
     val (coldExit, coldOut) = runCaptureAll(tool("scalino-dotc") :: coldOptions ++ files)
+    Files.deleteIfExists(coldApiHashes)
     val positionOnly = scala.collection.mutable.ListBuffer.empty[String]
     def listFiles(root: Path): Set[String] =
       val s = Files.walk(root)

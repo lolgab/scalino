@@ -1,0 +1,417 @@
+diff --git a/compiler/src/dotty/tools/dotc/CompilationUnit.scala b/compiler/src/dotty/tools/dotc/CompilationUnit.scala
+index db34dbc8..01cdc84a 100644
+--- a/compiler/src/dotty/tools/dotc/CompilationUnit.scala
++++ b/compiler/src/dotty/tools/dotc/CompilationUnit.scala
+@@ -67,6 +67,9 @@ class CompilationUnit protected (val source: SourceFile, val info: CompilationUn
+ 
+   var hasMacroAnnotations: Boolean = false
+ 
++  /** Set when a macro was expanded in this unit (for `-Yscalino-api-hashes`, see `ScalinoApiHash`). */
++  var expandedMacro: Boolean = false
++
+   def hasUnrollDefs: Boolean = unrolledClasses.nonEmpty
+   var unrolledClasses: Set[Symbol] = Set.empty
+ 
+diff --git a/compiler/src/dotty/tools/dotc/Compiler.scala b/compiler/src/dotty/tools/dotc/Compiler.scala
+index 103fb8b4..9edc6c0e 100644
+--- a/compiler/src/dotty/tools/dotc/Compiler.scala
++++ b/compiler/src/dotty/tools/dotc/Compiler.scala
+@@ -50,6 +50,7 @@ class Compiler {
+   protected def picklerPhases: List[List[Phase]] =
+     List(new Pickler) ::                    // Generate TASTY info
+     List(new Inlining) ::                   // Inline and execute macros
++    List(new ScalinoApiHash) ::             // API hashes and dependencies for scalino's incremental compile (-Yscalino-api-hashes)
+     List(new PostInlining) ::               // Add mirror support for inlined code
+     List(new Staging) ::                    // Check staging levels and heal staged types
+     List(new Splicing) ::                   // Replace level 1 splices with holes
+diff --git a/compiler/src/dotty/tools/dotc/config/ScalaSettings.scala b/compiler/src/dotty/tools/dotc/config/ScalaSettings.scala
+index a1c4fa5d..32395ff9 100644
+--- a/compiler/src/dotty/tools/dotc/config/ScalaSettings.scala
++++ b/compiler/src/dotty/tools/dotc/config/ScalaSettings.scala
+@@ -545,6 +545,7 @@ private sealed trait YSettings:
+   val YdumpSbtInc: Setting[Boolean] = BooleanSetting(ForkSetting, "Ydump-sbt-inc", "For every compiled foo.scala, output the API representation and dependencies used for sbt incremental compilation in foo.inc, implies -Yforce-sbt-phases.")
+   val YcheckAllPatmat: Setting[Boolean] = BooleanSetting(ForkSetting, "Ycheck-all-patmat", "Check exhaustivity and redundancy of all pattern matching (used for testing the algorithm).")
+   val YcheckConstraintDeps: Setting[Boolean] = BooleanSetting(ForkSetting, "Ycheck-constraint-deps", "Check dependency tracking in constraints (used for testing the algorithm).")
++  val YscalinoApiHashes: Setting[String] = StringSetting(ForkSetting, "Yscalino-api-hashes", "file", "Append the API hash of each compiled source to <file> (scalino's incremental compile).", "")
+   val YretainTrees: Setting[Boolean] = BooleanSetting(ForkSetting, "Yretain-trees", "Retain trees for top-level classes, accessible from ClassSymbol#tree")
+   val YshowTreeIds: Setting[Boolean] = BooleanSetting(ForkSetting, "Yshow-tree-ids", "Uniquely tag all tree nodes in debugging output.")
+   val YfromTastyIgnoreList: Setting[List[String]] = MultiStringSetting(ForkSetting, "Yfrom-tasty-ignore-list", "file", "List of `tasty` files in jar files that will not be loaded when using -from-tasty.")
+diff --git a/compiler/src/dotty/tools/dotc/core/Contexts.scala b/compiler/src/dotty/tools/dotc/core/Contexts.scala
+index eefc2201..bc8ffb2d 100644
+--- a/compiler/src/dotty/tools/dotc/core/Contexts.scala
++++ b/compiler/src/dotty/tools/dotc/core/Contexts.scala
+@@ -188,6 +188,10 @@ object Contexts {
+       val local = incCallback
+       local != null && local.enabled || forceRun
+ 
++    /** Whether to record dependencies: for zinc, or for scalino's incremental compile (`-Yscalino-api-hashes`). */
++    def recordDependencies: Boolean =
++      runZincPhases || settings.YscalinoApiHashes.value.nonEmpty
++
+     /** The Zinc compile progress callback implementation if we are run from Zinc or used by presentation compiler, null otherwise */
+     def progressCallback: ProgressCallback | Null = store(progressCallbackLoc)
+ 
+diff --git a/compiler/src/dotty/tools/dotc/inlines/Inliner.scala b/compiler/src/dotty/tools/dotc/inlines/Inliner.scala
+index 579ed218..c4d1fe0e 100644
+--- a/compiler/src/dotty/tools/dotc/inlines/Inliner.scala
++++ b/compiler/src/dotty/tools/dotc/inlines/Inliner.scala
+@@ -1419,6 +1419,7 @@ class Inliner(val call: tpd.Tree)(using Context):
+         else
+           ctx.compilationUnit.suspend(hints.nn.toList.mkString(", ")) // this throws a SuspendException
+ 
++    if ctx.compilationUnit != null then ctx.compilationUnit.expandedMacro = true
+     val evaluatedSplice =
+       inContext(quoted.MacroExpansion.context(inlinedFrom)):
+         Splicer.splice(body, splicePos, inlinedFrom.srcPos, MacroClassLoader.fromContext)
+diff --git a/compiler/src/dotty/tools/dotc/sbt/ExtractDependencies.scala b/compiler/src/dotty/tools/dotc/sbt/ExtractDependencies.scala
+index 4fb847e4..ac4ba9a7 100644
+--- a/compiler/src/dotty/tools/dotc/sbt/ExtractDependencies.scala
++++ b/compiler/src/dotty/tools/dotc/sbt/ExtractDependencies.scala
+@@ -53,7 +53,7 @@ class ExtractDependencies extends Phase {
+   override def description: String = ExtractDependencies.description
+ 
+   override def isRunnable(using Context): Boolean = {
+-    super.isRunnable && ctx.runZincPhases
++    super.isRunnable && ctx.recordDependencies
+   }
+ 
+   // Check no needed. Does not transform trees
+@@ -503,9 +503,18 @@ class DependencyRecorder {
+ 
+   private val _foundDeps = new util.EqHashMap[Symbol, FoundDepsInClass]
+ 
++  /** The top-level classes this unit's classes depend on, by `classNameAsString`, kept past `clear()`
++   *  for `-Yscalino-api-hashes` (transform/ScalinoApiHash.scala). */
++  val scalinoDependencies: mutable.Set[String] = mutable.HashSet.empty
++
+   /** Send the collected dependency information to Zinc and clear the local caches. */
+   def sendToZinc()(using Context): Unit =
+     if ctx.settings.YdumpSbtInc.value then dumpInc()
++    if ctx.settings.YscalinoApiHashes.value.nonEmpty then
++      _foundDeps.iterator.foreach: (_, foundDeps) =>
++        for (toClass, _) <- foundDeps.classes do
++          val top = toClass.topLevelClass
++          if top.exists then scalinoDependencies += classNameAsString(top)
+     ctx.withIncCallback: cb =>
+       val siblingClassfiles = new mutable.HashMap[AbstractFile, Path]
+       _foundDeps.iterator.foreach:
+diff --git a/compiler/src/dotty/tools/dotc/transform/Inlining.scala b/compiler/src/dotty/tools/dotc/transform/Inlining.scala
+index b38fd2bf..c0444233 100644
+--- a/compiler/src/dotty/tools/dotc/transform/Inlining.scala
++++ b/compiler/src/dotty/tools/dotc/transform/Inlining.scala
+@@ -54,7 +54,7 @@ class Inlining extends MacroTransform, IdentityDenotTransformer {
+     if unit.needsInlining || unit.hasMacroAnnotations then
+       super.run
+ 
+-    if ctx.runZincPhases then
++    if ctx.recordDependencies then
+       unit.depRecorder.sendToZinc()
+ 
+   override def checkPostCondition(tree: Tree)(using Context): Unit =
+@@ -74,7 +74,7 @@ class Inlining extends MacroTransform, IdentityDenotTransformer {
+   def newTransformer(using Context): Transformer = new Transformer {
+     override def transform(tree: tpd.Tree)(using Context): tpd.Tree = {
+       val collector =
+-        if ctx.runZincPhases then
++        if ctx.recordDependencies then
+           Some(ExtractInlineDependenciesCollector(ctx.compilationUnit.depRecorder))
+         else
+           None
+diff --git a/compiler/src/dotty/tools/dotc/transform/ScalinoApiHash.scala b/compiler/src/dotty/tools/dotc/transform/ScalinoApiHash.scala
+new file mode 100644
+index 00000000..0745fbc4
+--- /dev/null
++++ b/compiler/src/dotty/tools/dotc/transform/ScalinoApiHash.scala
+@@ -0,0 +1,270 @@
++package dotty.tools
++package dotc
++package transform
++
++import core.*
++import Contexts.*
++import Phases.*
++import Symbols.*
++import Flags.*
++import Types.*
++import Names.*
++import Constants.*
++import Annotations.*
++import ast.tpd.*
++import inlines.Inlines
++
++import java.nio.charset.StandardCharsets.UTF_8
++import java.nio.file.{Files, Paths, StandardOpenOption}
++import scala.collection.mutable
++
++/** `-Yscalino-api-hashes <file>`: appends one line per compiled source to `<file>`, for scalino's
++ *  incremental compile (cli/ScalinoCli.scala), which recompiles the files depending on a changed file
++ *  only when that file's API hash changed:
++ *
++ *    `<source path>\t<api hash>\t<flags>\t<top-level classes>\t<dependencies>`
++ *
++ *  The hash covers what another file's compile can see of this one. For every class the file defines,
++ *  top-level or nested (local classes excepted): its kind and flags, type parameters, parents, self
++ *  type, annotations and sealed children, and for every member, private ones included (like zinc's
++ *  ExtractAPI), its name, flags, `privateWithin`, annotations and type, plus the body of inline
++ *  members, of default getters and of opaque type aliases. Type aliases are hashed by what they stand
++ *  for too, wherever they are defined: a signature naming an alias defined elsewhere changes when the
++ *  alias does, as the compiled code of a caller does. Other bodies are left out: changing them changes
++ *  no other file's compile.
++ *
++ *  The top-level classes are those the file defines, the dependencies the top-level classes its code
++ *  uses (sbt's ExtractDependencies, run for this option), both by `classNameAsString`.
++ *
++ *  Each class's hash also covers the non-private members it inherits from project classes (those
++ *  read from a directory, not a jar: a jar changes only with the classpath, which scalino's build
++ *  fingerprint covers): a file that only names `A` sees what `A`'s parents declare.
++ *
++ *  Flags: `M` when the file defines a macro or a method taking `Quotes`, whose bodies run in other
++ *  files' compiles: every change to it is an API change. `U` when it expands a macro, which can read
++ *  any tree: it depends on every change to the files it depends on, API or not.
++ */
++class ScalinoApiHash extends Phase:
++  override def phaseName: String = ScalinoApiHash.name
++  override def description: String = ScalinoApiHash.description
++  override def isRunnable(using Context): Boolean =
++    super.isRunnable && ctx.settings.YscalinoApiHashes.value.nonEmpty
++
++  override def run(using Context): Unit = ()
++
++  override def runOn(units: List[CompilationUnit])(using Context): List[CompilationUnit] =
++    val lines = units.map { unit =>
++      given Context = ctx.fresh.setCompilationUnit(unit)
++      val h = new ScalinoApiHash.Hasher
++      val classes = h.unit(unit)
++      val flags = (if h.definesMacros then "M" else "") + (if ScalinoApiHash.expandsMacros(unit) then "U" else "")
++      val deps = unit.depRecorder.scalinoDependencies.toList.sorted
++      List(unit.source.file.path, h.result, flags, classes.mkString(","), deps.mkString(",")).mkString("\t")
++    }
++    if lines.nonEmpty then
++      val out = Paths.get(ctx.settings.YscalinoApiHashes.value)
++      // Appended: a compile with same-project macros runs this phase once per run.
++      Files.write(out, lines.mkString("", "\n", "\n").getBytes(UTF_8),
++        StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)
++    units
++
++object ScalinoApiHash:
++  val name: String = "scalinoApiHash"
++  val description: String = "write the API hash of each source for scalino's incremental compile"
++
++  /** Flags that say something about a definition's API; the rest are bookkeeping. */
++  private val ApiFlags: List[(Flag, String)] = List(
++    Private -> "private", Protected -> "protected", Local -> "local", Abstract -> "abstract",
++    Final -> "final", Sealed -> "sealed", Case -> "case", Implicit -> "implicit", Given -> "given",
++    Lazy -> "lazy", Override -> "override", Inline -> "inline", Transparent -> "transparent",
++    Macro -> "macro", Erased -> "erased", Opaque -> "opaque", Infix -> "infix", Open -> "open",
++    Mutable -> "mutable", Deferred -> "deferred", Module -> "module", Enum -> "enum",
++    JavaStatic -> "static", Extension -> "extension", Exported -> "exported", HasDefault -> "default",
++    ParamAccessor -> "paramaccessor", CaseAccessor -> "caseaccessor", StableRealizable -> "stable",
++    Accessor -> "accessor", Trait -> "trait", Synthetic -> "synthetic", Artifact -> "artifact",
++    Covariant -> "covariant", Contravariant -> "contravariant", Tracked -> "tracked",
++    AbsOverride -> "absoverride")
++
++  final class Hasher:
++    // Two 64-bit hashes of the mixed strings (no MessageDigest in Scala Native's javalib): FNV-1a and
++    // a multiply-rotate one.
++    private var h1 = 0xcbf29ce484222325L
++    private var h2 = 0x9e3779b97f4a7c15L
++    private var macros = false
++    private var depth = 0
++    private val seenRec = mutable.HashSet.empty[Type]
++    private val seenAliases = mutable.HashSet.empty[Symbol]
++
++    def definesMacros: Boolean = macros
++
++    def result: String = java.lang.Long.toHexString(h1) + java.lang.Long.toHexString(h2)
++
++    private def mixChar(c: Int): Unit =
++      h1 = (h1 ^ c) * 0x100000001b3L
++      h2 = java.lang.Long.rotateLeft(h2 ^ (c * 0xbf58476d1ce4e5b9L), 27) * 0x94d049bb133111ebL
++
++    private def mix(s: String): Unit =
++      var i = 0
++      while i < s.length do
++        mixChar(s.charAt(i))
++        i += 1
++      mixChar(0x10000) // a separator no char equals
++
++    /** Hashes the API of the unit's classes; returns the names of its top-level classes. */
++    def unit(unit: CompilationUnit)(using Context): List[String] =
++      val topLevel = mutable.ListBuffer.empty[ClassSymbol]
++      new TreeTraverser:
++        def traverse(tree: Tree)(using Context): Unit = tree match
++          case tree: PackageDef => traverseChildren(tree)
++          case tree: TypeDef if tree.symbol.isClass => topLevel += tree.symbol.asClass
++          case _ =>
++      .traverse(unit.tpdTree)
++      val sorted = topLevel.toList.sortBy(_.fullName.toString)
++      sorted.foreach(cls)
++      sorted.map(sbt.ExtractDependencies.classNameAsString).distinct
++
++    private def sym(s: Symbol)(using Context): Unit =
++      mix(if s.exists then s.fullName.toString else "<none>")
++
++    private def flags(s: Symbol)(using Context): Unit =
++      mix(ApiFlags.collect { case (f, n) if s.is(f) => n }.mkString(" "))
++      if s.privateWithin.exists then sym(s.privateWithin)
++
++    private def annotations(s: Symbol)(using Context): Unit =
++      for a <- s.annotations if a.symbol.exists && a.symbol != defn.BodyAnnot && a.symbol != defn.ChildAnnot do
++        mix("@"); sym(a.symbol); tree(a.tree)
++
++    private def cls(c: ClassSymbol)(using Context): Unit =
++      mix("class"); sym(c); flags(c); annotations(c)
++      c.typeParams.foreach { p => mix("tparam"); mix(p.name.toString); flags(p); tpe(p.info) }
++      c.classInfo.declaredParents.foreach { p => mix("parent"); tpe(p) }
++      mix("self"); tpe(c.givenSelfType)
++      if c.is(Sealed) then
++        mix("children")
++        c.children.map(_.fullName.toString).sorted.foreach(mix)
++      for bc <- c.baseClasses.tail if bc.associatedFile.isInstanceOf[dotty.tools.io.PlainFile] do
++        mix("inherits"); sym(bc)
++        bc.info.decls.toList.filter(d => !d.is(Private) && !d.isClass && !d.isConstructor).map { d =>
++          val sub = new Hasher
++          sub.signature(d)
++          sub.result
++        }.sorted.foreach(mix)
++      val decls = c.classInfo.decls.toList.filter(!_.isLocalDummy)
++      // By name, then by type, so that reordering members changes nothing.
++      val members = decls.map { d =>
++        val sub = new Hasher
++        sub.member(d)
++        if sub.macros then macros = true
++        (d.name.toString, sub.result, d)
++      }.sortBy(m => (m._1, m._2))
++      members.foreach { (n, h, _) => mix(n); mix(h) }
++      members.collect { case (_, _, d: ClassSymbol) => d }.foreach(cls)
++
++    def signature(d: Symbol)(using Context): Unit =
++      mix(d.name.toString); flags(d); tpe(d.info)
++
++    def member(d: Symbol)(using Context): Unit =
++      mix("member"); mix(d.name.toString); flags(d); annotations(d)
++      if d.is(Macro) then macros = true
++      if d.isClass then () // hashed on its own, see `cls`
++      else
++        tpe(d.info)
++        if d.isOpaqueAlias then { mix("opaque"); tpe(d.opaqueAlias) }
++        val body = Inlines.bodyToInline(d)
++        if !body.isEmpty then { mix("inline"); tree(body) }
++        // A default argument's value is visible to macros reading trees (`-Yretain-trees`): hashed too.
++        else if d.name.is(NameKinds.DefaultGetterName) then
++          d.defTree match
++            case dd: ValOrDefDef => mix("default"); tree(dd.rhs)
++            case _ => mix("default?")
++
++    private def name(n: Name): Unit = mix(if n.isTermName then s"t:$n" else s"T:$n")
++
++    def tpe(tp: Type)(using Context): Unit =
++      depth += 1
++      try
++        if depth > 64 then mix("<deep>")
++        else tp match
++          case tp: NamedType =>
++            val s = tp.symbol
++            if s.exists && s.fullName.toString == "scala.quoted.Quotes" then macros = true
++            mix(if tp.isTerm then "TermRef" else "TypeRef")
++            if s.exists && (s.isStatic || s.owner.isClass) then sym(s)
++            else name(tp.name)
++            if !(s.exists && s.isStatic) then tpe(tp.prefix)
++            // What an alias or abstract type member stands for, once per member hashed.
++            if s.exists && s.isType && !s.isClass && !s.is(Param) && s.owner.isClass && seenAliases.add(s) then
++              mix("="); tpe(s.info)
++              if s.isOpaqueAlias then tpe(s.opaqueAlias)
++          case tp: ThisType => mix("This"); sym(tp.cls)
++          case tp: SuperType => mix("Super"); tpe(tp.thistpe); tpe(tp.supertpe)
++          case tp: ConstantType => mix("Const"); constant(tp.value)
++          case tp: AppliedType => mix("Applied"); tpe(tp.tycon); tp.args.foreach(tpe)
++          case tp: TypeBounds =>
++            mix(tp match { case _: TypeAlias => "Alias"; case _ => "Bounds" })
++            tpe(tp.lo); tpe(tp.hi)
++          case tp: AndType => mix("And"); tpe(tp.tp1); tpe(tp.tp2)
++          case tp: OrType => mix("Or"); tpe(tp.tp1); tpe(tp.tp2)
++          case tp: MethodType =>
++            mix(s"Method:${tp.isImplicitMethod}:${tp.isContextualMethod}:${tp.hasErasedParams}")
++            tp.paramNames.foreach(name)
++            tp.paramInfos.foreach(tpe)
++            tpe(tp.resType)
++          case tp: PolyType =>
++            mix("Poly"); tp.paramNames.foreach(name); tp.paramInfos.foreach(tpe); tpe(tp.resType)
++          case tp: HKTypeLambda =>
++            mix("Lambda"); tp.paramNames.foreach(name); tp.paramInfos.foreach(tpe); tpe(tp.resType)
++          case tp: ParamRef => mix(s"Param:${tp.paramNum}")
++          case tp: ExprType => mix("ByName"); tpe(tp.resType)
++          case tp: RefinedType => mix("Refined"); tpe(tp.parent); name(tp.refinedName); tpe(tp.refinedInfo)
++          case tp: RecType =>
++            mix("Rec")
++            if seenRec.add(tp) then tpe(tp.parent)
++          case tp: RecThis => mix("RecThis")
++          case tp: AnnotatedType => mix("Annotated"); tpe(tp.parent); sym(tp.annot.symbol); tree(tp.annot.tree)
++          case tp: MatchType =>
++            mix("Match"); tpe(tp.bound); tpe(tp.scrutinee); tp.cases.foreach(tpe)
++          case tp: LazyRef =>
++            mix("Lazy")
++            if seenRec.add(tp) then tpe(tp.ref)
++          case tp: TypeVar => tpe(tp.underlying)
++          case tp: ClassInfo => mix("ClassInfo"); sym(tp.cls)
++          case tp: SkolemType => mix("Skolem"); tpe(tp.info)
++          case NoType => mix("NoType")
++          case NoPrefix => mix("NoPrefix")
++          case tp => mix(tp.getClass.getName); mix(tp.show)
++      finally depth -= 1
++
++    private def constant(c: Constant)(using Context): Unit =
++      mix(s"${c.tag}")
++      c.tag match
++        case ClazzTag => tpe(c.typeValue)
++        case NullTag | UnitTag =>
++        case _ => mix(String.valueOf(c.value))
++
++    /** A tree, by its shape and the symbols it refers to (not its positions). */
++    def tree(t: Tree)(using Context): Unit =
++      new TreeTraverser:
++        def traverse(t: Tree)(using Context): Unit =
++          mix(t.getClass.getSimpleName)
++          t match
++            case t: (Quote | Splice | QuotePattern | SplicePattern) => macros = true
++            case _ =>
++          t match
++            case t: RefTree =>
++              name(t.name)
++              // The signature of what it refers to: an inline body calling `f` compiles differently
++              // in the file it's inlined into when `f`'s signature changes.
++              if t.symbol.exists then
++                sym(t.symbol)
++                if !t.symbol.isClass && !t.symbol.is(Package) then tpe(t.symbol.info)
++            case t: Literal => constant(t.const)
++            case t: MemberDef => name(t.name)
++            case t: TypeTree => tpe(t.tpe)
++            case _ =>
++          traverseChildren(t)
++      .traverse(t)
++
++  /** Whether the unit expands a macro (or a macro annotation). */
++  def expandsMacros(unit: CompilationUnit)(using Context): Boolean =
++    unit.hasMacroAnnotations || unit.expandedMacro
+diff --git a/compiler/src/dotty/tools/dotc/typer/Synthesizer.scala b/compiler/src/dotty/tools/dotc/typer/Synthesizer.scala
+index 308b04ed..b7bd58eb 100644
+--- a/compiler/src/dotty/tools/dotc/typer/Synthesizer.scala
++++ b/compiler/src/dotty/tools/dotc/typer/Synthesizer.scala
+@@ -527,7 +527,7 @@ class Synthesizer(typer: Typer)(using @constructorOnly c: Context):
+           makeNamedTupleProductMirror(nameTypePairs)
+         case MirrorSource.ClassSymbol(pre, cls) =>
+           if cls.isGenericProduct then
+-            if ctx.runZincPhases then
++            if ctx.recordDependencies then
+               // The mirror should be resynthesized if the constructor of the
+               // case class `cls` changes. See `sbt-test/source-dependencies/mirror-product`.
+               val rec = ctx.compilationUnit.depRecorder
+@@ -555,7 +555,7 @@ class Synthesizer(typer: Typer)(using @constructorOnly c: Context):
+     val clsIsGenericSum = cls.isGenericSum(pre)
+ 
+     if acceptableMsg.isEmpty && clsIsGenericSum then
+-      if ctx.runZincPhases then
++      if ctx.recordDependencies then
+         // The mirror should be resynthesized if any child of the sealed class
+         // `cls` changes. See `sbt-test/source-dependencies/mirror-sum`.
+         val rec = ctx.compilationUnit.depRecorder
