@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..39a2f10
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/sanitizerOptions.c
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,36 @@
 +// Default runtime options of the sanitizers, for binaries built with
 +// NativeConfig.sanitizer. ASAN_OPTIONS, TSAN_OPTIONS and UBSAN_OPTIONS still
 +// override them. abort_on_error=0: exit with the sanitizer's exit code, as on
@@ -16,10 +16,13 @@ index 0000000..39a2f10
 +// Fake stacks move locals off the thread stack, where the GC no longer sees
 +// them. The GC's safepoint traps and stack guards are its own SIGSEGV/SIGBUS.
 +// The GC heap is not malloc's: leak checking would report what it points to.
++// Threads get their alternate signal stack from stackOverflowGuards.c: ASan's
++// own would unmap that malloc'd one at thread exit (Apple's runtime: "unable
++// to unmmap"), as Darwin still reports a disabled stack's address.
 +SANITIZER_HOOK const char *__asan_default_options(void) {
 +    return "detect_stack_use_after_return=0:"
 +           "allow_user_segv_handler=1:handle_segv=0:handle_sigbus=0:"
-+           "detect_leaks=0:abort_on_error=0";
++           "detect_leaks=0:abort_on_error=0:use_sigaltstack=0";
 +}
 +#endif
 +
