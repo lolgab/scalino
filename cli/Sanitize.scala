@@ -51,13 +51,13 @@ object Sanitize:
     val line = new java.io.ByteArrayOutputStream()
     // `scalino fuzz`: after the driver has printed the exception a target threw, libFuzzer reports the
     // abort that follows as a deadly signal, with the stack trace of the abort and a note to use a
-    // sanitizer. That block says nothing about the bug: drop it, keep what comes after (the input).
+    // sanitizer. That block says nothing about the bug: drop it, through its SUMMARY line, and keep
+    // what comes after (the input). Whatever else turns up in it goes too, as llvm-symbolizer's
+    // complaints about linux-vdso.so.1 on Linux.
     var thrown = false
     var inAbortReport = false
-    def isAbortReport(t: String): Boolean =
-      t.matches("==\\d+== ERROR: libFuzzer: deadly signal") || t.startsWith("    #") || t.isEmpty ||
-        t.startsWith("NOTE: libFuzzer has rudimentary signal handlers") || t.startsWith("      Combine libFuzzer with") ||
-        t == "SUMMARY: libFuzzer: deadly signal"
+    def endsAbortReport(t: String): Boolean =
+      t.startsWith("MS: ") || t.startsWith("artifact_prefix=") || t.startsWith("fuzz: ")
     def flushLine(): Unit =
       val bytes = line.toByteArray
       line.reset()
@@ -65,10 +65,11 @@ object Sanitize:
       val bare = text.stripLineEnd
       if bare.startsWith("scalino fuzz: the target threw ") then thrown = true
       else if thrown && bare.matches("==\\d+== ERROR: libFuzzer: deadly signal") then inAbortReport = true
-      if inAbortReport && !isAbortReport(bare) then { inAbortReport = false; thrown = false }
+      val drop = inAbortReport && !endsAbortReport(bare)
+      if inAbortReport && (bare == "SUMMARY: libFuzzer: deadly signal" || !drop) then { inAbortReport = false; thrown = false }
       // libFuzzer on macOS, in a `scalino fuzz` build without a sanitizer: it looks the sanitizer's hooks
       // up by name and says so for each one it doesn't find, on every run
-      if !inAbortReport && !text.startsWith("WARNING: Failed to find function \"__sanitizer_") then
+      if !drop && !text.startsWith("WARNING: Failed to find function \"__sanitizer_") then
         val replaced = if text.contains("_S") then demangleAll(text) else text
         out.write(replaced.getBytes(StandardCharsets.UTF_8))
         out.flush()
