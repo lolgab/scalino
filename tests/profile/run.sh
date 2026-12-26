@@ -176,7 +176,7 @@ object Main:
 SCALA
 out="$("$SCALINO" run . --profile 2>&1)" || fail "run --profile (fair) failed: $out"
 echo "$out"
-"$PY" - profile/cpu.speedscope.json <<'PY' || fail "the threads are not sampled alike"
+"$PY" - profile/cpu.speedscope.json "$(uname -s)" <<'PY' || fail "the threads are not sampled alike"
 import json, sys
 d = json.load(open(sys.argv[1]))
 ps = [p for p in d["profiles"] if p["name"] != "main thread" and sum(p["weights"]) > 100e6]
@@ -185,13 +185,17 @@ ts = sorted((len(p["samples"]), round(sum(p["weights"]) / 1e6)) for p in ps)
 rates = [round(n * 1000 / ms) for n, ms in ts]
 print("samples, CPU ms per thread:", ts, " samples per CPU second:", rates)
 assert len(ps) == 8, len(ps)
-# Alike means at the same rate per CPU second, not the same count: with 8 busy
-# threads on a 4 core runner some get less CPU. There macOS's sampler (one
-# thread, a round over all threads every 1/hz s) also runs late, and a
-# thread's CPU before its first round and after its last is not counted.
+# Every thread burns 400 ms of CPU, and its samples must add up to about that.
+# Not exactly: macOS's sampler (one thread, a round over all threads every
+# 1/hz s) runs late when 8 busy threads share 4 cores, and a thread's CPU
+# before its first round and after its last is not counted.
 assert all(n >= 5 for n, _ in ts), ts
-assert min(rates) >= 0.6 * max(rates), rates
 assert all(150 <= ms <= 500 for _, ms in ts), ts
+# On Linux each thread has a timer on its own CPU clock: the same number of
+# samples per CPU second. macOS's rounds sample each thread that ran since the
+# last one, weighted by its CPU time, so the count per CPU second varies.
+if sys.argv[2] == "Linux":
+    assert min(rates) >= 0.6 * max(rates), rates
 PY
 
 echo "== alloc: bytes go to the functions that allocate them"
