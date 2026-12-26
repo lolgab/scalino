@@ -300,7 +300,8 @@ Pass files or directories, in any order. scalino finds the entry point by
 itself, whether it is an `@main`, an `extends App` or a `def main`. Files under
 `test/` or `src/test/scala/`, and files called `<name>.test.scala`, are test
 scope, as in scala-cli. Files under `bench/` and files called
-`<name>.bench.scala` are [benchmarks](#benchmarks).
+`<name>.bench.scala` are [benchmarks](#benchmarks), files under `fuzz/` and
+files called `<name>.fuzz.scala` are [fuzz targets](#fuzzing).
 
 A directory brings in every `.scala` file below it. To leave some out, put
 `exclude` in a source, usually `project.scala`:
@@ -1027,6 +1028,126 @@ an array each element access becomes a call into the sanitizer's runtime.
 for this machine only (no `--native-target-triple`), not on Windows, and not
 for Scala.js. On Linux, clang's sanitizer runtimes are a separate package on
 some distributions: `apt install libclang-rt-18-dev` on Ubuntu 24.04.
+
+### Fuzzing
+
+`scalino fuzz` is the `cargo fuzz` of a scalino project, on LLVM's libFuzzer.
+Fuzz targets live in `<name>.fuzz.scala` files or under `fuzz/`, which `run`,
+`test` and `package` leave out. A target is an object extending
+`scalino.fuzz.FuzzTarget`, a small library `fuzz` compiles in with them, and
+its `fuzz` method should take any input without failing:
+
+```console
+$ cat Tlv.scala
+object Tlv:
+  /** Type-length-value records: a type byte, a length byte, then that many bytes. */
+  def decode(data: Array[Byte]): List[(Int, Array[Byte])] =
+    val out = List.newBuilder[(Int, Array[Byte])]
+    var i = 0
+    while i + 1 < data.length do
+      val tpe = data(i) & 0xff
+      val len = data(i + 1) & 0xff
+      out += tpe -> Array.tabulate(len)(k => data(i + 2 + k))
+      i += 2 + len
+    out.result()
+
+$ cat fuzz/TlvFuzz.scala
+object TlvFuzz extends scalino.fuzz.FuzzTarget:
+  def fuzz(data: Array[Byte]): Unit = Tlv.decode(data)
+
+$ scalino fuzz
+...
+Fuzzing TlvFuzz (corpus fuzz/corpus/TlvFuzz, release-fast; Ctrl+C stops)
+...
+#2	INITED cov: 10 ft: 20 corp: 1/1b exec/s: 0 rss: 26Mb
+scalino fuzz: the target threw java.lang.ArrayIndexOutOfBoundsException: Index 2 out of bounds for length 2
+	at scala.scalanative.runtime.package$.throwOutOfBounds(Unknown Source)
+	at Tlv$.decode(Unknown Source)
+==48904== ERROR: libFuzzer: deadly signal
+...
+artifact_prefix='fuzz/artifacts/TlvFuzz/'; Test unit written to fuzz/artifacts/TlvFuzz/crash-e222fcdf335046a25935d43e6011535d624e9be9
+Base64: cQo=
+fuzz: TlvFuzz failed, the input is in fuzz/artifacts/TlvFuzz/crash-e222fcdf335046a25935d43e6011535d624e9be9
+  replay it:   scalino fuzz TlvFuzz fuzz/artifacts/TlvFuzz/crash-e222fcdf335046a25935d43e6011535d624e9be9
+  shrink it:   scalino fuzz TlvFuzz --minimize fuzz/artifacts/TlvFuzz/crash-e222fcdf335046a25935d43e6011535d624e9be9
+```
+
+Two bytes were enough: type `q`, length 10, and nothing after them. The
+decoder trusts the length byte.
+
+libFuzzer calls `fuzz` with input after input, keeps the ones that reach code
+no earlier input reached, and builds new ones from those. Coverage comes from
+clang's instrumentation of the whole program, the standard library included;
+Scala Native's runtime and GC are left out, as when a collection runs has
+nothing to do with the input. An exception escaping `fuzz` stops the run, and so do a
+crash, a sanitizer report, an input that takes longer than libFuzzer's
+`-timeout` (1200s unless you pass a smaller one) and running out of memory.
+The input that did it goes to `fuzz/artifacts/<target>/`. `scalino fuzz
+<target> <files...>` runs the target once on each file, `--minimize` looks
+for a smaller input that fails the same way (for 60s, or `--time`).
+
+The inputs worth keeping are the corpus, `fuzz/corpus/<target>/`. Each run
+starts from it, so commit it, and put seed inputs there: a few real files
+get libFuzzer much further than starting from nothing. Without `--time` or
+`--runs` a run goes on until Ctrl+C. `--jobs <n>` fuzzes in n processes
+sharing the corpus, and anything after `--` goes to libFuzzer: `-- -dict=fuzz/keywords.dict` for a
+dictionary, `-- -timeout=5` for a tighter time limit per input.
+
+For a target that needs more than bytes, `scalino.fuzz.Input` reads typed
+values off the front of the input, and gives zeros and empty values once it
+runs out:
+
+```scala
+object QueryFuzz extends scalino.fuzz.FuzzTarget:
+  def fuzz(data: Array[Byte]): Unit =
+    val in = scalino.fuzz.Input(data)
+    val limit = in.int(0, 100)
+    val desc = in.boolean()
+    Query.parse(in.string(64)).sorted(desc).take(limit)
+```
+
+The program is linked in `release-fast` mode unless `--native-mode` says
+otherwise. With `--sanitize address`, memory errors in C code and in `Ptr`,
+`stackalloc` and `Zone` code are bugs it finds too (see
+[Sanitizers](#sanitizers) for what that does and doesn't cover); here a
+four-byte tag turns off a length check before a copy into a 16-byte
+`stackalloc` buffer:
+
+```console
+$ scalino fuzz HeaderFuzz --sanitize address
+...
+#2	INITED cov: 6 ft: 10 corp: 1/1b exec/s: 0 rss: 45Mb
+=================================================================
+==50424==ERROR: AddressSanitizer: stack-buffer-overflow on address 0x00016dbcdc10 at pc 0x000102394710 bp 0x00016dbcdb90 sp 0x00016dbcdb88
+WRITE of size 1 at 0x00016dbcdc10 thread T0
+    #0 0x00010239470c in Header$.read(Array[Byte])+0x378 (bin:arm64+0x10016470c)
+    #1 0x0001023949ec in HeaderFuzz$.fuzz(Array[Byte])+0x48 (bin:arm64+0x1001649ec)
+...
+fuzz: HeaderFuzz failed, the input is in fuzz/artifacts/HeaderFuzz/crash-ffc6e6b0d96a8c7da512f705a0eeca9223a699ce
+  replay it:   scalino fuzz HeaderFuzz --sanitize address fuzz/artifacts/HeaderFuzz/crash-ffc6e6b0d96a8c7da512f705a0eeca9223a699ce
+  shrink it:   scalino fuzz HeaderFuzz --sanitize address --minimize fuzz/artifacts/HeaderFuzz/crash-ffc6e6b0d96a8c7da512f705a0eeca9223a699ce
+
+$ scalino fuzz HeaderFuzz --sanitize address --minimize fuzz/artifacts/HeaderFuzz/crash-ffc6e6b0d96a8c7da512f705a0eeca9223a699ce
+...
+Smallest crashing input: fuzz/artifacts/HeaderFuzz/minimized-from-ffc6e6b0d96a8c7da512f705a0eeca9223a699ce (22 bytes, from 41)
+```
+
+Four tag bytes, a length and 17 bytes: one more than the buffer holds.
+
+libFuzzer found the tag in a few seconds. It has a harder time with a magic
+value compared as a `String`: Scala strings are UTF-16, and what libFuzzer
+learns from `memcmp` doesn't map back to the input's bytes. A seed input or a
+dictionary entry with the keyword fixes that. Comparisons count as progress
+when they get closer to equal (libFuzzer's value profile, on by default:
+`-- -use_value_profile=0` turns it off), which is what finds a byte compared
+with a constant.
+
+How fast it goes depends on the target. On an M-series Mac, a target that
+splits, groups and sorts strings for every input runs about 20,000 inputs a
+second, a small one that looks at a few bytes about 90,000, and
+`--sanitize address` takes 10-15% off that. libFuzzer comes with clang's compiler-rt: Homebrew's
+llvm has it, Apple's clang doesn't, and on Debian and Ubuntu it is in
+`libclang-rt-<version>-dev`. Linux and macOS, for this machine, not Scala.js.
 
 ### Toolkits
 
