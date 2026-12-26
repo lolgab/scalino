@@ -1057,23 +1057,30 @@ object TlvFuzz extends scalino.fuzz.FuzzTarget:
 
 $ scalino fuzz
 ...
-Fuzzing TlvFuzz (corpus fuzz/corpus/TlvFuzz, release-fast; Ctrl+C stops)
+Fuzzing TlvFuzz (corpus fuzz/corpus/TlvFuzz, release-fast, --sanitize address; Ctrl+C stops)
 ...
-#2	INITED cov: 10 ft: 20 corp: 1/1b exec/s: 0 rss: 26Mb
+#2	INITED cov: 10 ft: 10 corp: 1/1b exec/s: 0 rss: 45Mb
+scalino fuzz: the target threw java.lang.ArrayIndexOutOfBoundsException: Index 2 out of bounds for length 2
+	(no stack trace with AddressSanitizer: replay the input with --sanitize none for one)
+...
+artifact_prefix='fuzz/artifacts/TlvFuzz/'; Test unit written to fuzz/artifacts/TlvFuzz/crash-71853c6197a6a7f222db0f1978c7cb232b87c5ee
+Base64: Cgo=
+fuzz: TlvFuzz failed, the input is in fuzz/artifacts/TlvFuzz/crash-71853c6197a6a7f222db0f1978c7cb232b87c5ee
+  replay it:   scalino fuzz TlvFuzz fuzz/artifacts/TlvFuzz/crash-71853c6197a6a7f222db0f1978c7cb232b87c5ee
+  shrink it:   scalino fuzz TlvFuzz --minimize fuzz/artifacts/TlvFuzz/crash-71853c6197a6a7f222db0f1978c7cb232b87c5ee
+
+$ scalino fuzz TlvFuzz --sanitize none fuzz/artifacts/TlvFuzz/crash-71853c6197a6a7f222db0f1978c7cb232b87c5ee
+...
 scalino fuzz: the target threw java.lang.ArrayIndexOutOfBoundsException: Index 2 out of bounds for length 2
 	at scala.scalanative.runtime.package$.throwOutOfBounds(Unknown Source)
 	at Tlv$.decode(Unknown Source)
-==48904== ERROR: libFuzzer: deadly signal
-...
-artifact_prefix='fuzz/artifacts/TlvFuzz/'; Test unit written to fuzz/artifacts/TlvFuzz/crash-e222fcdf335046a25935d43e6011535d624e9be9
-Base64: cQo=
-fuzz: TlvFuzz failed, the input is in fuzz/artifacts/TlvFuzz/crash-e222fcdf335046a25935d43e6011535d624e9be9
-  replay it:   scalino fuzz TlvFuzz fuzz/artifacts/TlvFuzz/crash-e222fcdf335046a25935d43e6011535d624e9be9
-  shrink it:   scalino fuzz TlvFuzz --minimize fuzz/artifacts/TlvFuzz/crash-e222fcdf335046a25935d43e6011535d624e9be9
+fuzz: TlvFuzz crashed on fuzz/artifacts/TlvFuzz/crash-71853c6197a6a7f222db0f1978c7cb232b87c5ee
 ```
 
-Two bytes were enough: type `q`, length 10, and nothing after them. The
-decoder trusts the length byte.
+Two bytes were enough: type 10, a length of 10, and nothing after them. The
+decoder trusts the length byte. The build has AddressSanitizer (more on that
+below), and Scala Native has no stack traces in such a build, hence the replay
+with `--sanitize none`.
 
 libFuzzer calls `fuzz` with input after input, keeps the ones that reach code
 no earlier input reached, and builds new ones from those. Coverage comes from
@@ -1106,48 +1113,57 @@ object QueryFuzz extends scalino.fuzz.FuzzTarget:
     Query.parse(in.string(64)).sorted(desc).take(limit)
 ```
 
-The program is linked in `release-fast` mode unless `--native-mode` says
-otherwise. With `--sanitize address`, memory errors in C code and in `Ptr`,
-`stackalloc` and `Zone` code are bugs it finds too (see
-[Sanitizers](#sanitizers) for what that does and doesn't cover); here a
-four-byte tag turns off a length check before a copy into a 16-byte
-`stackalloc` buffer:
+The program is linked in `release-fast` mode, with AddressSanitizer, as
+cargo fuzz does: memory errors in C code and in `Ptr`, `stackalloc` and
+`Zone` code are bugs it finds too (see [Sanitizers](#sanitizers) for what
+that does and doesn't cover). Here a four-byte tag turns off a length check
+before a copy into a 16-byte `stackalloc` buffer:
 
 ```console
-$ scalino fuzz HeaderFuzz --sanitize address
+$ scalino fuzz HeaderFuzz
 ...
-#2	INITED cov: 6 ft: 10 corp: 1/1b exec/s: 0 rss: 45Mb
+Fuzzing HeaderFuzz (corpus fuzz/corpus/HeaderFuzz, release-fast, --sanitize address; Ctrl+C stops)
+...
 =================================================================
-==50424==ERROR: AddressSanitizer: stack-buffer-overflow on address 0x00016dbcdc10 at pc 0x000102394710 bp 0x00016dbcdb90 sp 0x00016dbcdb88
-WRITE of size 1 at 0x00016dbcdc10 thread T0
-    #0 0x00010239470c in Header$.read(Array[Byte])+0x378 (bin:arm64+0x10016470c)
-    #1 0x0001023949ec in HeaderFuzz$.fuzz(Array[Byte])+0x48 (bin:arm64+0x1001649ec)
+==4915==ERROR: AddressSanitizer: stack-buffer-overflow on address 0x00016ce19bf0 at pc 0x000103218fe4 bp 0x00016ce19b70 sp 0x00016ce19b68
+WRITE of size 1 at 0x00016ce19bf0 thread T0
+    #0 0x000103218fe0 in Header$.read(Array[Byte]) /private/tmp/claude-501/s/646750587720/scratchpad/fz2/.scalino-build/ScalinoCliFuzzMain/link/native/sources/nativelib_native0.5_3/scala/scalanative/unsafe/Tag.scala:111:16
+    #1 0x0001032192c0 in HeaderFuzz$.fuzz(Array[Byte]) /private/tmp/claude-501/s/646750587720/scratchpad/fz2/Header.fuzz.scala:3:20
 ...
-fuzz: HeaderFuzz failed, the input is in fuzz/artifacts/HeaderFuzz/crash-ffc6e6b0d96a8c7da512f705a0eeca9223a699ce
-  replay it:   scalino fuzz HeaderFuzz --sanitize address fuzz/artifacts/HeaderFuzz/crash-ffc6e6b0d96a8c7da512f705a0eeca9223a699ce
-  shrink it:   scalino fuzz HeaderFuzz --sanitize address --minimize fuzz/artifacts/HeaderFuzz/crash-ffc6e6b0d96a8c7da512f705a0eeca9223a699ce
+SUMMARY: AddressSanitizer: stack-buffer-overflow /private/tmp/claude-501/s/646750587720/scratchpad/fz2/.scalino-build/ScalinoCliFuzzMain/link/native/sources/nativelib_native0.5_3/scala/scalanative/unsafe/Tag.scala:111:16 in Header$.read(Array[Byte])
+...
+fuzz: HeaderFuzz failed, the input is in fuzz/artifacts/HeaderFuzz/crash-33a4a6c700d8d3a8be956a0b8d5d3dd8b23d9566
+  replay it:   scalino fuzz HeaderFuzz fuzz/artifacts/HeaderFuzz/crash-33a4a6c700d8d3a8be956a0b8d5d3dd8b23d9566
+  shrink it:   scalino fuzz HeaderFuzz --minimize fuzz/artifacts/HeaderFuzz/crash-33a4a6c700d8d3a8be956a0b8d5d3dd8b23d9566
 
-$ scalino fuzz HeaderFuzz --sanitize address --minimize fuzz/artifacts/HeaderFuzz/crash-ffc6e6b0d96a8c7da512f705a0eeca9223a699ce
+$ scalino fuzz HeaderFuzz --minimize fuzz/artifacts/HeaderFuzz/crash-33a4a6c700d8d3a8be956a0b8d5d3dd8b23d9566
 ...
-Smallest crashing input: fuzz/artifacts/HeaderFuzz/minimized-from-ffc6e6b0d96a8c7da512f705a0eeca9223a699ce (22 bytes, from 41)
+Smallest crashing input: fuzz/artifacts/HeaderFuzz/minimized-from-d32323b0b4d47282cad68b4f3be6b306ddbd8515 (22 bytes, from 55)
 ```
 
-Four tag bytes, a length and 17 bytes: one more than the buffer holds.
+Four tag bytes, a length and 17 bytes: one more than the buffer holds. (The
+`Tag.scala` line is where `buf(i) = ...` ends up, inlined from Scala Native's
+`Ptr` update.)
 
-libFuzzer found the tag in a few seconds. It has a harder time with a magic
-value compared as a `String`: Scala strings are UTF-16, and what libFuzzer
-learns from `memcmp` doesn't map back to the input's bytes. A seed input or a
-dictionary entry with the keyword fixes that. Comparisons count as progress
-when they get closer to equal (libFuzzer's value profile, on by default:
-`-- -use_value_profile=0` turns it off), which is what finds a byte compared
-with a constant.
+`--sanitize undefined` builds with that sanitizer instead, and
+`--sanitize none` with none, for 10-15% more inputs a second; `--native-mode`
+picks another mode.
+
+libFuzzer finds most bugs from coverage alone, but two kinds of comparison
+hold it up. Bytes compared with constants, a format's magic number say, may
+take libFuzzer's value profile, `-- -use_value_profile=1`, which counts a
+comparison that comes closer to equal as progress. A keyword compared as a
+`String` takes a dictionary entry (`-- -dict=fuzz/keywords.dict`) or a seed
+input that has it: Scala strings are UTF-16, and what libFuzzer learns from
+`memcmp` doesn't map back to the input's bytes.
 
 How fast it goes depends on the target. On an M-series Mac, a target that
-splits, groups and sorts strings for every input runs about 20,000 inputs a
-second, a small one that looks at a few bytes about 90,000, and
-`--sanitize address` takes 10-15% off that. libFuzzer comes with clang's compiler-rt: Homebrew's
-llvm has it, Apple's clang doesn't, and on Debian and Ubuntu it is in
-`libclang-rt-<version>-dev`. Linux and macOS, for this machine, not Scala.js.
+splits, groups and sorts strings for every input runs about 17,000 inputs a
+second, a small one that looks at a few bytes about 75,000; with
+`--sanitize none`, 10-15% more. libFuzzer comes with clang's compiler-rt:
+Homebrew's llvm has it, Apple's clang doesn't, and on Debian and Ubuntu it is
+in `libclang-rt-<version>-dev`. Linux and macOS, for this machine, not
+Scala.js.
 
 ### Toolkits
 
