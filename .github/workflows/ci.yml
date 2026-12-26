@@ -608,6 +608,14 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then sudo apt-get install -y libclang-rt-20-dev; fi
           ./tests/sanitize/run.sh dist/scalino
 
+      - name: Smoke test -- fuzz
+        if: matrix.test == 'escape'
+        # `scalino fuzz`: libFuzzer finds a planted exception and a stackalloc overflow (with
+        # --sanitize address), replays and shrinks them, and a correct allocating target runs clean
+        # with flat memory. See tests/fuzz/run.sh. libFuzzer is in libclang-rt-20-dev, installed above.
+        shell: bash
+        run: ./tests/fuzz/run.sh dist/scalino
+
       - name: Smoke test -- lint and migrate
         if: matrix.test == 'js'
         # `scalino lint`: -Wall warnings, exit codes, @nowarn and lint.options, --fix (scripts too),
