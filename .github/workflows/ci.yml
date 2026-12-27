@@ -616,7 +616,9 @@ jobs:
           ./tests/sanitize/run.sh dist/scalino
 
       - name: Smoke test -- fuzz
-        if: matrix.test == 'escape'
+        # Not on macOS x86_64: Intel CI compiles with Apple's clang, which has no libFuzzer, and
+        # conda-forge's osx-64 compiler-rt ships only FuzzedDataProvider.h.
+        if: matrix.test == 'escape' && !(runner.os == 'macOS' && runner.arch == 'X64')
         # `scalino fuzz`: libFuzzer finds a planted exception and a stackalloc overflow (with
         # --sanitize address), replays and shrinks them, and a correct allocating target runs clean
         # with flat memory. See tests/fuzz/run.sh. libFuzzer is in libclang-rt-20-dev, installed above.
