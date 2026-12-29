@@ -44,7 +44,7 @@ jobs:
       - name: Install makepkg's tools and clang
         run: pacman -Syu --noconfirm base-devel git clang
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # makepkg refuses to run as root
       - name: .SRCINFO is what makepkg prints, and the package builds
@@ -64,7 +64,7 @@ jobs:
     name: Docker image
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build the image from the latest release's .deb
         env:
@@ -89,7 +89,7 @@ jobs:
     name: Scoop manifest
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Scoop, then scalino from the manifest
         shell: pwsh
@@ -106,7 +106,7 @@ jobs:
     name: winget manifest
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Validate the manifest
         shell: pwsh
@@ -147,7 +147,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: bash tests/install-sh-test.sh
 
   setup-action:
@@ -158,7 +158,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./setup-scalino
 

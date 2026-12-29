@@ -80,7 +80,7 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # core's output (ci-state.sh's tarball) depends only on what build/all.sh's core stage reads, so a change
       # to none of it (the CLI, the tests, a workflow, the README, the LSP...) reuses the tarball instead of
@@ -100,7 +100,7 @@ jobs:
 
       - name: Restore core's build state
         id: core-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/state.tgz
           key: scalino-core-state-v2-${{ matrix.target }}-${{ steps.week.outputs.week }}-${{ hashFiles('build/**', '!build/03*', '!build/04d-*', '!build/07-*', '!build/08*', '!build/lsp-*', '!build/buildinfo-lib.sh', '!build/bootstrap-lib.sh', '!build/13-*', 'patches/**', 'versions.env', 'src/**', 'tools/**', '.github/actions/setup-build-deps/**') }}
@@ -117,7 +117,7 @@ jobs:
       - name: Cache patched scala-native libs
         id: sn-cache
         if: steps.core-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.ivy2/local/org.scala-native
           key: scalino-sn-published-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('patches/scala-native-*.patch', 'versions.env', 'build/01a-publish-scala-native.sh') }}
@@ -130,7 +130,7 @@ jobs:
       # what the build publishes, and the step above caches the part of it worth keeping.
       - name: Cache sbt and coursier downloads
         if: steps.core-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/coursier
@@ -161,12 +161,12 @@ jobs:
 
       - name: Cache core's build state
         if: steps.core-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/state.tgz
           key: ${{ steps.core-cache.outputs.cache-primary-key }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: state-${{ matrix.target }}
           path: ${{ runner.temp }}/state.tgz
@@ -199,13 +199,13 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
       - uses: ./.github/actions/memory-watchdog
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: state-${{ matrix.target }}
           path: ${{ runner.temp }}
@@ -215,7 +215,7 @@ jobs:
         run: ./build/ci-state.sh restore "$RUNNER_TEMP/state.tgz"
 
       - name: Cache the bootstrap scalino-dotc
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .build-work/bootstrap
           key: scalino-bootstrap-${{ env.SCALINO_BOOTSTRAP_VERSION }}-${{ matrix.target }}
@@ -242,7 +242,7 @@ jobs:
           { echo "${PWD#/}/$cp_file"; tr ':' '\n' < "$cp_file" | sed 's|^/||'; } > "$RUNNER_TEMP/lsp-nir.list"
           tar -C / -czf "$RUNNER_TEMP/lsp-nir.tgz" -T "$RUNNER_TEMP/lsp-nir.list"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.target == 'linux-x86_64'
         with:
           name: lsp-nir
@@ -256,7 +256,7 @@ jobs:
         shell: bash
         run: tar -C dist -czf "$RUNNER_TEMP/scalino-lsp.tgz" scalino-lsp
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lsp-${{ matrix.target }}
           path: ${{ runner.temp }}/scalino-lsp.tgz
@@ -292,13 +292,13 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
       - uses: ./.github/actions/memory-watchdog
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: state-${{ matrix.target }}
           path: ${{ runner.temp }}
@@ -308,7 +308,7 @@ jobs:
         run: ./build/ci-state.sh restore "$RUNNER_TEMP/state.tgz"
 
       - name: Cache the bootstrap scalino-dotc
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .build-work/bootstrap
           key: scalino-bootstrap-${{ env.SCALINO_BOOTSTRAP_VERSION }}-${{ matrix.target }}
@@ -329,7 +329,7 @@ jobs:
         shell: bash
         run: tar -C dist -czf "$RUNNER_TEMP/dist.tgz" .
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.target }}
           path: ${{ runner.temp }}/dist.tgz
@@ -352,7 +352,7 @@ jobs:
             tar -C "dist-cross/$arch-pc-windows-gnu" -czf "$RUNNER_TEMP/windows-$arch.tgz" .
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.target == 'linux-x86_64'
         with:
           name: windows-dist
@@ -383,11 +383,11 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.smoke) }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-${{ matrix.target }}
           path: ${{ runner.temp }}
@@ -514,7 +514,7 @@ jobs:
           ( cd "$workdir" && "$pkg/scalino" run Hello.scala )
 
       # Scala.js's WebAssembly (tests/js/run.sh) needs Node.js 24: the runners' own node is 20
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: matrix.test == 'js'
         with:
           node-version: 24
@@ -670,7 +670,7 @@ jobs:
       # release, not by it).
       - name: Cache cross-compilation sysroots
         if: matrix.test == 'cross'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/scalino/sysroots
           key: scalino-sysroots-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala') }}
@@ -767,11 +767,11 @@ jobs:
       # host: every one links, the Linux ones run under QEMU, the Android ones in Termux's Docker image.
       - name: Set up QEMU (new targets)
         if: matrix.test == 'targets'
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Cache cross-compilation sysroots (new targets)
         if: matrix.test == 'targets'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/scalino/sysroots
           key: scalino-sysroots-targets-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala') }}
@@ -794,11 +794,11 @@ jobs:
       matrix:
         os: [freebsd, netbsd, openbsd]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-linux-x86_64
           path: ${{ runner.temp }}
@@ -844,11 +844,11 @@ jobs:
     needs: dotc
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-macos-arm64
           path: ${{ runner.temp }}
@@ -887,9 +887,9 @@ jobs:
     needs: dotc
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-macos-arm64
           path: ${{ runner.temp }}
@@ -939,7 +939,7 @@ jobs:
             fi
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-cross-mac
           path: win-out/*.exe
@@ -957,7 +957,7 @@ jobs:
           - { os: windows-11-arm, arch: aarch64 }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: windows-cross-mac
           path: win-out
@@ -979,11 +979,11 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-linux-x86_64
           path: ${{ runner.temp }}
@@ -998,7 +998,7 @@ jobs:
         shell: bash
         run: RUN=0 tests/cosmo/run.sh dist/scalino cosmo-out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cosmo-binaries
           path: cosmo-out
@@ -1009,7 +1009,7 @@ jobs:
         shell: bash
         run: RUN=0 tests/universal2/run.sh dist/scalino universal2-out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: universal2-binaries
           path: universal2-out
@@ -1027,9 +1027,9 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest, windows-11-arm]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: cosmo-binaries
           path: cosmo-out
@@ -1060,9 +1060,9 @@ jobs:
       matrix:
         os: [macos-15, macos-15-intel]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: universal2-binaries
           path: universal2-out
@@ -1085,11 +1085,11 @@ jobs:
           - {target: linux-x86_64, os: ubuntu-24.04}
           - {target: macos-arm64, os: macos-15}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: cachix/install-nix-action@v30
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-${{ matrix.target }}
           path: ${{ runner.temp }}
@@ -1115,23 +1115,23 @@ jobs:
       SCALINO_JVM_LINK: '1'
       SCALINO_LINK_LTO: none
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
       - uses: ./.github/actions/memory-watchdog
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: state-linux-x86_64
           path: ${{ runner.temp }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-linux-x86_64
           path: ${{ runner.temp }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: lsp-nir
           path: ${{ runner.temp }}
@@ -1157,7 +1157,7 @@ jobs:
             tar -C "lsp-win-$arch" -czf "$RUNNER_TEMP/windows-lsp-$arch.tgz" .
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-lsp
           path: |
@@ -1180,9 +1180,9 @@ jobs:
           - {arch: x86_64, os: windows-latest}
           - {arch: aarch64, os: windows-11-arm}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: windows-*
           path: ${{ runner.temp }}/win
@@ -1200,7 +1200,7 @@ jobs:
           echo "_NT_SYMBOL_PATH=$RUNNER_TEMP\\scalino" >> "$GITHUB_ENV"
 
       - name: Cache sysroots and the C toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~\AppData\Local\scalino\sysroots
           key: scalino-windows-sysroots-${{ matrix.arch }}-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala') }}
@@ -1273,7 +1273,7 @@ jobs:
           python build/lsp-trace-drive.py "$PWD/build/lsp-trace-fixture" "$(command -v scalino-lsp)" -stdio
 
       # Scala.js's WebAssembly (tests/js/run.sh) needs Node.js 24: the runners' own node is 20
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: ${{ !cancelled() }}
         with:
           node-version: 24
@@ -1313,16 +1313,16 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-${{ matrix.target }}
           path: ${{ runner.temp }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: lsp-${{ matrix.target }}
           path: ${{ runner.temp }}

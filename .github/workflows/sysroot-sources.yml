@@ -22,7 +22,7 @@ jobs:
         # mirror: must have every file. upstream: only reports (warnings and the job summary).
         source: [mirror, upstream]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install scalino (latest release)
         env:

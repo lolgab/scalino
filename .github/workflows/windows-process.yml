@@ -28,7 +28,7 @@ jobs:
       SCALINO_VERSION: ${{ inputs.version || 'v0.0.35' }}
       STALL_SECONDS: '90'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install scalino
         shell: pwsh
