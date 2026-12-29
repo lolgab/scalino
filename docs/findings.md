@@ -1027,6 +1027,24 @@ requests serially.
    is top-level only (regex, not parsing), so a name declared only inside a
    nested object has no graph edges; the file itself still recompiles on its
    own changes, but changes do not ripple to files referencing that name.
+
+   **Update (2026-12-26): API hashes, compiled in rounds.** Patch scala3-0083
+   adds `-Yscalino-api-hashes <file>`: a phase after `Inlining` writes, per
+   compiled source, a hash of what other files can see of it (signatures of
+   every member, private ones included as zinc does; inline bodies, default
+   arguments, opaque and other type aliases followed to what they stand for,
+   sealed children, annotations), its top-level classes, and the project
+   classes its code uses, from sbt's `ExtractDependencies` (which now also runs
+   for this option, so a file calling `a.f.m` depends on the class of `a.f`
+   without naming it). `compileToClasses` compiles the edited files, then the
+   users of each file whose hash changed, round after round; after four rounds
+   the rest of the transitive closure compiles at once. Users are the union of
+   that compiler graph and the text graph above (which also catches a new name
+   shadowing an imported one). A body edit now compiles one file. Macros: a
+   file defining one (or taking `Quotes`) counts any edit as an API change; a
+   file expanding one depends on every edit to the files it uses, since a macro
+   can read any tree. The nested-name gap above is closed by the compiler
+   graph.
 8. **Four more general interpreter bugs fixed (2026-09-04/05), found with
    `scalino test .` on a large third-party project (`~/scala/ape`:
    http4s/ip4s/cats-effect/upickle).** Regression coverage for all four is in

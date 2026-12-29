@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end checks for multi-module builds (`//> using dependsOn`, cli/Modules.scala), run against
 # dist/ (build/07 first): a diamond module graph with a dependency passed down transitively, per-module
-# incremental rebuilds (an unrelated upstream edit stays in its module, an API change reaches its
-# dependents, a reverted breaking change recovers), test/package/compile, setup-ide's LSP projects,
+# incremental rebuilds (an unrelated upstream edit or a body edit stays in its module, an API change
+# reaches its dependents, a reverted breaking change recovers), test/package/compile, setup-ide's LSP projects,
 # the graph errors, and one platform-less module shared by a Scala Native server and its Scala.js
 # client. Needs network (dependencies) and node (the client).
 #
@@ -73,8 +73,14 @@ printf 'package util\nobject Other:\n  val x = 2\n' > util/Other.scala
 out="$("$SCALINO" run app 2>&1)"
 expect "$out" "Compiling module util"; reject "$out" "Compiling module core"; reject "$out" "Compiling project"
 
-echo "== an upstream change reaches its dependents"
+echo "== an upstream body edit stays in its module, and takes effect"
 sed -i.bak 's/"!"/"?"/' util/Strings.scala
+out="$("$SCALINO" run app 2>&1)"
+expect "$out" "Compiling module util"; reject "$out" "Compiling module core"; reject "$out" "Compiling project"
+expect "$out" "HELLO WORLD?"
+
+echo "== an upstream API change reaches its dependents"
+perl -pi -e 's/^  def json\(/  def whisper(s: String): String = s.toLowerCase\n  def json(/' util/Strings.scala
 out="$("$SCALINO" run app 2>&1)"
 expect "$out" "Compiling module core"; expect "$out" "Compiling project"; expect "$out" "HELLO WORLD?"
 
