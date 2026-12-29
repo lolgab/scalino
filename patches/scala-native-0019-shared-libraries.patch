@@ -1,0 +1,400 @@
+diff --git a/nativelib/src/main/resources/scala-native/dylib_init.c b/nativelib/src/main/resources/scala-native/dylib_init.c
+index 9e1f61a..f9d94ca 100644
+--- a/nativelib/src/main/resources/scala-native/dylib_init.c
++++ b/nativelib/src/main/resources/scala-native/dylib_init.c
+@@ -1,45 +1,63 @@
+-#if defined SCALANATIVE_DYLIB && !defined SCALANATIVE_NO_DYLIB_CTOR
++#if defined SCALANATIVE_DYLIB
+ 
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE // dladdr on glibc and musl
++#endif
+ #include <stdlib.h>
+ #include <stdio.h>
+ 
+ #define NO_DYLIB_CTOR_ENV "SCALANATIVE_NO_DYLIB_CTOR"
+ extern int ScalaNativeInit(void);
+ 
++/* Once the runtime runs, its threads, thread exit callbacks (FLS on Windows,
++ * pthread keys elsewhere) and exception handlers point into this library.
++ * Unloading it would leave them pointing at unmapped code, so it stays loaded
++ * until the process exits. Define SCALANATIVE_NO_DYLIB_PIN to leave it
++ * unloadable. */
+ #ifdef _WIN32
+ #include <windows.h>
+-BOOL WINAPI DllMain(HINSTANCE hinstDLL, // handle to DLL module
+-                    DWORD fdwReason,    // reason for calling function
+-                    LPVOID lpReserved) {
+-    switch (fdwReason) {
+-    case DLL_PROCESS_ATTACH:
+-        // Initialize once for each new process.
+-        if (!getenv(NO_DYLIB_CTOR_ENV)) {
+-            if (0 != ScalaNativeInit()) {
+-                printf("Failed to initialize Scala Native");
+-                return FALSE;
+-            }
+-        }
+-
+-    case DLL_THREAD_ATTACH:
+-        break;
+-
+-    case DLL_THREAD_DETACH:
+-        break;
+-
+-    case DLL_PROCESS_DETACH:
+-        break;
+-    }
+-    return TRUE; // Successful DLL_PROCESS_ATTACH.
++void scalanative_library_pin(void) {
++#ifndef SCALANATIVE_NO_DYLIB_PIN
++    HMODULE self;
++    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
++                           GET_MODULE_HANDLE_EX_FLAG_PIN,
++                       (LPCWSTR)(void *)&scalanative_library_pin, &self);
++#endif
+ }
+ #else
+-static void __attribute__((constructor)) __scala_native_init(void) {
++#include <dlfcn.h>
++void scalanative_library_pin(void) {
++#ifndef SCALANATIVE_NO_DYLIB_PIN
++    Dl_info info;
++    if (dladdr((void *)&scalanative_library_pin, &info) &&
++        info.dli_fname != NULL)
++        // The handle is never closed: one reference more than the host's
++        dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
++#endif
++}
++#endif
++
++#if !defined SCALANATIVE_NO_DYLIB_CTOR
++#ifdef _WIN32
++/* DllMain runs under the loader lock: whatever waits for another thread
++ * there (a GC with several workers, a class initializer joining a thread)
++ * deadlocks LoadLibrary. The runtime starts on the first call into the
++ * library instead (externalThreads.c), or when the host calls
++ * ScalaNativeInit. */
++void scalanative_dylib_init(void) {}
++#else
++// Not static: the linker is asked to keep it (build.LLVM.libraryRoots)
++__attribute__((constructor, visibility("hidden"))) void
++scalanative_dylib_init(void) {
+     if (!getenv(NO_DYLIB_CTOR_ENV)) {
+         if (0 != ScalaNativeInit()) {
+-            printf("Failed to initialize Scala Native");
++            fprintf(stderr, "Failed to initialize Scala Native\n");
+             exit(1);
+         }
+     }
+ }
+ #endif
+-#endif // SCALANATIVE_DYLIB
+\ No newline at end of file
++#else
++void scalanative_dylib_init(void) {}
++#endif // !SCALANATIVE_NO_DYLIB_CTOR
++#endif // SCALANATIVE_DYLIB
+diff --git a/nativelib/src/main/resources/scala-native/exceptions.h b/nativelib/src/main/resources/scala-native/exceptions.h
+index 0f1ef09..ae5b4b1 100644
+--- a/nativelib/src/main/resources/scala-native/exceptions.h
++++ b/nativelib/src/main/resources/scala-native/exceptions.h
+@@ -20,8 +20,9 @@ extern "C" {
+ #endif
+ 
+ /* The runtime defines SCALANATIVE_EXCEPTIONS_EXPORT to export these functions
+- * from shared libraries; host code sees plain declarations. */
+-#if !defined(SCALANATIVE_EXCEPTIONS_EXPORT)
++ * from executables; host code sees plain declarations. A shared library
++ * (SCALANATIVE_DYLIB) exports only its @exported functions. */
++#if !defined(SCALANATIVE_EXCEPTIONS_EXPORT) || defined(SCALANATIVE_DYLIB)
+ #define SCALANATIVE_EXCEPTIONS_API
+ #elif defined(_WIN32)
+ #define SCALANATIVE_EXCEPTIONS_API __declspec(dllexport)
+diff --git a/nativelib/src/main/resources/scala-native/externalThreads.c b/nativelib/src/main/resources/scala-native/externalThreads.c
+index fca6d03..7863951 100644
+--- a/nativelib/src/main/resources/scala-native/externalThreads.c
++++ b/nativelib/src/main/resources/scala-native/externalThreads.c
+@@ -33,6 +33,9 @@ static atomic_int runtimeState;
+ 
+ static void onThreadExit(void *raw);
+ void scalanative_threads_init_failed(void);
++#ifdef SCALANATIVE_DYLIB
++void scalanative_library_pin(void); // dylib_init.c
++#endif
+ 
+ #ifdef _WIN32
+ static INIT_ONCE storageOnce = INIT_ONCE_STATIC_INIT;
+@@ -336,8 +339,56 @@ failure:
+     return SCALANATIVE_THREAD_RESOURCE_FAILURE;
+ }
+ 
++#ifdef SCALANATIVE_DYLIB
++/* A shared library whose runtime has not started yet (on Windows, where
++ * DllMain does not start it, or with SCALANATIVE_NO_DYLIB_CTOR) starts it on
++ * the first call into the library. Other threads calling meanwhile wait. */
++extern int ScalaNativeInit(void);
++#ifdef _WIN32
++static INIT_ONCE libraryInitOnce = INIT_ONCE_STATIC_INIT;
++static BOOL CALLBACK runLibraryInit(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
++    (void)once;
++    (void)arg;
++    (void)ctx;
++    ScalaNativeInit();
++    return TRUE;
++}
++static void startLibrary(void) {
++    InitOnceExecuteOnce(&libraryInitOnce, runLibraryInit, NULL, NULL);
++}
++static void yieldThread(void) { SwitchToThread(); }
++#else
++#include <sched.h>
++static pthread_once_t libraryInitOnce = PTHREAD_ONCE_INIT;
++static void runLibraryInit(void) { ScalaNativeInit(); }
++static void startLibrary(void) {
++    pthread_once(&libraryInitOnce, runLibraryInit);
++}
++static void yieldThread(void) { sched_yield(); }
++#endif
++
++static int awaitLibraryRuntime(int state) {
++    if (state == RuntimeUninitialized)
++        startLibrary();
++    while ((state = atomic_load_explicit(&runtimeState,
++                                         memory_order_acquire)) ==
++           RuntimeInitializing) {
++        // The thread running the initialization may call in too
++        ExternalThread *own = initializeStorage() ? currentRecord() : NULL;
++        if (own != NULL && own->bound)
++            break;
++        yieldThread();
++    }
++    return state;
++}
++#endif
++
+ static int attach(ExternalThread **result) {
+     int state = atomic_load_explicit(&runtimeState, memory_order_acquire);
++#ifdef SCALANATIVE_DYLIB
++    if (state != RuntimeReady)
++        state = awaitLibraryRuntime(state);
++#endif
+     if (state != RuntimeReady) {
+         /* The bootstrapping thread is already bound and may run callbacks.
+          * Storage may still be in creation, the once primitive waits for it. */
+@@ -561,6 +612,9 @@ int scalanative_threads_init_complete(bool library) {
+         }
+         record->rooted = true;
+         unbind(record);
++#ifdef SCALANATIVE_DYLIB
++        scalanative_library_pin();
++#endif
+     }
+     atomic_store_explicit(&runtimeState, RuntimeReady, memory_order_release);
+     return 0;
+diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
+index bd9253a..5545279 100644
+--- a/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
++++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
+@@ -227,12 +227,36 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
+         return;
+     }
+ 
+-    GC_LOG_ERROR("%s Unhandled signal %d triggered when accessing "
+-                 "memory address %p, code=%d (yieldpoint trap %p, mutator %p)",
+-                 SN_ERROR_PREFIX, signal, siginfo->si_addr, siginfo->si_code,
+-                 (void *)scalanative_GC_yieldpoint_trap, (void *)self);
+-    StackTrace_PrintStackTrace();
++#ifdef SCALANATIVE_DYLIB
++    /* In a host process the fault of a thread not running Scala code is the
++     * host's: no report of ours. Either way the access runs again with the
++     * default action, so the host's crash handling sees the real fault. */
++    bool own = self != NULL && atomic_load_explicit(&self->state,
++                                                    memory_order_acquire) ==
++                                   GC_MutatorThreadState_Managed;
++#else
++    bool own = true;
++#endif
++    if (own) {
++        GC_LOG_ERROR(
++            "%s Unhandled signal %d triggered when accessing "
++            "memory address %p, code=%d (yieldpoint trap %p, mutator %p)",
++            SN_ERROR_PREFIX, signal, siginfo->si_addr, siginfo->si_code,
++            (void *)scalanative_GC_yieldpoint_trap, (void *)self);
++        StackTrace_PrintStackTrace();
++    }
++#ifdef SCALANATIVE_DYLIB
++    struct sigaction defaultAction;
++    memset(&defaultAction, 0, sizeof(defaultAction));
++    defaultAction.sa_handler = SIG_DFL;
++    sigemptyset(&defaultAction.sa_mask);
++    sigaction(signal, &defaultAction, NULL);
++    if (siginfo->si_code <= 0) // sent, not raised by the access
++        raise(signal);
++    errno = old_errno;
++#else
+     abort();
++#endif
+ }
+ #endif
+ 
+diff --git a/tools/src/main/scala/scala/scalanative/build/Config.scala b/tools/src/main/scala/scala/scalanative/build/Config.scala
+index f495ba7..115ae19 100644
+--- a/tools/src/main/scala/scala/scalanative/build/Config.scala
++++ b/tools/src/main/scala/scala/scalanative/build/Config.scala
+@@ -280,8 +280,13 @@ sealed trait Config {
+             .values
+             .trapBasedYieldPoints
+             .getOrElse(
+-              // on Linux, AddressSanitizer makes each trap (a signal) slow
++              // on Linux, AddressSanitizer makes each trap (a signal) slow.
++              // A shared library lives in a host process: its SIGSEGV/SIGBUS
++              // handlers, and on macOS the reset of the task's Mach
++              // EXC_BAD_ACCESS port, would come between the host and its
++              // crash reporter. It polls instead.
+               compilerConfig.mode.isInstanceOf[Mode.Release] &&
++                compilerConfig.buildTarget != BuildTarget.LibraryDynamic &&
+                 !(targetsLinux && compilerConfig.sanitizer
+                   .contains(Sanitizer.AddressSanitizer))
+             )
+diff --git a/tools/src/main/scala/scala/scalanative/build/LLVM.scala b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
+index 28e06e1..1165e2f 100644
+--- a/tools/src/main/scala/scala/scalanative/build/LLVM.scala
++++ b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
+@@ -472,6 +472,8 @@ private[scalanative] object LLVM {
+         else Nil
+       else Nil
+ 
++    val exportFlags = libraryExportFlags(workDir)
++
+     val output = Seq("-o", config.buildPath.abs)
+ 
+     // it's a fix for passing too many file paths to the clang compiler,
+@@ -493,6 +495,7 @@ private[scalanative] object LLVM {
+         debugFlags.foreach(add)
+         platformFlags.foreach(add)
+         linkNameFlags.foreach(add)
++        exportFlags.foreach(add)
+         output.foreach(add)
+         sanitizer.foreach(add)
+         target.foreach(add)
+@@ -507,6 +510,9 @@ private[scalanative] object LLVM {
+         if (useLdd) add("-Wl,--start-lib")
+         objectsPaths.foreach(p => add(p.abs))
+         if (useLdd) add("-Wl,--end-lib")
++        // An executable's `main` pulls the objects in; a shared library's
++        // entry points have to be asked for
++        if (useLdd) libraryRoots.foreach(add)
+ 
+         linkopts.foreach(add)
+ 
+@@ -522,6 +528,81 @@ private[scalanative] object LLVM {
+     Cmd(command, config.workDir.toFile())
+   }
+ 
++  /** The C names a shared library exports: its `@exported` functions and
++   *  `ScalaNativeInit`. The runtime's own C entry points (`scalanative_*`)
++   *  stay inside.
++   */
++  private[scalanative] def libraryExports(implicit
++      analysis: ReachabilityAnalysis.Result
++  ): Seq[String] = {
++    // entries also name what the generated code calls (declarations)
++    val defined = analysis.defns.iterator.collect {
++      case nir.Defn.Define(_, name @ nir.Global.Member(_, sig), _, _, _)
++          if sig.isExtern =>
++        name: nir.Global
++    }.toSet
++    val exported = analysis.entries.collect {
++      case name @ nir.Global.Member(_, sig) if defined.contains(name) =>
++        sig.unmangled match {
++          case nir.Sig.Extern(id) => id
++          case _                  => ""
++        }
++    }
++    ("ScalaNativeInit" +: exported.toList)
++      .filter(id => id.nonEmpty && !id.startsWith("scalanative_"))
++      .distinct
++      .sorted
++  }
++
++  private def symbolPrefix(implicit config: Config): String =
++    if (config.targetsApple) "_" else ""
++
++  /** `-u` for each export and the library constructor (dylib_init.c), so that
++   *  a lazy link (--start-lib) keeps them and what they reach.
++   */
++  private def libraryRoots(implicit
++      config: Config,
++      analysis: ReachabilityAnalysis.Result
++  ): Seq[String] =
++    if (config.compilerConfig.buildTarget != BuildTarget.LibraryDynamic) Nil
++    else
++      (libraryExports :+ "scalanative_dylib_init")
++        .map(id => s"-Wl,-u,$symbolPrefix$id")
++
++  /** Exports only `libraryExports`: a version script on ELF, an exported
++   *  symbols list on Mach-O. On Windows only those are `dllexport`. Two
++   *  libraries in a process, or a library and its host, then never bind to
++   *  each other's runtime, bundled libunwind included.
++   */
++  private def libraryExportFlags(workDir: Path)(implicit
++      config: Config,
++      analysis: ReachabilityAnalysis.Result
++  ): Seq[String] = {
++    def write(name: String, content: String): Path = {
++      val file = workDir.resolve(name)
++      Files.write(file, content.getBytes(StandardCharsets.UTF_8))
++      file
++    }
++    val exports = libraryExports
++    if (config.compilerConfig.buildTarget != BuildTarget.LibraryDynamic ||
++        config.targetsWindows)
++      Nil
++    else if (config.targetsApple) {
++      val list = write(
++        "exported-symbols.txt",
++        exports.map("_" + _).mkString("", "\n", "\n")
++      )
++      // x86_64 gets no signature by default, arm64 one from the linker
++      Seq(s"-Wl,-exported_symbols_list,${list.abs}", "-Wl,-adhoc_codesign")
++    } else {
++      val script = write(
++        "exports.map",
++        exports.map(e => s"    $e;\n").mkString("{\n  global:\n", "", "  local: *;\n};\n")
++      )
++      Seq(s"-Wl,--version-script=${script.abs}", "-Wl,-Bsymbolic")
++    }
++  }
++
+   private def prepareArchiveCommand(
+       objectPaths: Seq[Path]
+   )(implicit config: Config) = {
+@@ -812,7 +893,8 @@ private[scalanative] object LLVM {
+         optionalPICflag ++ Seq("--emit-static-lib")
+       case BuildTarget.LibraryDynamic =>
+         val libFlag = if (config.targetsApple) "-dynamiclib" else "-shared"
+-        Seq(libFlag) ++ optionalPICflag ++ optRdynamic
++        // no -rdynamic: what it exports is libraryExportFlags' business
++        Seq(libFlag) ++ optionalPICflag
+     }
+   }
+ 
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
+index a897617..2195596 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
+@@ -948,10 +948,12 @@ private[codegen] abstract class AbstractCodeGen(
+     val mn = mangled(name)
+     val id = globalId(name.asInstanceOf[nir.Global.Member], mn)
+     val dllStorage =
+-      // Generate export modifier only for extern (C-ABI compliant) signatures
++      // Generate export modifier only for extern (C-ABI compliant) signatures,
++      // not for the runtime's own entry points (build.LLVM.libraryExports)
+       if (targetsWindows && !isDecl && attrs.isExtern) {
+         val nir.Global.Member(_, sig) = name: @unchecked
+-        if (sig.isExtern) ir.DLLStorageClass.Export
++        if (sig.isExtern && !mn.startsWith("scalanative_"))
++          ir.DLLStorageClass.Export
+         else ir.DLLStorageClass.Default
+       } else ir.DLLStorageClass.Default
+     moduleBuilder.redeclare(
