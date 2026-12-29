@@ -172,3 +172,34 @@ jobs:
           mkdir hello && cd hello
           echo '@main def hello() = println("hello from the action")' > Hello.scala
           scalino run Hello.scala | grep -q "hello from the action"
+
+  # The cache the job above saved (or found) is restored here under the same key: actions/cache's save
+  # and restore keep working on each OS.
+  setup-action-cache:
+    name: setup-scalino cache (${{ matrix.os }})
+    needs: setup-action
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./setup-scalino
+        id: setup
+
+      - name: The cache was restored
+        shell: bash
+        run: |
+          echo "cache-hit: '${{ steps.setup.outputs.cache-hit }}'"
+          [[ "${{ steps.setup.outputs.cache-hit }}" == true ]] || { echo "expected the cache setup-action saved"; exit 1; }
+
+      - name: Hello world, from the cache
+        shell: bash
+        env:
+          COURSIER_MODE: offline
+        run: |
+          mkdir hello && cd hello
+          echo '@main def hello() = println("hello from the cache")' > Hello.scala
+          scalino run Hello.scala | grep -q "hello from the cache"

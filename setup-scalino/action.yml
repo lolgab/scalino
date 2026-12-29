@@ -10,6 +10,10 @@ inputs:
   cache:
     description: Cache the dependencies and the cross-compilation sysroots scalino downloads, and the scalafmt `scalino fmt` builds.
     default: 'true'
+outputs:
+  cache-hit:
+    description: "'true' when the cache was restored from an exact key match"
+    value: ${{ steps.cache.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -38,6 +42,7 @@ runs:
     # when its dependencies change; one without keeps the first cache it saved. .scalafmt.conf is in
     # the key for its `version`: `scalino fmt` links that scalafmt once (a minute) and keeps it in tools.
     - name: Cache scalino's downloads
+      id: cache
       if: inputs.cache == 'true'
       uses: actions/cache@v6
       with:

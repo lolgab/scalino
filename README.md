@@ -107,8 +107,8 @@ It installs the latest release, or the one `with: version: 0.0.37` names, puts
 `scalino` on the `PATH`, and caches the dependencies and cross-compilation
 sysroots scalino downloads (`with: cache: false` turns that off). The cache key
 follows `scalino.lock.json`, so commit one ([Hermetic builds](#hermetic--nix-builds))
-to get a new cache when the dependencies change. Linux and macOS runners
-already have clang.
+to get a new cache when the dependencies change; the step's `cache-hit` output
+says whether it was restored. Linux and macOS runners already have clang.
 
 ### Docker
 
