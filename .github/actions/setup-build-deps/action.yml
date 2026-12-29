@@ -14,7 +14,7 @@ runs:
         distribution: 'temurin'
 
     - name: Set up coursier
-      uses: coursier/setup-action@v1
+      uses: coursier/setup-action@v3
       with:
         apps: ''
 
