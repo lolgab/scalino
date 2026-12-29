@@ -31,7 +31,7 @@ object LinkDriver:
     libAddons: Map[String, List[String]] = Map.empty,
     // ld.lld to link with when the system has none (cli/Sysroot.ensureLld)
     ldPath: Option[String] = None,
-    // triple -> clang / clang++ for that target instead of the positional ones (cli/Sysroot.windowsClangs)
+    // triple -> clang / clang++ for that target instead of the positional ones (cli/LlvmMingw.windowsClangs)
     targetClangs: Map[String, String] = Map.empty,
     targetClangpps: Map[String, String] = Map.empty,
     embedResources: Boolean = false,

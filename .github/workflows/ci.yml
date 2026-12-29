@@ -673,7 +673,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/scalino/sysroots
-          key: scalino-sysroots-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala') }}
+          key: scalino-sysroots-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala', 'cli/LlvmMingw.scala') }}
 
       - name: Cross-build -- every target from Linux
         if: matrix.test == 'cross'
@@ -774,7 +774,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/scalino/sysroots
-          key: scalino-sysroots-targets-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala') }}
+          key: scalino-sysroots-targets-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala', 'cli/LlvmMingw.scala') }}
 
       - name: New targets -- link each from Linux, run the Linux and Android ones
         if: matrix.test == 'targets'
@@ -1203,7 +1203,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~\AppData\Local\scalino\sysroots
-          key: scalino-windows-sysroots-${{ matrix.arch }}-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala') }}
+          key: scalino-windows-sysroots-${{ matrix.arch }}-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala', 'cli/LlvmMingw.scala') }}
 
       - name: Smoke test -- version
         shell: bash

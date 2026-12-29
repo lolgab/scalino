@@ -3058,22 +3058,22 @@ object ScalinoCli:
 
   /** clang and clang++ for a build. On Windows nothing is assumed installed (the C toolchain there is MSVC's, or
    *  older than the mingw libc++ needs), so unless the build names its own, llvm-mingw's is fetched on first
-   *  use (`SysrootBuild.windowsHostToolchain`). Elsewhere it is the one on PATH; with none there, a build whose
+   *  use (`LlvmMingw.windowsHostToolchain`). Elsewhere it is the one on PATH; with none there, a build whose
    *  targets all compile with llvm-mingw's (`targetClangs`) uses that. */
   def hostClangs(n: NativeOpts, perTarget: Map[String, (String, String)] = Map.empty): (String, String) =
     if isWindows && n.clang.isEmpty && n.clangpp.isEmpty then
-      val tc = SysrootBuild.windowsHostToolchain(Packaging.detectHost())
+      val tc = LlvmMingw.windowsHostToolchain(Packaging.detectHost())
       (tc.clang.toString, tc.clangpp.toString)
     else
       val fallback = perTarget.values.headOption.filter(_ => n.targetTriples.flatMap(Sysroot.parts).forall(perTarget.contains))
       (n.clang.orElse(findOnPathOpt("clang")).orElse(fallback.map(_._1)).getOrElse(fail("'clang' not found on PATH")),
         n.clangpp.orElse(findOnPathOpt("clang++")).orElse(fallback.map(_._2)).getOrElse(fail("'clang++' not found on PATH")))
 
-  /** The clang and clang++ of the Windows targets that don't compile with the PATH's (`Sysroot.windowsClangs`), when
+  /** The clang and clang++ of the Windows targets that don't compile with the PATH's (`LlvmMingw.windowsClangs`), when
    *  the build names no clang of its own (`--native-clang`, `--native-clangpp` or their directives). */
   def targetClangs(n: NativeOpts): Map[String, (String, String)] =
     if n.clang.nonEmpty || n.clangpp.nonEmpty || isWindows then Map.empty
-    else Sysroot.windowsClangs(n.sysroots, findOnPathOpt("clang"))
+    else LlvmMingw.windowsClangs(n.sysroots, findOnPathOpt("clang"))
 
   /** scalino-linkdriver's flags for `targetClangs`. */
   def targetClangFlags(perTarget: Map[String, (String, String)]): List[String] =

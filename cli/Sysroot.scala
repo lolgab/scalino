@@ -135,76 +135,7 @@ object Sysroot:
     if !needed || onPath then None
     else
       println("no ld.lld on PATH -- fetching one")
-      SysrootBuild.hostLld(host).map(_.toString)
-
-  // ---- clang for Windows targets ---------------------------------------------
-
-  /** The oldest clang a Windows sysroot's libc++ supports, as libc++ states it in `__configuration/compiler.h`
-   *  (`_LIBCPP_CLANG_VER < 2101`, `_LIBCPP_APPLE_CLANG_VER < 2100`): major * 100 + minor, for clang and for
-   *  AppleClang. None when the sysroot doesn't say. */
-  case class ClangNeed(clang: Int, appleClang: Option[Int])
-
-  def windowsClangNeed(sysroot: Path): Option[ClangNeed] =
-    val h = sysroot.resolve("generic-w64-mingw32/include/c++/v1/__configuration/compiler.h")
-    val text = try new String(Files.readAllBytes(h), UTF_8) catch case _: java.io.IOException => return None
-    def min(name: String) = s"$name < ([0-9]+)".r.findFirstMatchIn(text).map(_.group(1).toInt)
-    min("_LIBCPP_CLANG_VER").map(ClangNeed(_, min("_LIBCPP_APPLE_CLANG_VER")))
-
-  private def showVersion(v: Int): String = s"${v / 100}.${v % 100}"
-
-  /** What a clang is, as libc++ sees it when compiling for `triple`: its version macros, and `__VERSION__`. */
-  case class ClangVersion(clang: Int, appleClang: Option[Int], description: String):
-    def satisfies(n: ClangNeed): Boolean = appleClang match
-      case Some(a) => n.appleClang.forall(a >= _)
-      case None => clang >= n.clang
-
-  private val probed = scala.collection.mutable.Map.empty[String, Option[ClangVersion]]
-
-  /** Runs `clang` once (per process) to read the macros libc++ checks. None when it doesn't run or isn't clang. */
-  def clangVersion(clang: String, triple: String): Option[ClangVersion] = probed.getOrElseUpdate(clang, {
-    val (code, out) =
-      try ScalinoCli.runCaptureStdout(List(clang, s"--target=$triple", "-x", "c++", "-E", "-dM", "/dev/null"))
-      catch case _: java.io.IOException => (1, "")
-    def define(name: String): Option[String] =
-      out.linesIterator.collectFirst { case l if l.startsWith(s"#define $name ") => l.stripPrefix(s"#define $name ").trim }
-    def int(name: String) = define(name).flatMap(_.toIntOption)
-    if code != 0 then None
-    else for major <- int("__clang_major__"); minor <- int("__clang_minor__") yield
-      ClangVersion(major * 100 + minor, int("__apple_build_version__").map(_ / 10000),
-        define("__VERSION__").map(_.stripPrefix("\"").stripSuffix("\"")).getOrElse(s"$major.$minor"))
-  })
-
-  /** clang and clang++ for each Windows target among `sysroots` (`<triple>=<dir>`) that can't use `pathClang`, the
-   *  clang on PATH, because it is missing or older than the sysroot's libc++ supports: llvm-mingw's
-   *  (`SysrootBuild.hostClang`), from the release the sysroot was taken from. Only for a build that names no clang
-   *  of its own; on a Windows host every build uses llvm-mingw's already (`ScalinoCli.hostClangs`). */
-  def windowsClangs(sysroots: List[String], pathClang: Option[String]): Map[String, (String, String)] =
-    val windows = sysroots.flatMap { s =>
-      s.split("=", 2) match
-        case Array(t, d) if Packaging.hostFromTriple(t).os == "windows" => windowsClangNeed(Paths.get(d)).map(n => (t, n))
-        case _ => None
-    }
-    if windows.isEmpty then return Map.empty
-    val host = Packaging.detectHost()
-    if host.os == "windows" then return Map.empty
-    val found = pathClang.map(c => (c, clangVersion(c, windows.head._1)))
-    val tooOld = windows.filterNot((_, need) => found.exists(_._2.exists(_.satisfies(need))))
-    if tooOld.isEmpty then return Map.empty
-    val triples = tooOld.map(_._1).mkString(", ")
-    val need = tooOld.map(_._2).maxBy(_.clang)
-    val needs = s"clang ${showVersion(need.clang)} or newer"
-    val what = found match
-      case None => "no clang on PATH"
-      case Some((c, None)) => s"$c doesn't run as clang"
-      case Some((c, Some(v))) => s"${v.description} at $c is older than the Windows sysroot's libc++ supports ($needs)"
-    def cannot(why: String): Nothing =
-      fail(s"$triples: $what, and $why. Pass --native-clang and --native-clangpp ($needs, e.g. llvm-mingw's or LLVM's own)")
-    if SysrootBuild.llvmMingwHostBuild(host).isEmpty then cannot(s"llvm-mingw has no clang for ${host.triple}")
-    println(s"$triples: $what -- compiling with llvm-mingw's clang")
-    val (clang, clangpp) = SysrootBuild.hostClang(host).getOrElse(cannot(s"llvm-mingw has no clang for ${host.triple}"))
-    if !clangVersion(clang.toString, tooOld.head._1).exists(v => tooOld.forall((_, n) => v.satisfies(n))) then
-      cannot(s"llvm-mingw's clang ($clang) doesn't run here")
-    tooOld.map((t, _) => t -> (clang.toString, clangpp.toString)).toMap
+      LlvmMingw.hostLld(host).map(_.toString)
 
   // ---- addons: static C libraries ------------------------------------------
 
@@ -294,7 +225,7 @@ object Sysroot:
         for t <- ts; l <- withDeps(libs, t) if addonSupports(l, t) do SysrootBuild.buildAddon(l, t, force)
       case List("lld") =>
         val host = Packaging.detectHost()
-        SysrootBuild.hostLld(host) match
+        LlvmMingw.hostLld(host) match
           case Some(p) => println(p)
           case None => die(s"sysroot lld: no prebuilt lld for ${host.triple}, install lld with your package manager")
       case List("list") =>
