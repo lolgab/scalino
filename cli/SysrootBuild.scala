@@ -927,24 +927,33 @@ object SysrootBuild:
     rm(out.resolve(mw).resolve("share"))
     rm(out.resolve("generic-w64-mingw32").resolve("share"))
 
-  // ---- lld -------------------------------------------------------------------
+  // ---- lld and clang from llvm-mingw -----------------------------------------
+
+  /** llvm-mingw's build for a macOS or Linux host: the release name and its checksum. None when it has none. */
+  def llvmMingwHostBuild(host: Packaging.Host): Option[(String, String)] =
+    val ver = pin("LLVM_MINGW_VERSION")
+    val suffixSha = (host.os, host.arch, host.libc) match
+      case ("linux", "x86_64", "gnu") => Some(("ubuntu-22.04-x86_64", pin("LLVM_MINGW_SHA256")))
+      case ("linux", "aarch64", "gnu") => Some(("ubuntu-22.04-aarch64", pin("LLVM_MINGW_LINUX_AARCH64_SHA256")))
+      case ("macos", _, _) => Some(("macos-universal", pin("LLVM_MINGW_MACOS_UNIVERSAL_SHA256")))
+      case _ => None
+    suffixSha.map((suffix, sha) => (s"llvm-mingw-$ver-ucrt-$suffix", sha))
+
+  /** Where `hostLld` and `hostClang` keep what they take from llvm-mingw's tarball. */
+  private def llvmMingwHome(lm: String): Path =
+    Sysroot.cacheRoot.resolve("tools").resolve("lld-" + lm.replace("-ucrt-", "-"))
 
   /** An `ld.lld` that runs on this host, for cross links when the system has none: taken from
-   *  llvm-mingw's host tarball (statically linked, one binary for every target format) and kept
-   *  in the sysroot cache. None when llvm-mingw has no build for this host. */
+   *  llvm-mingw's host tarball and kept in the sysroot cache. None when llvm-mingw has no build for this host. */
   def hostLld(host: Packaging.Host): Option[Path] =
-    val ver = pin("LLVM_MINGW_VERSION")
     if host.os == "windows" then return Some(windowsHostToolchain(host).lld)
-    val (suffix, sha) = (host.os, host.arch, host.libc) match
-      case ("linux", "x86_64", "gnu") => ("ubuntu-22.04-x86_64", pin("LLVM_MINGW_SHA256"))
-      case ("linux", "aarch64", "gnu") => ("ubuntu-22.04-aarch64", pin("LLVM_MINGW_LINUX_AARCH64_SHA256"))
-      case ("macos", _, _) => ("macos-universal", pin("LLVM_MINGW_MACOS_UNIVERSAL_SHA256"))
-      case _ => return None
-    val home = Sysroot.cacheRoot.resolve("tools").resolve(s"lld-llvm-mingw-$ver-$suffix")
+    val build = llvmMingwHostBuild(host)
+    if build.isEmpty then return None
+    val (lm, sha) = build.get
+    val home = llvmMingwHome(lm)
     val dest = home.resolve("bin").resolve("ld.lld")
     if Files.isExecutable(dest) then return Some(dest)
-    val lm = s"llvm-mingw-$ver-ucrt-$suffix"
-    val tarball = download(s"https://github.com/mstorsjo/llvm-mingw/releases/download/$ver/$lm.tar.xz", s"$lm.tar.xz", sha)
+    val tarball = download(s"https://github.com/mstorsjo/llvm-mingw/releases/download/${pin("LLVM_MINGW_VERSION")}/$lm.tar.xz", s"$lm.tar.xz", sha)
     Files.createDirectories(Sysroot.cacheRoot)
     val work = Files.createTempDirectory(Sysroot.cacheRoot, ".build-lld-")
     try
@@ -956,11 +965,56 @@ object SysrootBuild:
       // lld picks its flavor from argv[0], so the extracted `lld` is installed under the name ld.lld
       Files.move(work.resolve("bin/lld"), work.resolve("bin/ld.lld"))
       Files.move(work.resolve("LICENSE.TXT"), work.resolve("llvm-LICENSE.TXT"))
-      rm(home)
-      Files.createDirectories(home.getParent)
-      Files.move(work, home)
+      // a clang `hostClang` put there stays: it links the same libLLVM
+      if Files.isDirectory(home) then
+        for f <- List("bin/ld.lld", "llvm-LICENSE.TXT") ++ libLlvm.map(m => "lib/" + Paths.get(m).getFileName) do
+          Files.createDirectories(home.resolve(f).getParent)
+          Files.move(work.resolve(f), home.resolve(f), StandardCopyOption.REPLACE_EXISTING)
+      else
+        Files.createDirectories(home.getParent)
+        Files.move(work, home)
       println(s"installed lld -> $dest")
       Some(dest)
+    finally ScalinoCli.deleteRecursively(work)
+
+  /** clang and clang++ that run on this host, from the same llvm-mingw tarball as `hostLld`, installed next to its
+   *  ld.lld: for Windows targets when the system's clang is older than the sysroot's libc++ needs (the sysroot
+   *  comes from that same llvm-mingw release, so its clang always fits). Only what compiling needs is unpacked:
+   *  the driver, the libclang-cpp it links, and the resource dir's headers (compiler-rt comes from the sysroot).
+   *  None when llvm-mingw has no build for this host. */
+  def hostClang(host: Packaging.Host): Option[(Path, Path)] =
+    if host.os == "windows" then
+      val tc = windowsHostToolchain(host)
+      return Some((tc.clang, tc.clangpp))
+    // its libLLVM comes with lld
+    val lld = hostLld(host)
+    if lld.isEmpty then return None
+    val (lm, sha) = llvmMingwHostBuild(host).get
+    val home = lld.get.getParent.getParent
+    val clang = home.resolve("bin").resolve("clang")
+    val clangpp = home.resolve("bin").resolve("clang++")
+    if Files.exists(clangpp) then return Some((clang, clangpp))
+    val tarball = download(s"https://github.com/mstorsjo/llvm-mingw/releases/download/${pin("LLVM_MINGW_VERSION")}/$lm.tar.xz", s"$lm.tar.xz", sha)
+    val work = Files.createTempDirectory(Sysroot.cacheRoot, ".build-clang-")
+    try
+      val (_, listing) = ScalinoCli.runCaptureStdout(List(tarExe, "-tf", tarball.toString))
+      val members = listing.linesIterator.map(_.trim).filter(_.nonEmpty).toList
+      // clang and clang++ are symlinks to clang-<major>
+      val drivers = members.filter(m => m == s"$lm/bin/clang" || m == s"$lm/bin/clang++" || s"\\Q$lm/bin/clang-\\E[0-9]+".r.matches(m))
+      val libs = members.filter(m => m.startsWith(s"$lm/lib/libclang-cpp") && !m.endsWith("/"))
+      val resource = members.collectFirst { case m if s"\\Q$lm/lib/clang/\\E[0-9]+/".r.matches(m) => m.stripSuffix("/") }
+        .getOrElse(die(s"sysroot build: no lib/clang/<version> in $lm"))
+      if drivers.size != 3 || libs.isEmpty then die(s"sysroot build: no clang in $lm")
+      tar((List("-xf", tarball.toString, "-C", work.toString, "--strip-components=1", s"$resource/include", s"$resource/share") ++ libs ++ drivers)*)
+      // clang++ last: it is what says the install is complete
+      val rel = libs.map(_.stripPrefix(s"$lm/")) ++ List(resource.stripPrefix(s"$lm/")) ++
+        drivers.map(_.stripPrefix(s"$lm/")).sortBy(_.endsWith("++"))
+      for f <- rel do
+        rm(home.resolve(f))
+        Files.createDirectories(home.resolve(f).getParent)
+        Files.move(work.resolve(f), home.resolve(f))
+      println(s"installed clang -> $clang")
+      Some((clang, clangpp))
     finally ScalinoCli.deleteRecursively(work)
 
   // ---- Windows host toolchain -----------------------------------------------

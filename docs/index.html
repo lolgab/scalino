@@ -714,7 +714,7 @@ hello-x86_64-pc-windows-gnu.exe:  PE32+ executable (console) x86-64, for MS Wind
     openbsd: "<b>OpenBSD</b> sysroot: headers and libraries from OpenBSD 8.0's sets. The binary runs on 8.0 only",
     ios: "<b>iOS, tvOS, watchOS</b> sysroot: the same Darwin headers and stubs as macOS. A simulator runs the binary with <code>xcrun simctl spawn</code>",
     darwin: "<b>macOS</b> sysroot: the Darwin libc headers from Zig's source tarball, with generated <code>libSystem</code> stubs. No Apple frameworks. <code>universal2-apple-darwin</code> uses the x86_64 and the ARM64 one and writes both programs into one file",
-    windows: "<b>Windows</b> sysroot: mingw-w64 and libc++ from llvm-mingw. Needs clang 21 or newer",
+    windows: "<b>Windows</b> sysroot: mingw-w64 and libc++ from llvm-mingw, compiled with llvm-mingw's own clang when the one on <code>PATH</code> is older than 21",
     cosmo: "<b>Cosmopolitan libc</b> sysroot: headers, libc, GNU ld and <code>apelink</code> from cosmocc's release. One file runs on Linux, macOS, Windows and the BSDs, x86_64 and ARM64"
   };
   var box = document.getElementById('targets'), out = document.getElementById('cross-out'), list = document.getElementById('cross-from');

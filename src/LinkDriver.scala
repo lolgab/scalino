@@ -31,6 +31,9 @@ object LinkDriver:
     libAddons: Map[String, List[String]] = Map.empty,
     // ld.lld to link with when the system has none (cli/Sysroot.ensureLld)
     ldPath: Option[String] = None,
+    // triple -> clang / clang++ for that target instead of the positional ones (cli/Sysroot.windowsClangs)
+    targetClangs: Map[String, String] = Map.empty,
+    targetClangpps: Map[String, String] = Map.empty,
     embedResources: Boolean = false,
     // Defaults here must match cli/ScalinoCli.scala's NativeOpts: a flag the
     // CLI turns on by default must not need passing to scalino-linkdriver.
@@ -116,6 +119,7 @@ object LinkDriver:
       |  --target <app|static|dynamic>
       |  --target-triple <triple>      (repeatable) cross-compile
       |  --sysroot <triple>=<dir>      --lib-addon <triple>=<dir>      --ld-path <path>
+      |  --target-clang <triple>=<path>   --target-clangpp <triple>=<path>   that target's compilers
       |  --[no-]multithreading         default: on
       |  --[no-]incremental-compilation  default: on
       |  --no-opt                      disable the optimizer
@@ -140,7 +144,7 @@ object LinkDriver:
     // `<key>=<dir>` flag values
     def kv: (String, String) = v.split("=", 2) match
       case Array(k, d) if k.nonEmpty && d.nonEmpty => (k, d)
-      case _ => fail(s"flag '${rest(i)}' expects <triple>=<dir>, got '$v'")
+      case _ => fail(s"flag '${rest(i)}' expects <triple>=<path>, got '$v'")
     while i < rest.length do
       rest(i) match
         case "--mode" => o = o.copy(mode = Some(v)); i += 1
@@ -155,6 +159,12 @@ object LinkDriver:
           val (t, d) = kv
           o = o.copy(libAddons = o.libAddons.updated(t, o.libAddons.getOrElse(t, Nil) :+ d)); i += 1
         case "--ld-path" => o = o.copy(ldPath = Some(v)); i += 1
+        case "--target-clang" =>
+          val (t, c) = kv
+          o = o.copy(targetClangs = o.targetClangs.updated(t, c)); i += 1
+        case "--target-clangpp" =>
+          val (t, c) = kv
+          o = o.copy(targetClangpps = o.targetClangpps.updated(t, c)); i += 1
         case "--embed-resources" => o = o.copy(embedResources = true)
         case "--multithreading" => o = o.copy(multithreading = true)
         case "--no-multithreading" => o = o.copy(multithreading = false)
@@ -343,12 +353,15 @@ object LinkDriver:
           } finally s.close()
           Files.write(stamp, target.toString.getBytes("UTF-8"))
 
+    /** The clang that compiles for `t`. */
+    def clangOf(t: String): String = opts.targetClangs.getOrElse(t, args(3))
+
     /** `-rtlib=compiler-rt -resource-dir=...` for a `scalino sysroot build`
      *  sysroot `d` (layout in cli/SysrootBuild.scala). clang only looks for
      *  compiler-rt's builtins (and crtbegin/crtend) in its own resource dir,
-     *  so a private one is assembled next to the build: the host clang's
+     *  so a private one is assembled next to the build: the target clang's
      *  builtin headers, the sysroot's runtime libs. */
-    def compilerRtFlags(d: java.nio.file.Path, targetDir: Path): List[String] =
+    def compilerRtFlags(d: java.nio.file.Path, targetDir: Path, clang: String): List[String] =
       val rt = d.resolve("resource").resolve("lib")
       if !java.nio.file.Files.isDirectory(rt) then Nil
       else
@@ -357,7 +370,7 @@ object LinkDriver:
           val out = new String(p.getInputStream.readAllBytes()).trim
           if p.waitFor() != 0 then die(s"`${cmd.mkString(" ")}` failed")
           out
-        val hostInclude = Paths.get(run(args(3), "-print-resource-dir")).resolve("include")
+        val hostInclude = Paths.get(run(clang, "-print-resource-dir")).resolve("include")
         // Absolute: clang's own cwd while linking is not ours.
         val res = targetDir.toAbsolutePath.resolve("clang-resource")
         java.nio.file.Files.createDirectories(res)
@@ -369,7 +382,7 @@ object LinkDriver:
      *  dynamically; Scala Native brings its own unwinder. */
     def linuxSysrootLinkFlags(t: String, d: String, targetDir: Path): List[String] =
       val sysrootAbs = Paths.get(d).toAbsolutePath
-      val rt = compilerRtFlags(sysrootAbs, targetDir)
+      val rt = compilerRtFlags(sysrootAbs, targetDir, clangOf(t))
       // 32-bit: 64-bit atomics LLVM can't inline become __atomic_* calls, which only libatomic has
       val is32 = Set("i386", "i486", "i586", "i686").contains(t.takeWhile(_ != '-')) || t.startsWith("arm") && !t.startsWith("arm64")
       List(s"--sysroot=$sysrootAbs") ++ rt ++ (if rt.nonEmpty then List("--unwindlib=none") else Nil) ++
@@ -381,9 +394,9 @@ object LinkDriver:
      *  with it, since the Windows runtime is built on C++ exceptions. */
     /** Android (Termux's NDK sysroot): bionic is linked dynamically, compiler-rt comes from the
      *  sysroot's resource dir like on Linux, and Scala Native brings its own unwinder. */
-    def androidSysrootLinkFlags(d: String, targetDir: Path): List[String] =
+    def androidSysrootLinkFlags(t: String, d: String, targetDir: Path): List[String] =
       val sysrootAbs = Paths.get(d).toAbsolutePath
-      val rt = compilerRtFlags(sysrootAbs, targetDir)
+      val rt = compilerRtFlags(sysrootAbs, targetDir, clangOf(t))
       // sem_open & co. (Termux's semaphore.h maps them to libandroid_sem_*) and wordexp: what upstream's Termux CI
       // links too. The semaphore library is static, wordexp's shared (and only kept when used: --as-needed).
       // The rpath: Termux's own libraries (libz.so.1, libandroid-wordexp.so) are in its prefix, where Termux's
@@ -391,13 +404,14 @@ object LinkDriver:
       List(s"--sysroot=$sysrootAbs") ++ rt ++ (if rt.nonEmpty then List("--unwindlib=none") else Nil) ++
         List("-landroid-posix-semaphore", "-landroid-wordexp", "-Wl,-rpath,/data/data/com.termux/files/usr/lib")
 
-    def windowsSysrootLinkFlags(d: String, targetDir: Path): List[String] =
+    def windowsSysrootLinkFlags(t: String, d: String, targetDir: Path): List[String] =
       val sysrootAbs = Paths.get(d).toAbsolutePath
       // --stack: the main thread's, 1 MB by default on Windows; the 8 MB of Linux and macOS is what programs expect
-      List(s"--sysroot=$sysrootAbs", "-stdlib=libc++", "--unwindlib=libunwind", "-static", "-Wl,--stack,8388608") ++ compilerRtFlags(sysrootAbs, targetDir)
+      List(s"--sysroot=$sysrootAbs", "-stdlib=libc++", "--unwindlib=libunwind", "-static", "-Wl,--stack,8388608") ++ compilerRtFlags(sysrootAbs, targetDir, clangOf(t))
 
     def forTriple(config: Config, workDir: Path, t: String): Config =
-      val withDir = config.withBaseDir(workDir.resolve(t))
+      val withDir = config.withBaseDir(workDir.resolve(t)).withCompilerConfig(c =>
+        c.withClang(Paths.get(clangOf(t))).withClangPP(Paths.get(opts.targetClangpps.getOrElse(t, args(4)))))
       if isHostTarget(t) then withDir.withCompilerConfig(_.withTargetTriple(Some(t)))
       else
         // Cross target: Discover's host-only lib/include dirs (/opt/homebrew...)
@@ -423,8 +437,8 @@ object LinkDriver:
         val linkFlags = macosVersion ++ addonLink ++ sysroot.toList.flatMap(d => osOf(t) match
           case "macos" | "ios" => List("-isysroot", d)
           case "linux" => linuxSysrootLinkFlags(t, d, workDir.resolve(t))
-          case "android" => androidSysrootLinkFlags(d, workDir.resolve(t))
-          case "windows" => windowsSysrootLinkFlags(d, workDir.resolve(t))
+          case "android" => androidSysrootLinkFlags(t, d, workDir.resolve(t))
+          case "windows" => windowsSysrootLinkFlags(t, d, workDir.resolve(t))
           // Scala Native links only -lpthread on OpenBSD, whose libm is a library of its own. nobtcfi: OpenBSD
           // enforces IBT/BTI branch targets where the CPU has them, and Scala Native's code has no endbr64/bti.
           case "openbsd" => List(s"--sysroot=$d", "-lm", "-Wl,-z,nobtcfi")

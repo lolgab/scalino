@@ -1803,9 +1803,12 @@ you already set it. libcurl is built with HTTP(S) over OpenSSL and zlib only
 
 ### Smaller things
 
-- The Windows sysroot's libc++ needs clang 21 or newer. Older clangs fail on
-  its `#pragma clang attribute` headers. Point `--native-clang` and
-  `--native-clangpp` at a newer one if the `clang` on your `PATH` is older.
+- The Windows sysroot's libc++ needs clang 21 or newer (Xcode 16's is 17).
+  When the `clang` on your `PATH` is older, or there is none, scalino compiles
+  the Windows targets with llvm-mingw's own clang, which it downloads once next
+  to `ld.lld` in the sysroot cache. Other targets in the same build keep the
+  `PATH` one, and `--native-clang`/`--native-clangpp` (or the `nativeClang`
+  and `nativeClangPP` directives) always win.
 - Programs that call the Objective-C runtime (`objc_msgSend` and so on) and
   `dlopen` the frameworks link against the macOS sysroot's `libobjc` stub.
   `@link("objc")` adds `-lobjc`. C code can autolink it with
