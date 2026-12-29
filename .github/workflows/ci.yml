@@ -1087,7 +1087,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: cachix/install-nix-action@v30
+      - uses: cachix/install-nix-action@v32
 
       - uses: actions/download-artifact@v8
         with:

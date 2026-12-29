@@ -308,7 +308,7 @@ jobs:
       # flake's offline cross-compilation (mkScalinoSysrootSources).
       # continue-on-error: a failure here must not block the PKGBUILD/sources.json/
       # homebrew update above; rerun build/12-update-nix-sysroot-hashes.sh locally.
-      - uses: cachix/install-nix-action@v30
+      - uses: cachix/install-nix-action@v32
         continue-on-error: true
 
       - name: Update sysroot source hashes in sysroot-sources.json
