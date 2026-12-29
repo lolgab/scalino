@@ -173,6 +173,16 @@ jobs:
           echo '@main def hello() = println("hello from the action")' > Hello.scala
           scalino run Hello.scala | grep -q "hello from the action"
 
+      # The release bundles what Hello needs, so nothing above lands in the cache paths and
+      # actions/cache would save nothing. A dependency gives it something to save.
+      - name: A dependency, for the cache
+        shell: bash
+        run: |
+          mkdir dep && cd dep
+          printf '%s\n' '//> using dep com.lihaoyi::sourcecode::0.4.2' \
+            '@main def dep() = println(s"line ${sourcecode.Line()}")' > Dep.scala
+          scalino run Dep.scala | grep -q "line 2"
+
   # The cache the job above saved (or found) is restored here under the same key: actions/cache's save
   # and restore keep working on each OS.
   setup-action-cache:
@@ -195,11 +205,12 @@ jobs:
           echo "cache-hit: '${{ steps.setup.outputs.cache-hit }}'"
           [[ "${{ steps.setup.outputs.cache-hit }}" == true ]] || { echo "expected the cache setup-action saved"; exit 1; }
 
-      - name: Hello world, from the cache
+      - name: The dependency, from the cache
         shell: bash
         env:
           COURSIER_MODE: offline
         run: |
-          mkdir hello && cd hello
-          echo '@main def hello() = println("hello from the cache")' > Hello.scala
-          scalino run Hello.scala | grep -q "hello from the cache"
+          mkdir dep && cd dep
+          printf '%s\n' '//> using dep com.lihaoyi::sourcecode::0.4.2' \
+            '@main def dep() = println(s"line ${sourcecode.Line()}")' > Dep.scala
+          scalino run Dep.scala | grep -q "line 2"
