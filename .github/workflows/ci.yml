@@ -688,14 +688,12 @@ jobs:
           command -v ld.lld  # needed for the macOS and Windows targets
           ./dist/scalino sysroot build "${triples[@]}"
           rm -rf cross-out
-          # The Windows sysroot's libc++ needs clang >= 21; the toolchain
-          # build above pins LLVM 20, so install a newer clang just for this.
-          wget -O /tmp/llvm22.sh https://apt.llvm.org/llvm.sh
-          sudo bash /tmp/llvm22.sh 22
+          # The Windows sysroot's libc++ needs clang >= 21 and the PATH has LLVM 20 (setup-build-deps): scalino
+          # compiles the Windows targets with llvm-mingw's clang, the others with the PATH one.
           ./dist/scalino package examples/Hello.scala --native-mode release-fast \
-            --native-clang /usr/lib/llvm-22/bin/clang --native-clangpp /usr/lib/llvm-22/bin/clang++ \
             --native-target-triple "$(IFS=,; echo "${triples[*]}")" \
-            -o cross-out/hello
+            -o cross-out/hello | tee cross-out-hello.log
+          grep -q "compiling with llvm-mingw's clang" cross-out-hello.log || { echo "expected llvm-mingw's clang for the Windows targets"; exit 1; }
           ls -l cross-out
           check() { # <file> <pattern in `file` output>
             f="cross-out/$1"
@@ -729,12 +727,10 @@ jobs:
           check zip-aarch64-unknown-linux-musl 'ELF 64-bit.*aarch64'
           check zip-aarch64-unknown-linux-gnu  'ELF 64-bit.*aarch64'
           # Programs that reach what Hello does not: the commix GC (macOS sys/posix_sem.h), windowslib's time.c
-          # (UCRT headers; both Windows targets need the clang 22 of Hello above) and a connect() whose peer writes at once (javalib's poll handling).
+          # (UCRT headers) and a connect() whose peer writes at once (javalib's poll handling).
           all_triples="$(IFS=,; echo "${triples[*]}")"
-          ./dist/scalino package tests/cross/Commix.scala --native-mode release-fast \
-            --native-clang /usr/lib/llvm-22/bin/clang --native-clangpp /usr/lib/llvm-22/bin/clang++ --native-target-triple "$all_triples" -o cross-out/commix
-          ./dist/scalino package tests/cross/Time.scala --native-mode release-fast \
-            --native-clang /usr/lib/llvm-22/bin/clang --native-clangpp /usr/lib/llvm-22/bin/clang++ --native-target-triple "$all_triples" -o cross-out/time
+          ./dist/scalino package tests/cross/Commix.scala --native-mode release-fast --native-target-triple "$all_triples" -o cross-out/commix
+          ./dist/scalino package tests/cross/Time.scala --native-mode release-fast --native-target-triple "$all_triples" -o cross-out/time
           ./dist/scalino package tests/cross/Connect.scala --native-mode release-fast \
             --native-target-triple x86_64-unknown-linux-musl,x86_64-unknown-linux-gnu -o cross-out/connect
           check commix-aarch64-apple-darwin 'Mach-O 64-bit.*arm64'
@@ -881,6 +877,98 @@ jobs:
             xcrun simctl spawn "$udid" "$PWD/target-out/$b-aarch64-apple-ios-simulator" | tee "$b.out"
           done
           grep -q "stress ok" stress.out && grep -q "zip ok" zipRoundTrip.out
+
+  # Windows targets from a stock Mac, as a user with only Xcode has it: no setup-build-deps (it installs Homebrew's
+  # LLVM), so the clang on PATH is Xcode's, older than the Windows sysroot's libc++ supports, and there is no
+  # ld.lld. scalino compiles the Windows targets with llvm-mingw's clang and links them with its ld.lld; the Mac
+  # target of the same build keeps Xcode's clang. windows-cross-mac-run runs the executables on Windows.
+  windows-cross-mac:
+    name: windows cross-build (macos-15, Xcode's clang)
+    needs: dotc
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-macos-arm64
+          path: ${{ runner.temp }}
+
+      - name: Unpack dist
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C dist -xzf "$RUNNER_TEMP/dist.tgz"
+
+      - name: Cross-build executables and a shared library for both Windows targets
+        shell: bash
+        run: |
+          clang --version
+          [[ "$(command -v clang)" == /usr/bin/clang ]] || { echo "expected Xcode's clang first on PATH"; exit 1; }
+          if command -v ld.lld; then echo "(ld.lld is on PATH: scalino won't fetch one)"; fi
+          mkdir -p win-out
+          check() { # <file> <pattern in `file` output>
+            [[ -f "$1" ]] || { echo "missing $1"; exit 1; }
+            desc="$(file "$1")"; echo "$desc"
+            [[ "$desc" =~ $2 ]] || { echo "wrong format for $1"; exit 1; }
+          }
+          ./dist/scalino package examples/Hello.scala \
+            --native-target-triple x86_64-pc-windows-gnu,aarch64-pc-windows-gnu,aarch64-apple-darwin -o win-out/hello | tee hello.log
+          grep -q "compiling with llvm-mingw's clang" hello.log || { echo "expected llvm-mingw's clang for the Windows targets"; exit 1; }
+          check win-out/hello-x86_64-pc-windows-gnu.exe 'PE32\+.*x86-64'
+          check win-out/hello-aarch64-pc-windows-gnu.exe 'PE32\+.*Aarch64'
+          check win-out/hello-aarch64-apple-darwin 'Mach-O 64-bit.*arm64'
+          win-out/hello-aarch64-apple-darwin
+          # windowslib's time.c: C code past what Hello reaches, against the UCRT headers
+          ./dist/scalino package tests/cross/Time.scala --native-target-triple x86_64-pc-windows-gnu,aarch64-pc-windows-gnu -o win-out/time
+          check win-out/time-x86_64-pc-windows-gnu.exe 'PE32\+.*x86-64'
+          check win-out/time-aarch64-pc-windows-gnu.exe 'PE32\+.*Aarch64'
+          # A shared library. Library targets don't link on Windows yet (DllMain calls a ScalaNativeInit that is
+          # never generated), which is fixed separately: until then a link failing for that reason only passes, once
+          # every object compiled (eh.cpp is the file an old clang can't compile).
+          for t in x86_64-pc-windows-gnu aarch64-pc-windows-gnu; do
+            if ./dist/scalino package tests/cross/WindowsLib.scala --native-target dynamic --native-target-triple "$t" \
+                -o "win-out/windowslib-$t.dll" > "lib-$t.log" 2>&1; then
+              cat "lib-$t.log"
+              check "$(find win-out .scalino-build -name '*.dll' -path "*$t*" | head -1)" 'PE32\+.*DLL'
+            else
+              grep -q "undefined symbol: ScalaNativeInit" "lib-$t.log" || { cat "lib-$t.log"; exit 1; }
+              obj=".scalino-build/WindowsLib/link/$t/native/dependencies/nativelib_native0.5_3-0/scala-native/eh.cpp.o"
+              [[ -f "$obj" ]] || { cat "lib-$t.log"; echo "missing $obj"; exit 1; }
+              echo "$t: library objects compiled, the link stops at the known missing ScalaNativeInit"
+            fi
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-cross-mac
+          path: win-out/*.exe
+          retention-days: 1
+          if-no-files-found: error
+
+  windows-cross-mac-run:
+    name: windows cross-build run (${{ matrix.os }})
+    needs: windows-cross-mac
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, arch: x86_64 }
+          - { os: windows-11-arm, arch: aarch64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-cross-mac
+          path: win-out
+
+      - name: Run the executables built on the Mac
+        shell: bash
+        run: |
+          out="$(win-out/hello-${{ matrix.arch }}-pc-windows-gnu.exe)"; echo "$out"
+          [[ "$out" == *"hello from scalino"* ]] || { echo "unexpected output from hello"; exit 1; }
+          out="$(win-out/time-${{ matrix.arch }}-pc-windows-gnu.exe)"; echo "$out"
+          [[ "$out" == *"time ok"* ]] || { echo "unexpected output from time"; exit 1; }
 
   # Cosmopolitan libc: one APE per program (x86_64 + aarch64, every OS), built once on Linux...
   cosmo:
