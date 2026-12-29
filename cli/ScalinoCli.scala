@@ -2921,6 +2921,44 @@ object ScalinoCli:
       if eq < 1 then fail(s"run-env '$kv': expected KEY=VALUE") else Some(kv.substring(0, eq) -> kv.substring(eq + 1))
     }.toMap
 
+  /** `--native-target dynamic`/`static` (`//> using nativeTarget library-dynamic`, `library-static`): what is
+   *  linked is a library, "dynamic" or "static", not a program. */
+  def libraryKind(n: NativeOpts): Option[String] = n.target.map(_.toLowerCase) match
+    case None | Some("app" | "application") => None
+    case Some("dynamic" | "library-dynamic") => Some("dynamic")
+    case Some("static" | "library-static") => Some("static")
+    case Some(other) => fail(s"unknown native target '$other' (expected application, library-dynamic or library-static)")
+
+  /** For the commands that link a program to run (`test`, `bench`, `fuzz`): a library target is what `package` makes. */
+  def asProgram(n: NativeOpts): NativeOpts = n.copy(target = None)
+
+  /** The file Scala Native links library `name` to for `triple` (`None`: this machine): `libNAME.so`, `libNAME.dylib`
+   *  or `NAME.dll`, and `libNAME.a` (`NAME.lib` on Windows) for a static one. */
+  def libraryFileName(name: String, kind: String, triple: Option[String]): String =
+    val os = triple.map(Packaging.hostFromTriple(_).os).getOrElse(Packaging.detectHost().os)
+    val apple = Set("macos", "ios", "tvos", "watchos")(os)
+    (kind, os) match
+      case ("dynamic", "windows") => s"$name.dll"
+      case ("dynamic", _) => if apple then s"lib$name.dylib" else s"lib$name.so"
+      case (_, "windows") => s"$name.lib"
+      case _ => s"lib$name.a"
+
+  val libraryExtensions = List(".dylib", ".so", ".dll", ".a", ".lib")
+
+  /** The name a library is linked under (its soname, install name, and `.scalino-build/<name>`): from `-o`
+   *  (`libfoo.so`, `foo.dll`: foo), else `//> using packageName`, else the project directory's name. */
+  def libraryName(out: Option[String], packageName: Option[String], sources: List[Path]): String =
+    def stem(file: String): String =
+      val noExt = libraryExtensions.find(file.toLowerCase.endsWith).fold(file)(e => file.dropRight(e.length))
+      if noExt.startsWith("lib") && noExt.length > 3 then noExt.drop(3) else noExt
+    val project = sources.headOption.map(_.toAbsolutePath.normalize).map(p => if Files.isDirectory(p) then p else p.getParent)
+    val raw = out.map(o => stem(Paths.get(o).getFileName.toString))
+      .orElse(packageName)
+      .orElse(project.flatMap(p => Option(p.getFileName)).map(_.toString))
+      .getOrElse("library")
+    val cleaned = raw.map(c => if c.isLetterOrDigit || c == '_' || c == '-' || c == '.' then c else '_')
+    if cleaned.isEmpty then "library" else cleaned
+
   /** A binary can't be written over an existing directory. */
   def checkBinaryOutPath(out: Path): Unit =
     if Files.isDirectory(out) then fail(s"output path '$out' is a directory")
@@ -3027,14 +3065,22 @@ object ScalinoCli:
     // where to compile `sources` (see compileOnly's `into`)
     classesDir: Option[Path] = None,
     // linked with the rest, not on the class path `sources` compile against (the test driver's classes)
-    linkOnlyClasspath: List[String] = Nil
+    linkOnlyClasspath: List[String] = Nil,
+    // a library target's name (`libraryName`); the project directory's when not given
+    library: Option[String] = None
   ): List[String] =
     val compiledDir = compileOnly(sources, extraClasspath, extraOptions, extraCompileOnlyClasspath, incremental, into = classesDir)
     val cc = computeCompileClasspath(extraClasspath, extraCompileOnlyClasspath)
 
-    val mainClasses = splitMainClasses(explicitMainClass) match
-      case Nil => List(detectMainClass(compiledDir, None))
-      case some => some.map(resolveMainClassName(compiledDir, _))
+    // A library has no entry point: its @exported functions are what it offers. It is linked under its name, in
+    // the place of the main class.
+    val kind = libraryKind(nativeOpts)
+    val mainClasses = kind match
+      case Some(_) => List(library.getOrElse(libraryName(None, None, sources)))
+      case None =>
+        splitMainClasses(explicitMainClass) match
+          case Nil => List(detectMainClass(compiledDir, None))
+          case some => some.map(resolveMainClassName(compiledDir, _))
     // Same check as handleRunOrCompile's, for the default name (no -o) that
     // is only known now -- still before the (slow) link step.
     for mainClass <- mainClasses do
@@ -3082,8 +3128,10 @@ object ScalinoCli:
         nativeOpts.sanitize.foreach(s => fail(s"${linkFailure(linkExit)} (if clang could not find libclang_rt.${Sanitize.runtimeName(s)}: --sanitize needs clang's sanitizer runtimes, ${Sanitize.runtimeHint})"))
       fail(linkFailure(linkExit))
 
-    def collect(mainClass: String, dir: Path, out: Path): Unit =
-      val candidates = List(mainClass, mainClass.toLowerCase).flatMap(n => List(n, n + ".exe")).map(dir.resolve)
+    def collect(mainClass: String, dir: Path, out: Path, triple: Option[String]): Unit =
+      val candidates = kind match
+        case Some(k) => List(dir.resolve(libraryFileName(mainClass, k, triple)))
+        case None => List(mainClass, mainClass.toLowerCase).flatMap(n => List(n, n + ".exe")).map(dir.resolve)
       val actual = candidates.find(Files.exists(_)).getOrElse(fail(s"expected linked binary at ${candidates.head}, not found"))
       Files.createDirectories(Option(out.getParent).getOrElse(Paths.get(".")))
       // Write a new file and rename it over `out` instead of overwriting in
@@ -3104,8 +3152,8 @@ object ScalinoCli:
         throw e
     for mainClass <- mainClasses do
       val linkDir = linkDirFor(mainClass)
-      if nativeOpts.targetTriples.isEmpty then collect(mainClass, hostTriple.fold(linkDir)(linkDir.resolve(_)), outFor(mainClass))
-      else nativeOpts.targetTriples.foreach(t => collect(mainClass, linkDir.resolve(t), outForTriple(mainClass, t)))
+      if nativeOpts.targetTriples.isEmpty then collect(mainClass, hostTriple.fold(linkDir)(linkDir.resolve(_)), outFor(mainClass), None)
+      else nativeOpts.targetTriples.foreach(t => collect(mainClass, linkDir.resolve(t), outForTriple(mainClass, t), Some(t)))
     mainClasses
 
   // Scala.js: `//> using platform js` / `--js`. Same front half as a native build (directives,
@@ -4260,7 +4308,9 @@ object ScalinoCli:
        |  --native-prune <pattern>   link-time prune: replace the bodies of every method of a class
        |                             (`pkg.Class`), package (`pkg.sub`) or method (`pkg.Class#name`) with a
        |                             throw, dropping whatever was reachable only through them (repeatable)
-       |  --native-target <target>  app|static|dynamic (app by default)
+       |  --native-target <target>  app|static|dynamic (app by default). `package` with dynamic writes a shared
+       |                             library (libNAME.so, libNAME.dylib, NAME.dll) exporting the @exported
+       |                             functions, named after -o, packageName or the project directory
        |  --native-target-triple <t> cross-compile for this target triple, e.g. aarch64-unknown-linux-musl
        |                             (repeatable or comma-separated; one link process builds all of them,
        |                             `package` only; several targets write `<out>-<triple>`)
@@ -5286,7 +5336,33 @@ object ScalinoCli:
           ldPath = Sysroot.ensureLld(nativeOpts0.targetTriples))
       else nativeOpts0
 
+    val library = libraryKind(nativeOpts)
     mode match
+      case "run" if library.isDefined =>
+        fail(s"run: this builds a ${library.get} library (native target ${nativeOpts.target.get}), which has no main to run -- " +
+          "build it with `scalino package`, or pass --native-target application")
+      case "package" if library.isDefined && o.formats.nonEmpty && o.formats != List("binary") =>
+        fail(s"package --format ${o.formats.mkString(",")}: packages hold programs, this builds a ${library.get} library")
+      case "package" if library.isDefined =>
+        // `-o`: the file to write, whatever its name. Several targets: the target goes before the extension.
+        val name = libraryName(o.out, o.pkgName.orElse(directives.pkg.get("packageName").flatMap(_.lastOption)), o.sources)
+        if explicitMainClass.isDefined && !o.quiet then
+          System.err.println(Color.warn(s"scalino: warning: a library has no main class, ignoring ${explicitMainClass.get}: its entry points are its @exported functions"))
+        if library.contains("static") && nativeOpts.targetTriples.exists(t => t == "universal2-apple-darwin" || Sysroot.isCosmo(t)) then
+          fail(s"--native-target static: no static library for ${nativeOpts.targetTriples.mkString(", ")} -- build each architecture and join them with `lipo -create`")
+        def outFor(t: Option[String]): Path =
+          val p = Paths.get(o.out.getOrElse(libraryFileName(name, library.get, t)))
+          if nativeOpts.targetTriples.size <= 1 then p
+          else
+            val n = p.getFileName.toString
+            val ext = libraryExtensions.find(n.toLowerCase.endsWith).getOrElse("")
+            p.resolveSibling(s"${n.dropRight(ext.length)}-${t.get}$ext")
+        buildBinaries(expanded, None, extraClasspath, _ => outFor(None), options, extraCompileOnlyClasspath, o.logLevel, !o.noIncremental,
+          nativeOpts, o.watch, outForTriple = (_, t) => outFor(Some(t)), library = Some(name))
+        if !o.quiet then
+          val outs = if nativeOpts.targetTriples.isEmpty then List(outFor(None)) else nativeOpts.targetTriples.map(t => outFor(Some(t)))
+          for p <- outs do println(s"Wrote ${p.toAbsolutePath.normalize}")
+        0
       case "run" =>
         checkProfileTargets(o, nativeOpts.targetTriples)
         // Only the host's own binary can be run here, or a Cosmopolitan one (it runs everywhere), or a universal Mac one.
@@ -5533,7 +5609,8 @@ object ScalinoCli:
    *  builds it (the sysroot, its static C-library addons, lld), e.g. to test against the sysroot's OpenSSL.
    *  A musl binary is static: it also runs on a glibc machine of the same architecture, which is how a CI
    *  runner tests what it deploys. */
-  def runnableHere(n: NativeOpts, classpath: String, cmd: String, what: String): NativeOpts =
+  def runnableHere(n0: NativeOpts, classpath: String, cmd: String, what: String): NativeOpts =
+    val n = asProgram(n0)
     if n.targetTriples.isEmpty then n
     else
       val host = Packaging.detectHost()
