@@ -1,27 +1,5 @@
-diff --git a/nir/src/main/scala/scala/scalanative/nir/Global.scala b/nir/src/main/scala/scala/scalanative/nir/Global.scala
-index 756768084..582fbe9c0 100644
---- a/nir/src/main/scala/scala/scalanative/nir/Global.scala
-+++ b/nir/src/main/scala/scala/scalanative/nir/Global.scala
-@@ -1,8 +1,17 @@
- package scala.scalanative
- package nir
- 
-+import scala.annotation.nowarn
-+import scala.util.hashing.MurmurHash3
-+
- /** The identifier of a type or method (aka a symbol). */
- sealed abstract class Global {
-+  self: Product =>
-+  // Caches structural hashCode (MurmurHash3.productHash) the same way
-+  // nir.Val/Type/Inst do -- Global.Member/Top instances are the map/set keys
-+  // for most of linker/interflow's reachability & dedup tables, and the
-+  // default case-class hashCode recomputes this every lookup.
-+  override lazy val hashCode = MurmurHash3.productHash(self): @nowarn
- 
-   /** Returns the owner of `this`. */
-   def top: Global.Top
 diff --git a/nir/src/main/scala/scala/scalanative/nir/Show.scala b/nir/src/main/scala/scala/scalanative/nir/Show.scala
-index 07d3da139..a81d8bab5 100644
+index 72bc5d2da..7c114e8fe 100644
 --- a/nir/src/main/scala/scala/scalanative/nir/Show.scala
 +++ b/nir/src/main/scala/scala/scalanative/nir/Show.scala
 @@ -11,6 +11,9 @@ import scalanative.util.{ShowBuilder, unreachable}
@@ -34,7 +12,7 @@ index 07d3da139..a81d8bab5 100644
    def newBuilder: NirShowBuilder = new NirShowBuilder(new InMemoryShowBuilder)
    def debug[T](msg: String)(f: => T): T = {
      val value = f
-@@ -42,7 +45,7 @@ object Show {
+@@ -48,7 +51,7 @@ object Show {
  
    type DefnString = (Global, String)
  
@@ -43,7 +21,7 @@ index 07d3da139..a81d8bab5 100644
      val pw = new java.io.PrintWriter(fileName)
  
      try {
-@@ -738,29 +741,29 @@ object Show {
+@@ -832,30 +835,30 @@ object Show {
      }
  
      private def escapeNewLine(s: String): String =
@@ -53,7 +31,8 @@ index 07d3da139..a81d8bab5 100644
          m => scala.util.matching.Regex.quoteReplacement(m.group(1)) + raw"\\n"
        )
  
-     private def escapeQuotes(s: String): String = {
+     private def escapeQuotes(s: String): String = if (s.indexOf('"') < 0) s
+     else {
 -      val chars = s.toArray
 -      val out = mutable.UnrolledBuffer.empty[Char]
 +      val chars = s.toCharArray
@@ -117,7 +96,7 @@ index 410d0e20e..ca689774f 100644
  object NIRSource {
    object None extends NIRSource(null, null) {
 diff --git a/nir/src/main/scala/scala/scalanative/nir/Types.scala b/nir/src/main/scala/scala/scalanative/nir/Types.scala
-index 7d4d46c87..ee7f92b8d 100644
+index 47036a28f..583402374 100644
 --- a/nir/src/main/scala/scala/scalanative/nir/Types.scala
 +++ b/nir/src/main/scala/scala/scalanative/nir/Types.scala
 @@ -1,9 +1,14 @@
@@ -153,7 +132,7 @@ index 7d4d46c87..ee7f92b8d 100644
  
      /** The identifier of the class corresponding to this type. */
      final def className: Global.Top = this match {
-@@ -173,7 +178,7 @@ object Type {
+@@ -174,7 +179,7 @@ object Type {
    ) extends RefKind
  
    /** Second-class types. */
@@ -162,7 +141,7 @@ index 7d4d46c87..ee7f92b8d 100644
    case object Vararg extends SpecialKind
    case object Nothing extends SpecialKind
    case object Virtual extends SpecialKind
-@@ -236,6 +241,233 @@ object Type {
+@@ -237,6 +242,233 @@ object Type {
    def isUnsignedType(ty: Type): Boolean =
      unsigned.values.contains(normalize(ty))
  

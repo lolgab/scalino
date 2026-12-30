@@ -33,11 +33,55 @@ index 475a66041..9f11ddb0f 100644
    // Referenced in nscplugin and codegen
    @resolvedAtLinktime(
      "scala.scalanative.meta.linktimeinfo.contendedPaddingWidth"
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/ArrayClasses.scala b/nativelib/src/main/scala/scala/scalanative/runtime/ArrayClasses.scala
+index 64494db91..828e9f064 100644
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/ArrayClasses.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/ArrayClasses.scala
+@@ -4,7 +4,10 @@ import java.util.concurrent.ConcurrentHashMap
+ 
+ import scala.scalanative.annotation.alwaysinline
+ import scala.scalanative.concurrent.atomic.MemoryOrder
+-import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
++import scala.scalanative.meta.LinktimeInfo.{
++  isMultithreadingEnabled,
++  isTinyObjectHeadersEnabled
++}
+ import scala.scalanative.runtime.Intrinsics._
+ 
+ /** Finds the class of arrays of a component type. Array types without a class
+@@ -201,8 +204,14 @@ object ArrayClasses {
+     val cls = castRawPtrToObject(rawptr).asInstanceOf[_Class[_]]
+     // The copy starts unlocked. Only the Int lock word is cleared: in a
+     // compact header it shares a word with the class.
+-    if (isMultithreadingEnabled)
+-      storeInt(elemRawPtr(rawptr, MemoryLayout.Rtti.LockWordOffset), 0)
++    if (isMultithreadingEnabled) {
++      val lockWord = elemRawPtr(rawptr, MemoryLayout.Rtti.LockWordOffset)
++      // scalino: a tiny header keeps the class above the lock state
++      val classBits =
++        if (isTinyObjectHeadersEnabled) loadInt(lockWord) & ~monitor.LockWord.StateMask
++        else 0
++      storeInt(lockWord, classBits)
++    }
+     cls.flags = (template.flags & ~_Class.Flags.ArrayDimensionsMask) |
+       (dims << _Class.Flags.ArrayDimensionsShift)
+     cls.name = name
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala b/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala
-index 4f630f493..95fa4c08f 100644
+index 46f1db4d2..d7360013d 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala
-@@ -114,6 +114,10 @@ object Array {
+@@ -85,7 +85,9 @@ object Array {
+     elemRawPtr(
+       castObjectToRawPtr(array),
+       castLongToRawSize(
+-        MemoryLayout.Array.ValuesOffset.toLong + (index.toLong << log2ElemSize)
++        (if (log2ElemSize == 0) MemoryLayout.Array.ByteValuesOffset
++         else MemoryLayout.Array.ValuesOffset).toLong +
++          (index.toLong << log2ElemSize)
+       )
+     )
+ 
+@@ -136,6 +138,10 @@ object Array {
        val toPtr   = to.atRawUnsafe(toPos)
        val size    = to.stride * len
        ffi.memmove(toPtr, fromPtr, castIntToRawSizeUnsigned(size))
@@ -45,10 +89,22 @@ index 4f630f493..95fa4c08f 100644
 +      // write barrier (see GC.writeBarrierRange)
 +      if (to.isInstanceOf[ObjectArray])
 +        GC.writeBarrierRange(toPtr, castIntToRawSizeUnsigned(size))
-     }
-   }
- 
-@@ -324,7 +328,7 @@ final class ByteArray private () extends Array[Byte] {
+     } else {
+       checkedCopy(from.asInstanceOf[ObjectArray], fromPos,
+                   to.asInstanceOf[ObjectArray], toPos, len)
+@@ -179,7 +185,10 @@ object Array {
+     while (i < len) {
+       val elem = loadObject(from.atRawUnsafe(fromPos + i))
+       if (elem != null) {
+-        val cls = ObjectHeader.rtti(castObjectToRawPtr(elem))
++        val ptr = castObjectToRawPtr(elem)
++        val cls =
++          if (TaggedRef.isTagged(ptr)) castObjectToRawPtr(TaggedRef.classOf(ptr))
++          else ObjectHeader.rtti(ptr)
+         if (cls != checked) {
+           if (!component.isInstance(elem))
+             throw storeError("Cannot store an instance of ", elem,
+@@ -399,7 +408,7 @@ final class ByteArray private () extends Array[Byte] {
  
    @inline def atRawUnsafe(i: Int): RawPtr = {
      val rawptr = castObjectToRawPtr(this)
@@ -57,9 +113,9 @@ index 4f630f493..95fa4c08f 100644
    }
  
    @inline def apply(i: Int): Byte = loadByte(atRaw(i))
-@@ -336,8 +340,8 @@ final class ByteArray private () extends Array[Byte] {
+@@ -411,8 +420,8 @@ final class ByteArray private () extends Array[Byte] {
+     val arrcls  = castObjectToRawPtr(classOf[ByteArray])
      val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(1))
-     val src     = castObjectToRawPtr(this)
      ffi.memcpy(
 -      elemRawPtr(arr, MemoryLayout.Array.ValuesOffset),
 -      elemRawPtr(src, MemoryLayout.Array.ValuesOffset),
@@ -68,7 +124,7 @@ index 4f630f493..95fa4c08f 100644
        castIntToRawSizeUnsigned(1 * length)
      )
      val array = castRawPtrToObject(arr).asInstanceOf[ByteArray]
-@@ -362,7 +366,7 @@ object ByteArray {
+@@ -437,7 +446,7 @@ object ByteArray {
        throw new NegativeArraySizeException
      }
      val arrcls  = classOf[ByteArray]
@@ -78,10 +134,21 @@ index 4f630f493..95fa4c08f 100644
      val array = castRawPtrToObject(arr).asInstanceOf[ByteArray]
      storeInt(elemRawPtr(arr, MemoryLayout.Array.LengthOffset), length)
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala.gyb b/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala.gyb
-index 9e06318a0..17160d69d 100644
+index 0f064d3e4..7ea40fbd7 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala.gyb
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/Arrays.scala.gyb
-@@ -113,6 +113,10 @@ object Array {
+@@ -85,7 +85,9 @@ object Array {
+     elemRawPtr(
+       castObjectToRawPtr(array),
+       castLongToRawSize(
+-        MemoryLayout.Array.ValuesOffset.toLong + (index.toLong << log2ElemSize)
++        (if (log2ElemSize == 0) MemoryLayout.Array.ByteValuesOffset
++         else MemoryLayout.Array.ValuesOffset).toLong +
++          (index.toLong << log2ElemSize)
+       )
+     )
+ 
+@@ -136,6 +138,10 @@ object Array {
        val toPtr   = to.atRawUnsafe(toPos)
        val size    = to.stride * len
        ffi.memmove(toPtr, fromPtr, castIntToRawSizeUnsigned(size))
@@ -89,10 +156,22 @@ index 9e06318a0..17160d69d 100644
 +      // write barrier (see GC.writeBarrierRange)
 +      if (to.isInstanceOf[ObjectArray])
 +        GC.writeBarrierRange(toPtr, castIntToRawSizeUnsigned(size))
-     }
-   }
- 
-@@ -179,6 +183,7 @@ object Array {
+     } else {
+       checkedCopy(from.asInstanceOf[ObjectArray], fromPos,
+                   to.asInstanceOf[ObjectArray], toPos, len)
+@@ -179,7 +185,10 @@ object Array {
+     while (i < len) {
+       val elem = loadObject(from.atRawUnsafe(fromPos + i))
+       if (elem != null) {
+-        val cls = ObjectHeader.rtti(castObjectToRawPtr(elem))
++        val ptr = castObjectToRawPtr(elem)
++        val cls =
++          if (TaggedRef.isTagged(ptr)) castObjectToRawPtr(TaggedRef.classOf(ptr))
++          else ObjectHeader.rtti(ptr)
+         if (cls != checked) {
+           if (!component.isInstance(elem))
+             throw storeError("Cannot store an instance of ", elem,
+@@ -261,6 +270,7 @@ object Array {
  % for T, sizeT in types.items():
  %{
     Repr = 'Byte' if T == 'Blob' else T
@@ -100,7 +179,7 @@ index 9e06318a0..17160d69d 100644
  }%
  
  % if T == 'Blob':
-@@ -218,7 +223,7 @@ final class ${T}Array private () extends Array[${Repr}] {
+@@ -300,7 +310,7 @@ final class ${T}Array private () extends Array[${Repr}] {
  
    @inline def atRawUnsafe(i: Int): RawPtr = {
      val rawptr = castObjectToRawPtr(this)
@@ -109,9 +188,9 @@ index 9e06318a0..17160d69d 100644
    }
  
    @inline def apply(i: Int): ${Repr} = load${Repr}(atRaw(i))
-@@ -230,8 +235,8 @@ final class ${T}Array private () extends Array[${Repr}] {
+@@ -317,8 +327,8 @@ final class ${T}Array private () extends Array[${Repr}] {
+   % end
      val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(${sizeT}))
-     val src     = castObjectToRawPtr(this)
      ffi.memcpy(
 -      elemRawPtr(arr, MemoryLayout.Array.ValuesOffset),
 -      elemRawPtr(src, MemoryLayout.Array.ValuesOffset),
@@ -120,7 +199,7 @@ index 9e06318a0..17160d69d 100644
        castIntToRawSizeUnsigned(${sizeT} * length)
      )
      val array = castRawPtrToObject(arr).asInstanceOf[${T}Array]
-@@ -262,7 +267,7 @@ object ${T}Array {
+@@ -393,7 +403,7 @@ object ${T}Array {
        throw new NegativeArraySizeException
      }
      val arrcls  = classOf[${T}Array]
@@ -130,30 +209,20 @@ index 9e06318a0..17160d69d 100644
      val array = castRawPtrToObject(arr).asInstanceOf[${T}Array]
      storeInt(elemRawPtr(arr, MemoryLayout.Array.LengthOffset), length)
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Backtrace.scala b/nativelib/src/main/scala/scala/scalanative/runtime/Backtrace.scala
-index fe00e56ed..53cf5088b 100644
+index 4a9183854..1962b2563 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/Backtrace.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/Backtrace.scala
-@@ -26,7 +26,12 @@ private[runtime] object Backtrace {
-       preferredImageBase: Long = 0L
-   )
+@@ -30,7 +30,37 @@ private[runtime] object Backtrace {
+   }
  
--  private val dwarfInfo: Option[DwarfInfo] = processFile()
-+  // A failure to read debug info must never fail this module's initializer:
-+  // a module whose initializer threw stays "initializing" forever, so every
-+  // later stack trace in the process would block on it instead of printing.
-+  private val dwarfInfo: Option[DwarfInfo] =
-+    try processFile()
-+    catch { case _: Exception => None }
- 
-   case class Position(linkageName: CString, filename: String, line: Int)
-   object Position {
-@@ -197,8 +202,38 @@ private[runtime] object Backtrace {
-   private final val ELF_MAGIC = 0x7f454c46
-   private final val MZ_MAGIC = 0x5a4d
- 
+   private val debugInfo: Option[DebugInfo] =
+-    loadDebugInfo(ExecInfo.filename)
++    loadDebugInfo(executablePath())
++
 +  /** argv[0] is only a usable path when it contains a '/'. A program started
 +   *  through $PATH gets just its bare name, which would otherwise be looked up
-+   *  relative to the current directory. */
++   *  relative to the current directory. Null in a library.
++   */
 +  private def executablePath(): String = {
 +    // (link-time and runtime conditions can't be mixed in one expression)
 +    if (LinktimeInfo.isLinux) {
@@ -164,7 +233,7 @@ index fe00e56ed..53cf5088b 100644
 +
 +  private def argv0Path(): String = {
 +    val argv0 = ExecInfo.filename
-+    if (argv0.contains("/")) argv0
++    if (argv0 == null || argv0.contains("/") || argv0.contains(File.separator)) argv0
 +    else {
 +      val path = System.getenv("PATH")
 +      val found =
@@ -179,34 +248,14 @@ index fe00e56ed..53cf5088b 100644
 +      found.fold(argv0)(_.getPath())
 +    }
 +  }
-+
-   private def processFile(): Option[DwarfInfo] = {
--    implicit val bf: BinaryFile = new BinaryFile(new File(ExecInfo.filename))
-+    val exePath = executablePath()
-+    implicit val bf: BinaryFile = new BinaryFile(new File(exePath))
-     val head = bf.position()
-     val magic = bf.readInt()
-     bf.seek(head)
-@@ -214,12 +249,12 @@ private[runtime] object Backtrace {
-                 (dies, strings, isPIE, 0L)
-             }
-             .orElse {
--              val basename = new File(ExecInfo.filename).getName()
-+              val basename = new File(exePath).getName()
-               // dsymutil `foo` will assemble the debug information into `foo.dSYM/Contents/Resources/DWARF/foo`.
-               // Coulnt't find the official source, but at least libbacktrace locate the dSYM file from this location.
-               // https://github.com/ianlancetaylor/libbacktrace/blob/cdb64b688dda93bbbacbc2b1ccf50ce9329d4748/macho.c#L908
-               val dSymPath =
--                s"${ExecInfo.filename}.dSYM/Contents/Resources/DWARF/${basename}"
-+                s"${exePath}.dSYM/Contents/Resources/DWARF/${basename}"
-               if (new File(dSymPath).exists()) {
-                 val dSYMBin: BinaryFile = new BinaryFile(
-                   new File(dSymPath)
+ 
+   /** Without debug info there are no positions, a stack trace never fails.
+    *
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/Class.scala b/nativelib/src/main/scala/scala/scalanative/runtime/Class.scala
-index 3e96591e1..ec039bd18 100644
+index 2f1066067..d8b11d8e9 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/Class.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/Class.scala
-@@ -104,12 +104,17 @@ private[runtime] final class _Class[A] {
+@@ -138,10 +138,15 @@ private[runtime] final class _Class[A] {
      else _Class.classIs(Intrinsics.castObjectToRawPtr(left), this)
    }
  
@@ -214,26 +263,21 @@ index 3e96591e1..ec039bd18 100644
 +  // The class of an object is never an interface: no check on its side.
 +  // `obj` may be a tagged immediate (e.g. a boxed Int), which has no header.
    @inline def isInstance(obj: Object): scala.Boolean =
--    obj != null && _Class.classIs(
--      ObjectHeader.rtti(Intrinsics.castObjectToRawPtr(obj)),
--      this
--    )
-+    obj != null && {
+     obj != null && {
+-      val cls = ObjectHeader.rtti(Intrinsics.castObjectToRawPtr(obj))
 +      val ptr = Intrinsics.castObjectToRawPtr(obj)
-+      val rtti =
++      val cls =
 +        if (TaggedRef.isTagged(ptr))
 +          Intrinsics.castObjectToRawPtr(TaggedRef.classOf(ptr))
 +        else ObjectHeader.rtti(ptr)
-+      _Class.classIs(rtti, this)
-+    }
- 
-   @inline override def equals(other: Any): scala.Boolean =
-     other match {
+       if (_Class.isReferenceArray(this))
+         _Class.arrayIs(
+           Intrinsics.castRawPtrToObject(cls).asInstanceOf[_Class[_]],
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/GC.scala b/nativelib/src/main/scala/scala/scalanative/runtime/GC.scala
-index 7efda795e..2e098876f 100644
+index 5d4a23f0f..67424edd1 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/GC.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/GC.scala
-@@ -30,6 +30,20 @@ object GC {
+@@ -31,6 +31,20 @@ object GC {
    @name("scalanative_GC_collect")
    private[runtime] def collect(): Unit = extern
  
@@ -255,7 +299,7 @@ index 7efda795e..2e098876f 100644
    @name("scalanative_GC_set_weak_references_collected_callback")
    private[runtime] def setWeakReferencesCollectedCallback(
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/MemoryLayout.scala b/nativelib/src/main/scala/scala/scalanative/runtime/MemoryLayout.scala
-index 4cbe85459..3bdcd9141 100644
+index 6fc3adaf8..094b010c2 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/MemoryLayout.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/MemoryLayout.scala
 @@ -2,7 +2,8 @@ package scala.scalanative.runtime
@@ -291,15 +335,10 @@ index 4cbe85459..3bdcd9141 100644
      @alwaysinline def NameOffset = InterfacesOffset + PtrSize
  
      @deprecated("Not a part of Rtti layout", since = "0.5.6") @alwaysinline
-@@ -78,7 +84,15 @@ private[runtime] object MemoryLayout {
-     @alwaysinline def LockWordOffset = HeaderLockWordOffset
-     @alwaysinline def LengthOffset = HeaderSize
+@@ -80,6 +86,11 @@ private[runtime] object MemoryLayout {
      @alwaysinline def StrideOffset = LengthOffset + IntSize
--    @alwaysinline def ValuesOffset = StrideOffset + IntSize
-+    // 16 in every layout: a 32-bit header is followed by padding
-+    @alwaysinline def ValuesOffset =
-+      if (isTinyObjectHeadersEnabled) StrideOffset + 2 * IntSize
-+      else StrideOffset + IntSize
+     // 8-byte aligned, for elements of 64 bits
+     @alwaysinline def ValuesOffset = (StrideOffset + IntSize + 7) & ~7
 +    // ByteArray keeps its elements where they were before compact headers:
 +    // libraries (jsoniter-scala) read them with a copy of that offset, see
 +    // codegen.CommonMemoryLayouts.ArrayHeader.byteLayout
@@ -566,18 +605,18 @@ index 000000000..111ba0f0a
 +  def of(kind: Int): RawPtr = scala.scalanative.unsafe.extern
 +}
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/BasicMonitor.scala b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/BasicMonitor.scala
-index 93d1c22f3..0dcdffefa 100644
+index 0cb8292f0..b7d76df60 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/BasicMonitor.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/BasicMonitor.scala
-@@ -2,6 +2,7 @@ package scala.scalanative.runtime
- package monitor
- 
+@@ -4,6 +4,7 @@ package monitor
  import scala.scalanative.annotation.{alwaysinline, nospecialize}
+ import scala.scalanative.concurrent.AtomicInt
+ import scala.scalanative.concurrent.atomic._
 +import scala.scalanative.meta.LinktimeInfo.isTinyObjectHeadersEnabled
  import scala.scalanative.runtime.Intrinsics._
- import scala.scalanative.runtime.ffi.stdatomic._
- import scala.scalanative.runtime.ffi.stdatomic.memory_order._
-@@ -122,13 +123,22 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
+ 
+ import LockWord._
+@@ -122,11 +123,21 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
    @alwaysinline private def stateHint: Int =
      loadInt(lockWordRef) & StateMask
  
@@ -590,19 +629,18 @@ index 93d1c22f3..0dcdffefa 100644
 +    else 0
 +
    @alwaysinline private def storeState(state: Int): Unit =
--    atomic_store_int(lockWordRef, state, memory_order_release)
-+    atomic_store_int(lockWordRef, classBits | state, memory_order_release)
+-    atomicStore(lockWordRef, state, MemoryOrder.Release)
++    atomicStore(lockWordRef, classBits | state, MemoryOrder.Release)
  
-   @alwaysinline private def casState(expected: Int, state: Int): Boolean = {
+-  @alwaysinline private def casState(expected: Int, state: Int): Boolean =
+-    new AtomicInt(lockWordRef).compareAndSet(expected, state)
++  @alwaysinline private def casState(expected: Int, state: Int): Boolean = {
 +    val bits = classBits
-     val expectedPtr = stackalloc[Int]()
--    storeInt(expectedPtr, expected)
--    atomic_compare_exchange_int(lockWordRef, expectedPtr, state)
-+    storeInt(expectedPtr, bits | expected)
-+    atomic_compare_exchange_int(lockWordRef, expectedPtr, bits | state)
-   }
++    new AtomicInt(lockWordRef).compareAndSet(bits | expected, bits | state)
++  }
  
    @nospecialize @noinline private def enterSlowPath(
+       obj: Object,
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/LockStack.scala b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/LockStack.scala
 index 768b26091..1d6ef6172 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/LockStack.scala
@@ -618,11 +656,73 @@ index 768b26091..1d6ef6172 100644
    /** Number of used slots. */
    private[monitor] var top: Int = 0
  
+diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/MonitorTable.scala b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/MonitorTable.scala
+index 0e37cc2d9..e2b978f3b 100644
+--- a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/MonitorTable.scala
++++ b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/MonitorTable.scala
+@@ -48,8 +48,17 @@ private[monitor] object MonitorTable {
+     table.asInstanceOf[ObjectArray].atRawUnsafe(index)
+   }
+ 
++  // Lookups take no lock: a monitor is published with a release store, read
++  // with an acquire load
+   @alwaysinline private def head(bucket: RawPtr): ObjectMonitor =
+-    loadObject(bucket).asInstanceOf[ObjectMonitor]
++    atomicLoadObject(bucket, MemoryOrder.Acquire)
++      .asInstanceOf[ObjectMonitor]
++
++  @alwaysinline private def setHead(
++      bucket: RawPtr,
++      monitor: ObjectMonitor
++  ): Unit =
++    atomicStore(bucket, monitor: Object, MemoryOrder.Release)
+ 
+   /** The monitor of `obj`, whose lock word was read as inflated. Null when it
+    *  was deflated since: the lock word has to be read again.
+@@ -142,10 +151,7 @@ private[monitor] object MonitorTable {
+     val bucket = bucketPtr(buckets, monitor.hash)
+     val removed = purgeBucketLocked(bucket)
+     monitor.tableNext = head(bucket)
+-    // Readers take no lock: the monitor has to be initialized before they
+-    // can reach it.
+-    Fence.thread()
+-    storeObject(bucket, monitor)
++    setHead(bucket, monitor)
+     count = count - removed + 1
+   }
+ 
+@@ -161,7 +167,7 @@ private[monitor] object MonitorTable {
+       current = current.tableNext
+     }
+     if (current != null) {
+-      if (prev == null) storeObject(bucket, monitor.tableNext)
++      if (prev == null) setHead(bucket, monitor.tableNext)
+       else prev.tableNext = monitor.tableNext
+       count -= 1
+       deflations += 1
+@@ -179,7 +185,7 @@ private[monitor] object MonitorTable {
+     while (monitor != null) {
+       val next = monitor.tableNext
+       if (monitor.isDead) {
+-        if (prev == null) storeObject(bucket, next)
++        if (prev == null) setHead(bucket, next)
+         else prev.tableNext = next
+         removed += 1
+       } else prev = monitor
+@@ -211,7 +217,7 @@ private[monitor] object MonitorTable {
+         val next = monitor.tableNext
+         val bucket = bucketPtr(to, monitor.hash)
+         monitor.tableNext = head(bucket)
+-        storeObject(bucket, monitor)
++        setHead(bucket, monitor)
+         monitor = next
+       }
+       i += 1
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/ObjectMonitor.scala b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/ObjectMonitor.scala
-index 15b49e7a1..c6f9d0063 100644
+index 1f053a746..4d8ca2819 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/monitor/ObjectMonitor.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/monitor/ObjectMonitor.scala
-@@ -31,6 +31,10 @@ private[monitor] class ObjectMonitor(obj: Object)
+@@ -28,6 +28,10 @@ private[monitor] class ObjectMonitor(obj: Object)
      extends WeakReference[Object](ObjectMonitor.weakReferent(obj)) {
    import ObjectMonitor._
  
@@ -634,10 +734,10 @@ index 15b49e7a1..c6f9d0063 100644
     * keep alive. Objects in static storage are never collected, and no
     * collector is asked to watch them.
 diff --git a/nativelib/src/main/scala/scala/scalanative/runtime/package.scala b/nativelib/src/main/scala/scala/scalanative/runtime/package.scala
-index c94c1024f..81c6f04da 100644
+index f210df88a..679a3cc4f 100644
 --- a/nativelib/src/main/scala/scala/scalanative/runtime/package.scala
 +++ b/nativelib/src/main/scala/scala/scalanative/runtime/package.scala
-@@ -41,7 +41,18 @@ package object runtime {
+@@ -46,7 +46,18 @@ package object runtime {
    /** Get monitor for given object. */
    @alwaysinline
    def getMonitor(obj: _Object) = {
@@ -657,7 +757,7 @@ index c94c1024f..81c6f04da 100644
        new BasicMonitor(LockWord.ref(obj))
      else
        throw new IllegalStateException(
-@@ -151,8 +162,18 @@ package object runtime {
+@@ -183,8 +194,18 @@ package object runtime {
      catch {
        case ex: jl.Throwable =>
          val threadName = "\"" + thread.getName() + "\""

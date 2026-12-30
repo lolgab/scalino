@@ -1,27 +1,8 @@
-Debugging scalino programs (`scalino debug`, patches/scala-native-0014)
-
-- MetadataCodeGen: the array header has a 4th field under tiny headers
-  (padding), and byte arrays keep their elements after a longer header:
-  --native-debug-info failed with `MatchError: 3` on every link.
-- SourceCodeCache: a custom source root resolves a bare file name
-  (`Main.scala`), as the compiler records files at the project's root.
-- javalib Files.newDirectoryStream(dir, glob): match the glob against the
-  entry's file name, as the JDK does. It matched the whole path, so `*.scala`
-  matched nothing in an absolute directory, and the native linkdriver found
-  no sources: the debug info named every file "unknown".
-- ScalaNativeLLDBFormatter.py: tiny (4 byte) object headers, Smi and PtrTag
-  tagged references (boxed primitives, Some, Right, Success, ArraySeq,
-  HashSet), scalino's Long field name, byte arrays' longer header, and
-  resuming threads stopped at the aarch64 safepoint trampoline's `brk`
-  (restoring the registers from the saved machine context, as the program's
-  SIGTRAP handler does) once per stop, as LLDB runs a stop hook for every
-  stopped thread.
-
 diff --git a/ScalaNativeLLDBFormatter.py b/ScalaNativeLLDBFormatter.py
-index d4971d9c2..8f77de715 100644
+index 6d2266633..4581581d4 100644
 --- a/ScalaNativeLLDBFormatter.py
 +++ b/ScalaNativeLLDBFormatter.py
-@@ -467,6 +467,54 @@ CLASS_RTTI_SYMBOL = '_SM15java.lang.ClassG4type'
+@@ -471,6 +471,54 @@ CLASS_RTTI_SYMBOL = '_SM15java.lang.ClassG4type'
  # first header word: the offset from the symbol to the runtime type information
  CLASS_BASE_SYMBOL = '__scalanative_class_base'
  CLASS_REFERENCE_SHIFT = 32
@@ -74,9 +55,9 @@ index d4971d9c2..8f77de715 100644
 +    data = (payload & ((1 << (8 * size)) - 1)).to_bytes(size, 'little')
 +    return name, format_primitive(kind, data)
  
- # Runtime array classes: kind of the elements, as named in `scala.Array[kind]`.
- _ARRAY_CLASSES = {
-@@ -501,14 +549,19 @@ class Field(object):
+ # Array classes of older runtimes and blobs: kind of the elements, as named in
+ # `scala.Array[kind]`.
+@@ -519,14 +567,19 @@ class Field(object):
  
  
  class Slot(object):
@@ -99,7 +80,7 @@ index d4971d9c2..8f77de715 100644
  
  
  class ClassInfo(object):
-@@ -622,8 +675,43 @@ class Obj(object):
+@@ -640,8 +693,43 @@ class Obj(object):
          field = self.field(*names)
          if field is None:
              return '<unavailable>'
@@ -143,7 +124,7 @@ index d4971d9c2..8f77de715 100644
  
  class ArrayView(object):
      '''The elements of a Scala array.'''
-@@ -635,7 +723,7 @@ class ArrayView(object):
+@@ -653,7 +741,7 @@ class ArrayView(object):
          layout = rt.array_layout
          self.length = max(rt.read_int(addr + layout.length, 4) or 0, 0)
          self.stride = rt.read_int(addr + layout.stride, 4) or 0
@@ -152,7 +133,7 @@ index d4971d9c2..8f77de715 100644
          self.is_object = self.kind == 'java.lang.Object'
          if self.is_object:
              self.stride = rt.ptr_size
-@@ -713,6 +801,7 @@ class Runtime(object):
+@@ -731,6 +819,7 @@ class Runtime(object):
              return False
          header = self.find_type(OBJECT_HEADER)
          self.header_size = header.GetByteSize() if header else self.ptr_size
@@ -160,7 +141,7 @@ index d4971d9c2..8f77de715 100644
          self.header_layout = layout = Layout()
          layout.lock_word = None
          if header is not None:
-@@ -743,6 +832,23 @@ class Runtime(object):
+@@ -763,6 +852,23 @@ class Runtime(object):
                  self.string_layout.value is not None and
                  self.string_layout.count is not None)
  
@@ -184,7 +165,7 @@ index d4971d9c2..8f77de715 100644
      def array_elem_type(self, kind):
          if kind == 'java.lang.Object':
              return self.object_ptr_type
-@@ -804,6 +910,14 @@ class Runtime(object):
+@@ -824,6 +930,14 @@ class Runtime(object):
          base = self.class_base
          if not base:
              return self.read_ptr(addr)
@@ -199,7 +180,7 @@ index d4971d9c2..8f77de715 100644
          word = self.read_int(addr, 8)
          if not word:
              return word
-@@ -863,9 +977,43 @@ class Runtime(object):
+@@ -883,9 +997,43 @@ class Runtime(object):
  
      # --- objects
  
@@ -244,7 +225,7 @@ index d4971d9c2..8f77de715 100644
              return None
          rtti = self.read_rtti(addr)
          if not rtti:
-@@ -909,6 +1057,8 @@ class Runtime(object):
+@@ -941,6 +1089,8 @@ class Runtime(object):
              return 'null'
          obj = self.object(addr)
          if obj is None:
@@ -253,7 +234,7 @@ index d4971d9c2..8f77de715 100644
              return '0x%x' % addr
          if depth > MAX_SUMMARY_DEPTH and not obj.info.handler.compact:
              return obj.info.simple_name
-@@ -985,14 +1135,14 @@ class ObjectHandler(object):
+@@ -1017,14 +1167,14 @@ class ObjectHandler(object):
          positional = info.is_product
          builder = SummaryBuilder(info.simple_name + '(', limit=MAX_SUMMARY_FIELDS)
          for field in info.fields:
@@ -270,7 +251,7 @@ index d4971d9c2..8f77de715 100644
  
      def has_children(self, obj):
          return len(obj.info.fields) > 0
-@@ -1034,10 +1184,11 @@ class StringBuilderHandler(LeafHandler):
+@@ -1070,10 +1220,11 @@ class StringBuilderHandler(LeafHandler):
  
  class BoxHandler(LeafHandler):
      '''java.lang.Integer and the other boxed primitives.'''
@@ -284,7 +265,7 @@ index d4971d9c2..8f77de715 100644
  
  
  class UnsignedHandler(LeafHandler):
-@@ -1114,12 +1265,12 @@ class TupleHandler(ObjectHandler):
+@@ -1150,12 +1301,12 @@ class TupleHandler(ObjectHandler):
      def summary(self, obj, depth):
          builder = SummaryBuilder('(', limit=22)
          for _, field in self._fields(obj):
@@ -299,7 +280,7 @@ index d4971d9c2..8f77de715 100644
  
  
  class CollectionHandler(ObjectHandler):
-@@ -1662,7 +1813,7 @@ def object_summary(valobj, internal_dict, options=None):
+@@ -1698,7 +1849,7 @@ def object_summary(valobj, internal_dict, options=None):
          if not addr:
              sbtype = valobj.GetNonSyntheticValue().GetType()
              return 'null' if sbtype.IsPointerType() else ''
@@ -308,7 +289,7 @@ index d4971d9c2..8f77de715 100644
              return ''
          return rt.summary(addr)
      except Exception as e:
-@@ -1730,7 +1881,13 @@ class ScalaObjectProvider(object):
+@@ -1766,7 +1917,13 @@ class ScalaObjectProvider(object):
          if not 0 <= index < len(slots):
              return None
          slot = slots[index]
@@ -323,7 +304,7 @@ index d4971d9c2..8f77de715 100644
          if slot.format is not None:
              child.SetFormat(slot.format)
          return child
-@@ -2063,6 +2220,89 @@ def loaded_through(mnemonic, operands):
+@@ -2099,6 +2256,89 @@ def loaded_through(mnemonic, operands):
      return None
  
  
@@ -413,7 +394,7 @@ index d4971d9c2..8f77de715 100644
  # How many stops were only safepoint polls, which the program was resumed from
  safepoint_stops_resumed = 0
  
-@@ -2076,7 +2316,9 @@ class SafepointStopHook(object):
+@@ -2112,7 +2352,9 @@ class SafepointStopHook(object):
      '''
  
      def __init__(self, target, extra_args, internal_dict):
@@ -424,7 +405,7 @@ index d4971d9c2..8f77de715 100644
  
      def handle_stop(self, exe_ctx, stream):
          try:
-@@ -2090,11 +2332,25 @@ class SafepointStopHook(object):
+@@ -2126,11 +2368,25 @@ class SafepointStopHook(object):
              trap = safepoint_trap_address(process)
              if trap is None:
                  return True
@@ -452,99 +433,3 @@ index d4971d9c2..8f77de715 100644
              return False
          except Exception as e:
              log.exception('%s', e)
-diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/MetadataCodeGen.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/MetadataCodeGen.scala
-index 6f9ef92f5..e64460649 100644
---- a/tools/src/main/scala/scala/scalanative/codegen/llvm/MetadataCodeGen.scala
-+++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/MetadataCodeGen.scala
-@@ -523,6 +523,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
-                 val name = idx match {
-                   case LengthIdx => "length"
-                   case StrideIdx => "stride"
-+                  case _         => "padding" // scalino: tiny headers
-                 }
-                 derivedType(
-                   derived(
-@@ -587,6 +588,11 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
-           case ty                    => ty.show
-         }
-         val headerSize = sizeInBits(meta.layouts.ArrayHeader.size)
-+        // scalino: the elements of a byte array start after a longer header
-+        val valuesOffset =
-+          if (componentCls == nir.Type.Byte)
-+            sizeInBits(MemoryLayout.sizeOf(meta.layouts.ArrayHeader.byteLayout))
-+          else headerSize
-         compositeType(
-           ir.DW.TAG_class_type,
-           building = ty,
-@@ -610,7 +616,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
-               derived(
-                 ir.DW.TAG_member,
-                 name = "values",
--                offset = headerSize,
-+                offset = valuesOffset,
-                 scope = structRef,
-                 baseType = compositeType(
-                   ir.DW.TAG_array_type,
-diff --git a/tools/src/main/scala/scala/scalanative/codegen/SourceCodeCache.scala b/tools/src/main/scala/scala/scalanative/codegen/SourceCodeCache.scala
-index a8c209846..4e3761ab8 100644
---- a/tools/src/main/scala/scala/scalanative/codegen/SourceCodeCache.scala
-+++ b/tools/src/main/scala/scala/scalanative/codegen/SourceCodeCache.scala
-@@ -152,7 +152,7 @@ private[codegen] class SourceCodeCache(config: build.Config) {
-             .flatMap { dir =>
-               val subPathsCount = source.path.getNameCount()
-               Seq
--                .tabulate(subPathsCount - 1)(from =>
-+                .tabulate(subPathsCount)(from =>
-                   source.path.subpath(from, subPathsCount)
-                 )
-                 .iterator
-diff --git a/javalib/src/main/scala/java/nio/file/Files.scala b/javalib/src/main/scala/java/nio/file/Files.scala
-index 8eec508f3..d7e4c0c8f 100644
---- a/javalib/src/main/scala/java/nio/file/Files.scala
-+++ b/javalib/src/main/scala/java/nio/file/Files.scala
-@@ -1370,12 +1370,11 @@ object Files {
-       private val matcher =
-         FileSystems.getDefault().getPathMatcher("glob:" + glob)
- 
--      /* Fix Issue 2937 - Java considers "" & "./" to be the same: current
--       * default directory. To ease comparison here and follow JDK practice,
--       * change "./" to "" on candidate path. See related "" to "./ "
--       * comment in "def list()" above.
--       */
--      override def accept(p: Path): Boolean = matcher.matches(p.normalize())
-+      // The JDK matches the glob against the file name of the entry
-+      override def accept(p: Path): Boolean = {
-+        val name = p.getFileName()
-+        name != null && matcher.matches(name)
-+      }
-     }
-     newDirectoryStream(dir, filter)
-   }
-diff --git a/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/file/DirectoryStreamTest.scala b/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/file/DirectoryStreamTest.scala
-index 849bfc348..536f79b25 100644
---- a/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/file/DirectoryStreamTest.scala
-+++ b/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/file/DirectoryStreamTest.scala
-@@ -206,6 +206,23 @@ class DirectoryStreamTest {
-     } finally Files.delete(fixture)
-   }
- 
-+  @Test def globMatchesFileNamesInAbsoluteDirectory(): Unit = {
-+    withTemporaryDirectory { dirFile =>
-+      val dir = dirFile.toPath().toAbsolutePath()
-+      Files.createFile(dir.resolve("Main.scala"))
-+      Files.createFile(dir.resolve("notes.txt"))
-+      val stream = Files.newDirectoryStream(dir, "*.scala")
-+      val names =
-+        try {
-+          val it = stream.iterator()
-+          val b = List.newBuilder[String]
-+          while (it.hasNext()) b += it.next().getFileName().toString
-+          b.result()
-+        } finally stream.close()
-+      assertEquals(List("Main.scala"), names)
-+    }
-+  }
-+
-   @Test def normalizesAcceptCandidatePathExpectNoMatch(): Unit = {
- 
-     val failGlob = "./*.sbt" // fails in JVM and should fail here

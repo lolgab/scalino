@@ -14,13 +14,15 @@ The patches are split by area, with disjoint file sets, so they are independent 
 | --- | --- |
 | `selfhost` | the few `nscplugin` hunks that only compile against scalino's self-hosted dotc; `01a` reverts it while sbt runs |
 | `nscplugin-tagging` | SMI / pointer tagging, enum-with-explicit-nulls |
-| `javalib` | zip file system provider, provider-generic `Files`, SMI boxes, ... |
+| `javalib` | SMI boxes, the glob of `Files.newDirectoryStream`, ... |
 | `nir-util`, `interflow`, `codegen`, `linker`, `build-tools` | the `tools`/`nir`/`util` modules: escape analysis, SMI/pointer tagging, lower cache, incremental builds, link-time pruning, PGO |
 | `runtime-scala` | `nativelib` Scala code: `SmiBox`, tagged references |
-| `gc-immix-commix` | Immix/Commix: evacuation, parallel stop-the-world phases, generational minors, shared recycle pool, release to OS |
+| `gc-immix-commix` | Immix/Commix: evacuation, parallel stop-the-world phases, generational minors, shared recycle pool |
 | `clib-posixlib-windowslib` | Cosmopolitan libc bindings, write barriers on C atomics |
 | `gc-shared-and-runtime-c` | trampoline (aarch64 resume via sigreturn), PtrTag RTTI table, Cosmopolitan runtime |
 | `docs` | `gc-safepoint-trampoline.md` |
+| `lldb-formatter` | `ScalaNativeLLDBFormatter.py` for `scalino debug` |
+| `unit-tests` | tests of the patched behaviour that run in Scala Native's own suite |
 
 ## Bumping `SCALA_NATIVE_REF`
 
@@ -44,7 +46,12 @@ do one merge instead:
 Check each patched area against upstream before keeping it. Upstream has already absorbed several of our changes
 (the x86_64 trampoline red-zone fix, `Path.toUri`, `Arrays.fill`, the growth-deferral constants, the
 `Files` probes, interior-pointer conservative marking, the shared yieldpoint trap page, the inline module-load
-fast path, the connect `SO_ERROR` check, the `\e` regex escape, ...).
+fast path, the connect `SO_ERROR` check, the `\e` regex escape, the zip file system provider and provider routing in `java.nio.file` (#5822,
+#5825), lock-free thread admission (#5834), returning free heap memory to the OS (#5896), inline allocation (#5876),
+the dispatch-target caches of the analysis (#5871), ...).
+
+The zip provider is upstream's now, and Scala Native loads it only when the link config asks for it:
+`src/LinkDriver.scala` enables it with `withServiceProviders` for every program scalino links.
 
 Object headers and locking are upstream's (class references relative to `__scalanative_class_base`, #5689;
 lightweight locking, #5707; one 64-bit header word, #5751). Scalino adds only what its own features need:

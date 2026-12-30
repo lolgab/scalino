@@ -1,0 +1,28 @@
+diff --git a/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/file/DirectoryStreamTest.scala b/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/file/DirectoryStreamTest.scala
+index 849bfc348..536f79b25 100644
+--- a/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/file/DirectoryStreamTest.scala
++++ b/unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/file/DirectoryStreamTest.scala
+@@ -206,6 +206,23 @@ class DirectoryStreamTest {
+     } finally Files.delete(fixture)
+   }
+ 
++  @Test def globMatchesFileNamesInAbsoluteDirectory(): Unit = {
++    withTemporaryDirectory { dirFile =>
++      val dir = dirFile.toPath().toAbsolutePath()
++      Files.createFile(dir.resolve("Main.scala"))
++      Files.createFile(dir.resolve("notes.txt"))
++      val stream = Files.newDirectoryStream(dir, "*.scala")
++      val names =
++        try {
++          val it = stream.iterator()
++          val b = List.newBuilder[String]
++          while (it.hasNext()) b += it.next().getFileName().toString
++          b.result()
++        } finally stream.close()
++      assertEquals(List("Main.scala"), names)
++    }
++  }
++
+   @Test def normalizesAcceptCandidatePathExpectNoMatch(): Unit = {
+ 
+     val failGlob = "./*.sbt" // fails in JVM and should fail here
