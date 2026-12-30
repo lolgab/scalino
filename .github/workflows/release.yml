@@ -59,7 +59,7 @@ jobs:
             os: macos-15
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Add swap and log memory/disk (Linux)
         # The linux-x86_64 leg's runner was killed ("received a shutdown signal") three times
@@ -87,7 +87,7 @@ jobs:
         run: ./dist/scalino run examples/Hello.scala
 
       # Scala.js's WebAssembly (tests/js/run.sh) needs Node.js 24: the runners' own node is 20
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -122,7 +122,7 @@ jobs:
             ( cd assets && (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") > "$f.sha256" )
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.target }}
           path: |
@@ -153,7 +153,7 @@ jobs:
             ( cd assets && sha256sum "$pkg.zip" > "$pkg.zip.sha256" )
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.target == 'linux-x86_64'
         with:
           name: dist-windows
@@ -179,7 +179,7 @@ jobs:
           ./build/09-package-linux-native.sh "$tag" "$deb_arch" "$rpm_arch"
           ( cd assets && for f in *.deb *.rpm; do sha256sum "$f" > "$f.sha256"; done )
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: runner.os == 'Linux'
         with:
           name: dist-${{ matrix.target }}-native-pkgs
@@ -205,9 +205,9 @@ jobs:
           - {arch: x86_64, os: windows-latest}
           - {arch: arm64, os: windows-11-arm}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-windows
           path: assets
@@ -235,7 +235,7 @@ jobs:
     if: ${{ !cancelled() && needs.build.result != 'cancelled' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: assets
@@ -244,7 +244,7 @@ jobs:
       - name: List assets that actually built
         run: ls -la assets || echo "no assets produced -- every platform failed"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: CHANGELOG.md
           sparse-checkout-cone-mode: false
@@ -271,7 +271,7 @@ jobs:
         with:
           subject-path: assets/*
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           body_path: release-notes.md
@@ -297,7 +297,7 @@ jobs:
     # fails when a (continue-on-error) build leg produced no asset; rerun it locally then.
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
 
@@ -308,7 +308,7 @@ jobs:
       # flake's offline cross-compilation (mkScalinoSysrootSources).
       # continue-on-error: a failure here must not block the PKGBUILD/sources.json/
       # homebrew update above; rerun build/12-update-nix-sysroot-hashes.sh locally.
-      - uses: cachix/install-nix-action@v30
+      - uses: cachix/install-nix-action@v32
         continue-on-error: true
 
       - name: Update sysroot source hashes in sysroot-sources.json
@@ -394,7 +394,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install repo-building tools
         run: |
@@ -407,9 +407,9 @@ jobs:
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
         run: ./build/11-build-apt-dnf-repo.sh site
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
 
-      - uses: actions/deploy-pages@v4
+      - uses: actions/deploy-pages@v5
         id: deployment

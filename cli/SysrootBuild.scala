@@ -26,7 +26,7 @@ object SysrootBuild:
   private def snapshot = s"https://snapshot.debian.org/archive/debian/${pin("DEBIAN_SNAPSHOT")}/pool/main"
   private val Raspbian = "https://archive.raspbian.org/raspbian/pool/main"
 
-  private def pin(k: String): String =
+  def pin(k: String): String =
     BuildInfo.sysrootPins.getOrElse(k, die(s"sysroot build: internal error, no pinned $k"))
 
   private def sources: Path =
@@ -54,7 +54,7 @@ object SysrootBuild:
 
   /** `name`, checked against `sha256`; cached in `sources`. Fetched from the mirror, else from `url`
    *  (upstream): the checksum is the same for both. */
-  private def download(url: String, name: String, sha256: String, headers: List[String] = Nil): Path =
+  def download(url: String, name: String, sha256: String, headers: List[String] = Nil): Path =
     Files.createDirectories(sources)
     val f = sources.resolve(name)
     if Files.exists(f) then
@@ -80,12 +80,12 @@ object SysrootBuild:
     f
 
   /** Windows' own bsdtar reads zip, xz and zstd; a `tar` further down PATH (Git's GNU tar) may not. */
-  private def tarExe: String =
+  def tarExe: String =
     if ScalinoCli.isWindows then
       Option(System.getenv("SystemRoot")).map(r => Paths.get(r, "System32", "tar.exe")).filter(Files.exists(_)).map(_.toString).getOrElse("tar")
     else "tar"
 
-  private def tar(args: String*): Unit =
+  def tar(args: String*): Unit =
     if runInherited(tarExe :: args.toList) != 0 then die(s"sysroot build: `tar ${args.mkString(" ")}` failed")
 
   /** Unpacks the data.tar.* member of a Debian package into `into`. */
@@ -144,7 +144,7 @@ object SysrootBuild:
       b.result()
     finally s.close()
 
-  private def rm(p: Path): Unit = if Files.exists(p, java.nio.file.LinkOption.NOFOLLOW_LINKS) then ScalinoCli.deleteRecursively(p)
+  def rm(p: Path): Unit = if Files.exists(p, java.nio.file.LinkOption.NOFOLLOW_LINKS) then ScalinoCli.deleteRecursively(p)
 
   /** Installs the sysroot for `triple` into the cache, building it from upstream. */
   def build(triple: String, force: Boolean): Path =
@@ -926,87 +926,6 @@ object SysrootBuild:
     rm(out.resolve(mw).resolve("bin"))
     rm(out.resolve(mw).resolve("share"))
     rm(out.resolve("generic-w64-mingw32").resolve("share"))
-
-  // ---- lld -------------------------------------------------------------------
-
-  /** An `ld.lld` that runs on this host, for cross links when the system has none: taken from
-   *  llvm-mingw's host tarball (statically linked, one binary for every target format) and kept
-   *  in the sysroot cache. None when llvm-mingw has no build for this host. */
-  def hostLld(host: Packaging.Host): Option[Path] =
-    val ver = pin("LLVM_MINGW_VERSION")
-    if host.os == "windows" then return Some(windowsHostToolchain(host).lld)
-    val (suffix, sha) = (host.os, host.arch, host.libc) match
-      case ("linux", "x86_64", "gnu") => ("ubuntu-22.04-x86_64", pin("LLVM_MINGW_SHA256"))
-      case ("linux", "aarch64", "gnu") => ("ubuntu-22.04-aarch64", pin("LLVM_MINGW_LINUX_AARCH64_SHA256"))
-      case ("macos", _, _) => ("macos-universal", pin("LLVM_MINGW_MACOS_UNIVERSAL_SHA256"))
-      case _ => return None
-    val home = Sysroot.cacheRoot.resolve("tools").resolve(s"lld-llvm-mingw-$ver-$suffix")
-    val dest = home.resolve("bin").resolve("ld.lld")
-    if Files.isExecutable(dest) then return Some(dest)
-    val lm = s"llvm-mingw-$ver-ucrt-$suffix"
-    val tarball = download(s"https://github.com/mstorsjo/llvm-mingw/releases/download/$ver/$lm.tar.xz", s"$lm.tar.xz", sha)
-    Files.createDirectories(Sysroot.cacheRoot)
-    val work = Files.createTempDirectory(Sysroot.cacheRoot, ".build-lld-")
-    try
-      // lld links the shared libLLVM next to it (rpath ../lib); its names carry the LLVM version
-      val (_, listing) = ScalinoCli.runCaptureStdout(List(tarExe, "-tf", tarball.toString))
-      val libLlvm = listing.linesIterator.map(_.trim).filter(l => l.startsWith(s"$lm/lib/libLLVM") && !l.endsWith("/")).toList
-      if libLlvm.isEmpty then die(s"sysroot build: no libLLVM in $lm")
-      tar((List("-xf", tarball.toString, "-C", work.toString, "--strip-components=1", s"$lm/bin/lld", s"$lm/LICENSE.TXT") ++ libLlvm)*)
-      // lld picks its flavor from argv[0], so the extracted `lld` is installed under the name ld.lld
-      Files.move(work.resolve("bin/lld"), work.resolve("bin/ld.lld"))
-      Files.move(work.resolve("LICENSE.TXT"), work.resolve("llvm-LICENSE.TXT"))
-      rm(home)
-      Files.createDirectories(home.getParent)
-      Files.move(work, home)
-      println(s"installed lld -> $dest")
-      Some(dest)
-    finally ScalinoCli.deleteRecursively(work)
-
-  // ---- Windows host toolchain -----------------------------------------------
-
-  /** What a Windows-hosted scalino compiles and links with. */
-  case class HostToolchain(clang: Path, clangpp: Path, lld: Path)
-
-  /** clang, clang++ and ld.lld for a Windows host: no C toolchain is assumed there (the runners'
-   *  clang is MSVC-flavoured and older than the mingw libc++ needs), so llvm-mingw's own Windows
-   *  build is downloaded on first use and kept in the sysroot cache, like the sysroots. Only what a
-   *  build runs is unpacked (clang and its shared libraries, lld, llvm-ar, clang's headers). */
-  def windowsHostToolchain(host: Packaging.Host): HostToolchain =
-    val ver = pin("LLVM_MINGW_VERSION")
-    val sha = host.arch match
-      case "x86_64" => pin("LLVM_MINGW_WINDOWS_X86_64_SHA256")
-      case "aarch64" => pin("LLVM_MINGW_WINDOWS_AARCH64_SHA256")
-      case other => die(s"no llvm-mingw build for a Windows $other host")
-    val home = Sysroot.cacheRoot.resolve("tools").resolve(s"llvm-mingw-$ver-windows-${host.arch}")
-    val bin = home.resolve("bin")
-    val tc = HostToolchain(bin.resolve("clang.exe"), bin.resolve("clang++.exe"), bin.resolve("ld.lld.exe"))
-    if Files.exists(tc.clang) && Files.exists(tc.clangpp) && Files.exists(tc.lld) then return tc
-    val lm = s"llvm-mingw-$ver-ucrt-${host.arch}"
-    val zip = download(s"https://github.com/mstorsjo/llvm-mingw/releases/download/$ver/$lm.zip", s"$lm.zip", sha)
-    Files.createDirectories(Sysroot.cacheRoot)
-    val work = Files.createTempDirectory(Sysroot.cacheRoot, ".build-toolchain-")
-    try
-      val (_, listing) = ScalinoCli.runCaptureStdout(List(tarExe, "-tf", zip.toString))
-      val members = listing.linesIterator.map(_.trim.replace('\\', '/')).filter(_.nonEmpty).toList
-      def inBin(m: String): Option[String] =
-        Option(m).filter(_.startsWith(s"$lm/bin/")).map(_.stripPrefix(s"$lm/bin/")).filter(n => n.nonEmpty && !n.contains('/'))
-      val SharedLibs = List("libLLVM-", "libclang-cpp", "libc++", "libunwind", "libwinpthread", "libffi", "libzstd", "zlib", "libxml2", "liblzma", "libiconv")
-      def wanted(n: String): Boolean =
-        n.endsWith(".cfg") ||
-          Set("clang.exe", "clang++.exe", "clang-target-wrapper.exe", "ld.lld.exe", "lld.exe", "llvm-ar.exe", "llvm-ranlib.exe", "llvm-wrapper.exe").contains(n) ||
-          "clang-[0-9]+\\.exe".r.matches(n) ||
-          (n.endsWith(".dll") && SharedLibs.exists(n.startsWith))
-      val files = members.flatMap(m => inBin(m).filter(wanted).map(_ => m))
-      if !files.exists(_.endsWith("/clang.exe")) then die(s"sysroot build: no bin/clang.exe in $lm.zip")
-      tar((List("-xf", zip.toString, "-C", work.toString, "--strip-components=1", s"$lm/LICENSE.TXT", s"$lm/lib/clang") ++ files)*)
-      Files.move(work.resolve("LICENSE.TXT"), work.resolve("llvm-LICENSE.TXT"))
-      rm(home)
-      Files.createDirectories(home.getParent)
-      Files.move(work, home)
-      println(s"installed the llvm-mingw toolchain -> $home")
-      tc
-    finally ScalinoCli.deleteRecursively(work)
 
   // ---- addons --------------------------------------------------------------
 

@@ -135,7 +135,7 @@ object Sysroot:
     if !needed || onPath then None
     else
       println("no ld.lld on PATH -- fetching one")
-      SysrootBuild.hostLld(host).map(_.toString)
+      LlvmMingw.hostLld(host).map(_.toString)
 
   // ---- addons: static C libraries ------------------------------------------
 
@@ -225,7 +225,7 @@ object Sysroot:
         for t <- ts; l <- withDeps(libs, t) if addonSupports(l, t) do SysrootBuild.buildAddon(l, t, force)
       case List("lld") =>
         val host = Packaging.detectHost()
-        SysrootBuild.hostLld(host) match
+        LlvmMingw.hostLld(host) match
           case Some(p) => println(p)
           case None => die(s"sysroot lld: no prebuilt lld for ${host.triple}, install lld with your package manager")
       case List("list") =>

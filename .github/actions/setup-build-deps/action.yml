@@ -14,7 +14,7 @@ runs:
         distribution: 'temurin'
 
     - name: Set up coursier
-      uses: coursier/setup-action@v1
+      uses: coursier/setup-action@v3
       with:
         apps: ''
 
@@ -63,8 +63,11 @@ runs:
     # Same LLVM as the arm64 Macs get from Homebrew; bump the pin with the formula.
     - name: Install LLVM from conda-forge (macOS x86_64)
       if: runner.os == 'macOS' && runner.arch == 'X64'
-      uses: mamba-org/setup-micromamba@v2
+      uses: mamba-org/setup-micromamba@v3
       with:
+        # A direct URL: v3's version lookup HEAD-checks GitHub assets and failed on CI
+        # ("Could not find a micromamba binary for release 2.10.0-1 on platform osx-64").
+        micromamba-url: https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-1/micromamba-osx-64
         environment-name: llvm
         create-args: llvmdev=23.1.7
         cache-environment: true

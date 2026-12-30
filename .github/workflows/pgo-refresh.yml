@@ -39,7 +39,7 @@ jobs:
       # the base build must not use the profiles that are being replaced
       SCALINO_PGO: '0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
@@ -80,7 +80,7 @@ jobs:
         if: always()
         run: tail -n 15 .build-work/pgo-${{ matrix.name }}/*.log || true
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pgo-${{ matrix.name }}
           path: pgo/${{ matrix.name }}.*.gz
@@ -94,11 +94,11 @@ jobs:
       # Full history: from a depth-1 checkout the push of the new branch sends the
       # tip commit as a root, and GitHub then rejects it for "creating"
       # .github/workflows/* without the `workflows` permission the token lacks.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: pgo-*
           path: pgo-new
@@ -106,7 +106,7 @@ jobs:
       - name: Collect
         run: cp pgo-new/*/*.gz pgo/ && rm -rf pgo-new && ls -l pgo
 
-      - uses: peter-evans/create-pull-request@v7
+      - uses: peter-evans/create-pull-request@v8
         with:
           branch: pgo-refresh
           commit-message: 'pgo: refresh the profiles'

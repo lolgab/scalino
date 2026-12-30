@@ -44,7 +44,7 @@ jobs:
       - name: Install makepkg's tools and clang
         run: pacman -Syu --noconfirm base-devel git clang
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # makepkg refuses to run as root
       - name: .SRCINFO is what makepkg prints, and the package builds
@@ -64,7 +64,7 @@ jobs:
     name: Docker image
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build the image from the latest release's .deb
         env:
@@ -89,7 +89,7 @@ jobs:
     name: Scoop manifest
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Scoop, then scalino from the manifest
         shell: pwsh
@@ -106,7 +106,7 @@ jobs:
     name: winget manifest
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Validate the manifest
         shell: pwsh
@@ -147,7 +147,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: bash tests/install-sh-test.sh
 
   setup-action:
@@ -158,7 +158,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./setup-scalino
 
@@ -172,3 +172,45 @@ jobs:
           mkdir hello && cd hello
           echo '@main def hello() = println("hello from the action")' > Hello.scala
           scalino run Hello.scala | grep -q "hello from the action"
+
+      # The release bundles what Hello needs, so nothing above lands in the cache paths and
+      # actions/cache would save nothing. A dependency gives it something to save.
+      - name: A dependency, for the cache
+        shell: bash
+        run: |
+          mkdir dep && cd dep
+          printf '%s\n' '//> using dep com.lihaoyi::sourcecode::0.4.2' \
+            '@main def dep() = println(s"line ${sourcecode.Line()}")' > Dep.scala
+          scalino run Dep.scala | grep -q "line 2"
+
+  # The cache the job above saved (or found) is restored here under the same key: actions/cache's save
+  # and restore keep working on each OS.
+  setup-action-cache:
+    name: setup-scalino cache (${{ matrix.os }})
+    needs: setup-action
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./setup-scalino
+        id: setup
+
+      - name: The cache was restored
+        shell: bash
+        run: |
+          echo "cache-hit: '${{ steps.setup.outputs.cache-hit }}'"
+          [[ "${{ steps.setup.outputs.cache-hit }}" == true ]] || { echo "expected the cache setup-action saved"; exit 1; }
+
+      - name: The dependency, from the cache
+        shell: bash
+        env:
+          COURSIER_MODE: offline
+        run: |
+          mkdir dep && cd dep
+          printf '%s\n' '//> using dep com.lihaoyi::sourcecode::0.4.2' \
+            '@main def dep() = println(s"line ${sourcecode.Line()}")' > Dep.scala
+          scalino run Dep.scala | grep -q "line 2"

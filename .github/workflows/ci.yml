@@ -80,7 +80,7 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # core's output (ci-state.sh's tarball) depends only on what build/all.sh's core stage reads, so a change
       # to none of it (the CLI, the tests, a workflow, the README, the LSP...) reuses the tarball instead of
@@ -100,7 +100,7 @@ jobs:
 
       - name: Restore core's build state
         id: core-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/state.tgz
           key: scalino-core-state-v2-${{ matrix.target }}-${{ steps.week.outputs.week }}-${{ hashFiles('build/**', '!build/03*', '!build/04d-*', '!build/07-*', '!build/08*', '!build/lsp-*', '!build/buildinfo-lib.sh', '!build/bootstrap-lib.sh', '!build/13-*', 'patches/**', 'versions.env', 'src/**', 'tools/**', '.github/actions/setup-build-deps/**') }}
@@ -117,7 +117,7 @@ jobs:
       - name: Cache patched scala-native libs
         id: sn-cache
         if: steps.core-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.ivy2/local/org.scala-native
           key: scalino-sn-published-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('patches/scala-native-*.patch', 'versions.env', 'build/01a-publish-scala-native.sh') }}
@@ -130,7 +130,7 @@ jobs:
       # what the build publishes, and the step above caches the part of it worth keeping.
       - name: Cache sbt and coursier downloads
         if: steps.core-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/coursier
@@ -161,12 +161,12 @@ jobs:
 
       - name: Cache core's build state
         if: steps.core-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/state.tgz
           key: ${{ steps.core-cache.outputs.cache-primary-key }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: state-${{ matrix.target }}
           path: ${{ runner.temp }}/state.tgz
@@ -199,13 +199,13 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
       - uses: ./.github/actions/memory-watchdog
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: state-${{ matrix.target }}
           path: ${{ runner.temp }}
@@ -215,7 +215,7 @@ jobs:
         run: ./build/ci-state.sh restore "$RUNNER_TEMP/state.tgz"
 
       - name: Cache the bootstrap scalino-dotc
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .build-work/bootstrap
           key: scalino-bootstrap-${{ env.SCALINO_BOOTSTRAP_VERSION }}-${{ matrix.target }}
@@ -242,7 +242,7 @@ jobs:
           { echo "${PWD#/}/$cp_file"; tr ':' '\n' < "$cp_file" | sed 's|^/||'; } > "$RUNNER_TEMP/lsp-nir.list"
           tar -C / -czf "$RUNNER_TEMP/lsp-nir.tgz" -T "$RUNNER_TEMP/lsp-nir.list"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.target == 'linux-x86_64'
         with:
           name: lsp-nir
@@ -256,7 +256,7 @@ jobs:
         shell: bash
         run: tar -C dist -czf "$RUNNER_TEMP/scalino-lsp.tgz" scalino-lsp
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lsp-${{ matrix.target }}
           path: ${{ runner.temp }}/scalino-lsp.tgz
@@ -292,13 +292,13 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
       - uses: ./.github/actions/memory-watchdog
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: state-${{ matrix.target }}
           path: ${{ runner.temp }}
@@ -308,7 +308,7 @@ jobs:
         run: ./build/ci-state.sh restore "$RUNNER_TEMP/state.tgz"
 
       - name: Cache the bootstrap scalino-dotc
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .build-work/bootstrap
           key: scalino-bootstrap-${{ env.SCALINO_BOOTSTRAP_VERSION }}-${{ matrix.target }}
@@ -329,7 +329,7 @@ jobs:
         shell: bash
         run: tar -C dist -czf "$RUNNER_TEMP/dist.tgz" .
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.target }}
           path: ${{ runner.temp }}/dist.tgz
@@ -352,7 +352,7 @@ jobs:
             tar -C "dist-cross/$arch-pc-windows-gnu" -czf "$RUNNER_TEMP/windows-$arch.tgz" .
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.target == 'linux-x86_64'
         with:
           name: windows-dist
@@ -383,11 +383,11 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.smoke) }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-${{ matrix.target }}
           path: ${{ runner.temp }}
@@ -514,7 +514,7 @@ jobs:
           ( cd "$workdir" && "$pkg/scalino" run Hello.scala )
 
       # Scala.js's WebAssembly (tests/js/run.sh) needs Node.js 24: the runners' own node is 20
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: matrix.test == 'js'
         with:
           node-version: 24
@@ -670,10 +670,10 @@ jobs:
       # release, not by it).
       - name: Cache cross-compilation sysroots
         if: matrix.test == 'cross'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/scalino/sysroots
-          key: scalino-sysroots-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala') }}
+          key: scalino-sysroots-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala', 'cli/LlvmMingw.scala') }}
 
       - name: Cross-build -- every target from Linux
         if: matrix.test == 'cross'
@@ -688,14 +688,12 @@ jobs:
           command -v ld.lld  # needed for the macOS and Windows targets
           ./dist/scalino sysroot build "${triples[@]}"
           rm -rf cross-out
-          # The Windows sysroot's libc++ needs clang >= 21; the toolchain
-          # build above pins LLVM 20, so install a newer clang just for this.
-          wget -O /tmp/llvm22.sh https://apt.llvm.org/llvm.sh
-          sudo bash /tmp/llvm22.sh 22
+          # The Windows sysroot's libc++ needs clang >= 21 and the PATH has LLVM 20 (setup-build-deps): scalino
+          # compiles the Windows targets with llvm-mingw's clang, the others with the PATH one.
           ./dist/scalino package examples/Hello.scala --native-mode release-fast \
-            --native-clang /usr/lib/llvm-22/bin/clang --native-clangpp /usr/lib/llvm-22/bin/clang++ \
             --native-target-triple "$(IFS=,; echo "${triples[*]}")" \
-            -o cross-out/hello
+            -o cross-out/hello | tee cross-out-hello.log
+          grep -q "compiling with llvm-mingw's clang" cross-out-hello.log || { echo "expected llvm-mingw's clang for the Windows targets"; exit 1; }
           ls -l cross-out
           check() { # <file> <pattern in `file` output>
             f="cross-out/$1"
@@ -729,12 +727,10 @@ jobs:
           check zip-aarch64-unknown-linux-musl 'ELF 64-bit.*aarch64'
           check zip-aarch64-unknown-linux-gnu  'ELF 64-bit.*aarch64'
           # Programs that reach what Hello does not: the commix GC (macOS sys/posix_sem.h), windowslib's time.c
-          # (UCRT headers; both Windows targets need the clang 22 of Hello above) and a connect() whose peer writes at once (javalib's poll handling).
+          # (UCRT headers) and a connect() whose peer writes at once (javalib's poll handling).
           all_triples="$(IFS=,; echo "${triples[*]}")"
-          ./dist/scalino package tests/cross/Commix.scala --native-mode release-fast \
-            --native-clang /usr/lib/llvm-22/bin/clang --native-clangpp /usr/lib/llvm-22/bin/clang++ --native-target-triple "$all_triples" -o cross-out/commix
-          ./dist/scalino package tests/cross/Time.scala --native-mode release-fast \
-            --native-clang /usr/lib/llvm-22/bin/clang --native-clangpp /usr/lib/llvm-22/bin/clang++ --native-target-triple "$all_triples" -o cross-out/time
+          ./dist/scalino package tests/cross/Commix.scala --native-mode release-fast --native-target-triple "$all_triples" -o cross-out/commix
+          ./dist/scalino package tests/cross/Time.scala --native-mode release-fast --native-target-triple "$all_triples" -o cross-out/time
           ./dist/scalino package tests/cross/Connect.scala --native-mode release-fast \
             --native-target-triple x86_64-unknown-linux-musl,x86_64-unknown-linux-gnu -o cross-out/connect
           check commix-aarch64-apple-darwin 'Mach-O 64-bit.*arm64'
@@ -771,14 +767,14 @@ jobs:
       # host: every one links, the Linux ones run under QEMU, the Android ones in Termux's Docker image.
       - name: Set up QEMU (new targets)
         if: matrix.test == 'targets'
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Cache cross-compilation sysroots (new targets)
         if: matrix.test == 'targets'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/scalino/sysroots
-          key: scalino-sysroots-targets-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala') }}
+          key: scalino-sysroots-targets-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala', 'cli/LlvmMingw.scala') }}
 
       - name: New targets -- link each from Linux, run the Linux and Android ones
         if: matrix.test == 'targets'
@@ -798,11 +794,11 @@ jobs:
       matrix:
         os: [freebsd, netbsd, openbsd]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-linux-x86_64
           path: ${{ runner.temp }}
@@ -848,11 +844,11 @@ jobs:
     needs: dotc
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-macos-arm64
           path: ${{ runner.temp }}
@@ -882,6 +878,98 @@ jobs:
           done
           grep -q "stress ok" stress.out && grep -q "zip ok" zipRoundTrip.out
 
+  # Windows targets from a stock Mac, as a user with only Xcode has it: no setup-build-deps (it installs Homebrew's
+  # LLVM), so the clang on PATH is Xcode's, older than the Windows sysroot's libc++ supports, and there is no
+  # ld.lld. scalino compiles the Windows targets with llvm-mingw's clang and links them with its ld.lld; the Mac
+  # target of the same build keeps Xcode's clang. windows-cross-mac-run runs the executables on Windows.
+  windows-cross-mac:
+    name: windows cross-build (macos-15, Xcode's clang)
+    needs: dotc
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-macos-arm64
+          path: ${{ runner.temp }}
+
+      - name: Unpack dist
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C dist -xzf "$RUNNER_TEMP/dist.tgz"
+
+      - name: Cross-build executables and a shared library for both Windows targets
+        shell: bash
+        run: |
+          clang --version
+          [[ "$(command -v clang)" == /usr/bin/clang ]] || { echo "expected Xcode's clang first on PATH"; exit 1; }
+          if command -v ld.lld; then echo "(ld.lld is on PATH: scalino won't fetch one)"; fi
+          mkdir -p win-out
+          check() { # <file> <pattern in `file` output>
+            [[ -f "$1" ]] || { echo "missing $1"; exit 1; }
+            desc="$(file "$1")"; echo "$desc"
+            [[ "$desc" =~ $2 ]] || { echo "wrong format for $1"; exit 1; }
+          }
+          ./dist/scalino package examples/Hello.scala \
+            --native-target-triple x86_64-pc-windows-gnu,aarch64-pc-windows-gnu,aarch64-apple-darwin -o win-out/hello | tee hello.log
+          grep -q "compiling with llvm-mingw's clang" hello.log || { echo "expected llvm-mingw's clang for the Windows targets"; exit 1; }
+          check win-out/hello-x86_64-pc-windows-gnu.exe 'PE32\+.*x86-64'
+          check win-out/hello-aarch64-pc-windows-gnu.exe 'PE32\+.*Aarch64'
+          check win-out/hello-aarch64-apple-darwin 'Mach-O 64-bit.*arm64'
+          win-out/hello-aarch64-apple-darwin
+          # windowslib's time.c: C code past what Hello reaches, against the UCRT headers
+          ./dist/scalino package tests/cross/Time.scala --native-target-triple x86_64-pc-windows-gnu,aarch64-pc-windows-gnu -o win-out/time
+          check win-out/time-x86_64-pc-windows-gnu.exe 'PE32\+.*x86-64'
+          check win-out/time-aarch64-pc-windows-gnu.exe 'PE32\+.*Aarch64'
+          # A shared library. Library targets don't link on Windows yet (DllMain calls a ScalaNativeInit that is
+          # never generated), which is fixed separately: until then a link failing for that reason only passes, once
+          # every object compiled (eh.cpp is the file an old clang can't compile).
+          for t in x86_64-pc-windows-gnu aarch64-pc-windows-gnu; do
+            if ./dist/scalino package tests/cross/WindowsLib.scala --native-target dynamic --native-target-triple "$t" \
+                -o "win-out/windowslib-$t.dll" > "lib-$t.log" 2>&1; then
+              cat "lib-$t.log"
+              check "$(find win-out .scalino-build -name '*.dll' -path "*$t*" | head -1)" 'PE32\+.*DLL'
+            else
+              grep -q "undefined symbol: ScalaNativeInit" "lib-$t.log" || { cat "lib-$t.log"; exit 1; }
+              obj=".scalino-build/WindowsLib/link/$t/native/dependencies/nativelib_native0.5_3-0/scala-native/eh.cpp.o"
+              [[ -f "$obj" ]] || { cat "lib-$t.log"; echo "missing $obj"; exit 1; }
+              echo "$t: library objects compiled, the link stops at the known missing ScalaNativeInit"
+            fi
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-cross-mac
+          path: win-out/*.exe
+          retention-days: 1
+          if-no-files-found: error
+
+  windows-cross-mac-run:
+    name: windows cross-build run (${{ matrix.os }})
+    needs: windows-cross-mac
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, arch: x86_64 }
+          - { os: windows-11-arm, arch: aarch64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-cross-mac
+          path: win-out
+
+      - name: Run the executables built on the Mac
+        shell: bash
+        run: |
+          out="$(win-out/hello-${{ matrix.arch }}-pc-windows-gnu.exe)"; echo "$out"
+          [[ "$out" == *"hello from scalino"* ]] || { echo "unexpected output from hello"; exit 1; }
+          out="$(win-out/time-${{ matrix.arch }}-pc-windows-gnu.exe)"; echo "$out"
+          [[ "$out" == *"time ok"* ]] || { echo "unexpected output from time"; exit 1; }
+
   # Cosmopolitan libc: one APE per program (x86_64 + aarch64, every OS), built once on Linux...
   cosmo:
     name: cosmo + universal2 (build)
@@ -891,11 +979,11 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-linux-x86_64
           path: ${{ runner.temp }}
@@ -910,7 +998,7 @@ jobs:
         shell: bash
         run: RUN=0 tests/cosmo/run.sh dist/scalino cosmo-out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cosmo-binaries
           path: cosmo-out
@@ -921,7 +1009,7 @@ jobs:
         shell: bash
         run: RUN=0 tests/universal2/run.sh dist/scalino universal2-out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: universal2-binaries
           path: universal2-out
@@ -939,9 +1027,9 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest, windows-11-arm]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: cosmo-binaries
           path: cosmo-out
@@ -972,9 +1060,9 @@ jobs:
       matrix:
         os: [macos-15, macos-15-intel]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: universal2-binaries
           path: universal2-out
@@ -997,11 +1085,11 @@ jobs:
           - {target: linux-x86_64, os: ubuntu-24.04}
           - {target: macos-arm64, os: macos-15}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: cachix/install-nix-action@v30
+      - uses: cachix/install-nix-action@v32
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-${{ matrix.target }}
           path: ${{ runner.temp }}
@@ -1027,23 +1115,23 @@ jobs:
       SCALINO_JVM_LINK: '1'
       SCALINO_LINK_LTO: none
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
       - uses: ./.github/actions/memory-watchdog
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: state-linux-x86_64
           path: ${{ runner.temp }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-linux-x86_64
           path: ${{ runner.temp }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: lsp-nir
           path: ${{ runner.temp }}
@@ -1069,7 +1157,7 @@ jobs:
             tar -C "lsp-win-$arch" -czf "$RUNNER_TEMP/windows-lsp-$arch.tgz" .
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-lsp
           path: |
@@ -1092,9 +1180,9 @@ jobs:
           - {arch: x86_64, os: windows-latest}
           - {arch: aarch64, os: windows-11-arm}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: windows-*
           path: ${{ runner.temp }}/win
@@ -1112,10 +1200,10 @@ jobs:
           echo "_NT_SYMBOL_PATH=$RUNNER_TEMP\\scalino" >> "$GITHUB_ENV"
 
       - name: Cache sysroots and the C toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~\AppData\Local\scalino\sysroots
-          key: scalino-windows-sysroots-${{ matrix.arch }}-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala') }}
+          key: scalino-windows-sysroots-${{ matrix.arch }}-${{ hashFiles('versions.env', 'cli/SysrootBuild.scala', 'cli/LlvmMingw.scala') }}
 
       - name: Smoke test -- version
         shell: bash
@@ -1185,7 +1273,7 @@ jobs:
           python build/lsp-trace-drive.py "$PWD/build/lsp-trace-fixture" "$(command -v scalino-lsp)" -stdio
 
       # Scala.js's WebAssembly (tests/js/run.sh) needs Node.js 24: the runners' own node is 20
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: ${{ !cancelled() }}
         with:
           node-version: 24
@@ -1225,16 +1313,16 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-build-deps
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist-${{ matrix.target }}
           path: ${{ runner.temp }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: lsp-${{ matrix.target }}
           path: ${{ runner.temp }}

@@ -33,7 +33,7 @@ jobs:
   image:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download the release's .deb files
         env:
@@ -43,9 +43,9 @@ jobs:
           gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" --pattern '*.deb' --dir debs
           ls -l debs
 
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

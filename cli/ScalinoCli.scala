@@ -1902,14 +1902,15 @@ object ScalinoCli:
       val linkCp = s"$probeClasses$CP_SEP$userClassesDir$CP_SEP${cc.nativelibsCp}$CP_SEP$testClasspath"
       val n = nativeOpts
       val probeOpts = NativeOpts(clang = n.clang, clangpp = n.clangpp)
-      val (clang, clangpp) = hostClangs(probeOpts)
+      val perTargetClangs = if n.targetTriples.size == 1 then targetClangs(n) else Map.empty
+      val (clang, clangpp) = hostClangs(n, perTargetClangs)
       // `test --native-target-triple`: the probe is linked like the tests, against the triple's sysroot and
       // static C libraries. It has the project's classes on its class path, so it links what they link, and
       // the machine may have none of it (a clean Ubuntu has no libcrypto to link, the sysroot does).
       val (probeTriple, hostFlags) = n.targetTriples match
         case List(t) =>
           (Some(t),
-            List("--target-triple", t) ++
+            List("--target-triple", t) ++ targetClangFlags(perTargetClangs) ++
               n.sysroots.flatMap(v => List("--sysroot", v)) ++
               n.libAddons.flatMap(v => List("--lib-addon", v)) ++
               n.ldPath.toList.flatMap(v => List("--ld-path", v)))
@@ -3057,12 +3058,26 @@ object ScalinoCli:
 
   /** clang and clang++ for a build. On Windows nothing is assumed installed (the C toolchain there is MSVC's, or
    *  older than the mingw libc++ needs), so unless the build names its own, llvm-mingw's is fetched on first
-   *  use (`SysrootBuild.windowsHostToolchain`). */
-  def hostClangs(n: NativeOpts): (String, String) =
+   *  use (`LlvmMingw.windowsHostToolchain`). Elsewhere it is the one on PATH; with none there, a build whose
+   *  targets all compile with llvm-mingw's (`targetClangs`) uses that. */
+  def hostClangs(n: NativeOpts, perTarget: Map[String, (String, String)] = Map.empty): (String, String) =
     if isWindows && n.clang.isEmpty && n.clangpp.isEmpty then
-      val tc = SysrootBuild.windowsHostToolchain(Packaging.detectHost())
+      val tc = LlvmMingw.windowsHostToolchain(Packaging.detectHost())
       (tc.clang.toString, tc.clangpp.toString)
-    else (n.clang.getOrElse(findOnPath("clang")), n.clangpp.getOrElse(findOnPath("clang++")))
+    else
+      val fallback = perTarget.values.headOption.filter(_ => n.targetTriples.flatMap(Sysroot.parts).forall(perTarget.contains))
+      (n.clang.orElse(findOnPathOpt("clang")).orElse(fallback.map(_._1)).getOrElse(fail("'clang' not found on PATH")),
+        n.clangpp.orElse(findOnPathOpt("clang++")).orElse(fallback.map(_._2)).getOrElse(fail("'clang++' not found on PATH")))
+
+  /** The clang and clang++ of the Windows targets that don't compile with the PATH's (`LlvmMingw.windowsClangs`), when
+   *  the build names no clang of its own (`--native-clang`, `--native-clangpp` or their directives). */
+  def targetClangs(n: NativeOpts): Map[String, (String, String)] =
+    if n.clang.nonEmpty || n.clangpp.nonEmpty || isWindows then Map.empty
+    else LlvmMingw.windowsClangs(n.sysroots, findOnPathOpt("clang"))
+
+  /** scalino-linkdriver's flags for `targetClangs`. */
+  def targetClangFlags(perTarget: Map[String, (String, String)]): List[String] =
+    perTarget.toList.sortBy(_._1).flatMap { case (t, (c, cpp)) => List("--target-clang", s"$t=$c", "--target-clangpp", s"$t=$cpp") }
 
   /** A build on a Windows host with no `--native-target-triple` is a cross build to the host's own
    *  `<arch>-pc-windows-gnu`, so it uses the same sysroot, lld and flags as one from another OS, and the
@@ -3148,10 +3163,11 @@ object ScalinoCli:
       else filteredLinkClasses(compiledDir, Paths.get(".scalino-build").resolve(mainClasses.head).resolve("link-classes"), excludeFromLink)
 
     val linkCp = (linkClasses.toString :: linkOnlyClasspath ::: List(cc.nativelibsCp, extraClasspath)).filter(_.nonEmpty).mkString(CP_SEP)
-    val (clang, clangpp) = hostClangs(nativeOpts)
+    val perTargetClangs = targetClangs(nativeOpts)
+    val (clang, clangpp) = hostClangs(nativeOpts, perTargetClangs)
     val (hostTriple, hostFlags) = windowsHostLink(nativeOpts, linkCp)
 
-    val nativeFlags = hostFlags ++
+    val nativeFlags = hostFlags ++ targetClangFlags(perTargetClangs) ++
       nativeOpts.mode.toList.flatMap(v => List("--mode", v)) ++
       nativeOpts.gc.toList.flatMap(v => List("--gc", v)) ++
       nativeOpts.lto.toList.flatMap(v => List("--lto", v)) ++
