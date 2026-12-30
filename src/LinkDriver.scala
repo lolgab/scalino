@@ -268,6 +268,11 @@ object LinkDriver:
           .withMultithreading(if opts.multithreading then Some(true) else None)
           .withGCStwSweep(opts.gcStwSweep)
           .withSanitizer(sanitizer)
+          // Files and FileSystems open jar: URIs and .jar/.zip paths, as on the JVM.
+          // Scala Native ships the provider but loads it only when asked to.
+          .withServiceProviders(
+            Map("java.nio.file.spi.FileSystemProvider" -> Seq("scala.scalanative.nio.fs.zip.ZipFileSystemProvider"))
+          )
           // Opt-in (`--debug-info`): off by default.
           // The compiler records source paths relative to its working directory, the
           // project's, which is this one: the debug info then names the files there.
