@@ -50,6 +50,8 @@ if output="$("$scalino" run "$out/one" 2>&1)"; then fail "run of a library succe
 if [[ $os == windows ]]; then
   tools="$(ls -d "$(cygpath -u "$LOCALAPPDATA")"/scalino/sysroots/tools/llvm-mingw-*/bin | head -1)"
   cc="$tools/clang.exe"
+  # scalino unpacks only what a build runs from llvm-mingw, so llvm-readobj comes from the host's LLVM
+  readobj="$(command -v llvm-readobj || ls "/c/Program Files/LLVM/bin/llvm-readobj.exe" 2>/dev/null || echo "$tools/llvm-readobj")"
 else
   cc="$(command -v cc || command -v clang)"
 fi
@@ -58,7 +60,7 @@ exports() {
   case $os in
     macos) nm -gU "$1" | awk '{print $3}' | sed 's/^_//' ;;
     linux) nm -D --defined-only "$1" | awk '{print $3}' ;;
-    windows) "$tools/llvm-readobj" --coff-exports "$1" | sed -n 's/^ *Name: //p' ;;
+    windows) "$readobj" --coff-exports "$1" | sed -n 's/^ *Name: //p' ;;
   esac | sort | tr '\n' ' '
 }
 expected="ScalaNativeInit sl_check sl_collect sl_name sl_work "
@@ -70,7 +72,7 @@ done
 case $os in
   macos) otool -l "$two" | grep -q /scalino-shared-library-test || fail "the nativeLinking rpath is not in $two" ;;
   linux) readelf -d "$two" | grep -q /scalino-shared-library-test || fail "the nativeLinking rpath is not in $two" ;;
-  windows) "$tools/llvm-readobj" --file-headers "$two" | grep -q 'ImageBase: 0x7FF650000000' || fail "the nativeLinking option did not reach $two" ;;
+  windows) "$readobj" --file-headers "$two" | grep -q 'ImageBase: 0x7FF650000000' || fail "the nativeLinking option did not reach $two" ;;
 esac
 if [[ $os != windows ]] && nm "$one" | grep -q SafepointTrapHandler; then
   fail "$one handles GC safepoint traps: a library should poll"
