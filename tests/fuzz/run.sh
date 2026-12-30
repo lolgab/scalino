@@ -9,7 +9,8 @@
 #  - a correct target that allocates on every input runs for 15s without a false crash, with its
 #    memory flat (GC and libFuzzer in one process, input after input), and its corpus and coverage grow
 #  - AddressSanitizer by default: a stackalloc overflow behind a 4-byte magic tag is found, reported
-#    with Scala names; --minimize shrinks the crashing input to the smallest one that still overflows
+#    with Scala names; --minimize shrinks the crashing input to the smallest one that still overflows,
+#    and on an input that is already the smallest it keeps that one
 #  - `--sanitize none` builds without it, and the hints say so
 #  - `fuzz` refuses Scala.js and -w
 # Linux needs clang's compiler-rt (libclang-rt-<N>-dev on Debian/Ubuntu: libFuzzer and the sanitizers).
@@ -184,6 +185,11 @@ size="$(wc -c < "$small" | tr -d ' ')"
 (( size <= 22 )) || fail "--minimize left $size bytes (22 is the smallest that overflows): $out"
 [[ "$(ls fuzz/artifacts/HeaderFuzz | grep -c minimized-from)" == 1 ]] || fail "--minimize should keep only the smallest: $(ls fuzz/artifacts/HeaderFuzz)"
 echo "OK: AddressSanitizer report, minimized $(wc -c < "$crash" | tr -d ' ') -> $size bytes"
+# a crash fuzzing found can already be the smallest (CI found a 22-byte one): nothing to shrink is no error
+run fuzz -q HeaderFuzz --minimize "$small" --time 10s ${nodebug[@]+"${nodebug[@]}"}
+[[ $code == 0 ]] || fail "--minimize of the smallest input exited $code: $out"
+expect "$out" "already the smallest"
+rm -f fuzz/artifacts/HeaderFuzz/minimized-from-minimized-from-*
 
 # ---- --sanitize none ---------------------------------------------------------------------------
 rm -rf fuzz/artifacts/TlvFuzz

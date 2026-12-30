@@ -219,6 +219,12 @@ object Fuzz:
           steps.foreach(Files.deleteIfExists(_))
           System.err.println(Color.action(s"Smallest crashing input: $p (${Files.size(p)} bytes, from ${Files.size(inputs.head)})"))
           0
+        case Nil if exit == 0 && crashesOn(binPath, o.progArgs, inputs.head, env) =>
+          // libFuzzer found nothing smaller that crashes: the input is already the smallest
+          val p = artifacts.resolve(s"minimized-from-${inputs.head.getFileName}")
+          Files.copy(inputs.head, p, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+          System.err.println(Color.action(s"Smallest crashing input: $p (${Files.size(p)} bytes, already the smallest)"))
+          0
         case Nil =>
           System.err.println(Color.error(s"fuzz: no smaller input found"))
           if exit == 0 then 1 else exit
@@ -240,6 +246,17 @@ object Fuzz:
       if !o.quiet then System.err.println(Color.gray(s"Corpus: ${listFiles(corpus).size} inputs in $corpus"))
       // 72: stopped by Ctrl+C, which is how a run without --time ends
       if crashes.nonEmpty then 1 else if exit == 72 then 0 else exit
+
+  /** Whether the fuzz binary still fails on `input` alone, its output and crash file thrown away. */
+  private def crashesOn(bin: Path, progArgs: List[String], input: Path, env: Map[String, String]): Boolean =
+    val scratch = Files.createTempDirectory("scalino-fuzz")
+    try
+      val args = s"-artifact_prefix=$scratch/" :: progArgs ++ List(input.toString)
+      val pb = new ProcessBuilder((bin.toAbsolutePath.toString :: args).asJava)
+      pb.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD)
+      env.foreach { case (k, v) => pb.environment().put(k, v) }
+      pb.start().waitFor() != 0
+    finally deleteRecursively(scratch)
 
   private def isMac: Boolean = Option(System.getProperty("os.name")).exists(_.toLowerCase.contains("mac"))
 

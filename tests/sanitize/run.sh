@@ -171,11 +171,14 @@ import java.util.concurrent.CountDownLatch
 
 class CounterSuite extends munit.FunSuite:
   test("two threads bump one counter") {
-    val c = new Counter
-    val ready = new CountDownLatch(2)
-    val ts = (1 to 2).map(_ => new Thread(() => { ready.countDown(); ready.await(); for _ <- 1 to 100000 do c.bump() }))
-    ts.foreach(_.start()); ts.foreach(_.join())
-    assert(c.n > 0)
+    // a fresh counter each round: a lock the runtime takes between the two threads' bumps (a thread
+    // ending first, a collection) orders them, and then TSan sees no race in that round
+    for _ <- 1 to 20 do
+      val c = new Counter
+      val ready = new CountDownLatch(2)
+      val ts = (1 to 2).map(_ => new Thread(() => { ready.countDown(); ready.await(); for _ <- 1 to 100000 do c.bump() }))
+      ts.foreach(_.start()); ts.foreach(_.join())
+      assert(c.n > 0)
   }
 SCALA
 run test -q --sanitize thread $nodebug
