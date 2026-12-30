@@ -86,8 +86,12 @@ if [[ "$(cat "$SBT_CACHE.nscplugin" 2>/dev/null)" != "$plugin_sources" ]]; then
   rm -rf "$SBT_CACHE"
   CLEAN="clean; "
 fi
+#
+# No scaladoc jar for the tools: Scaladoc for Scala 3.10.1 fails to read their TASTy ("illegal
+# modifier tag"), upstream main as well, and nothing here uses the docs.
+NO_TOOLS_DOC='set LocalProject("tools3") / Compile / packageDoc / publishArtifact := false; set LocalProject("toolsJVM3") / Compile / packageDoc / publishArtifact := false; '
 env -u GITHUB_REF_TYPE -u GITHUB_REF_NAME -u GITHUB_REF -u CI \
-  sbt --server -batch "set Global / localCacheDirectory := file(\"$SBT_CACHE\"); ++ $SCALA_VERSION; $CLEAN$(printf '%s/publishLocal; ' "${PROJECTS[@]}")"
+  sbt --server -batch "set Global / localCacheDirectory := file(\"$SBT_CACHE\"); ++ $SCALA_VERSION; $NO_TOOLS_DOC$CLEAN$(printf '%s/publishLocal; ' "${PROJECTS[@]}")"
 echo "$plugin_sources" > "$SBT_CACHE.nscplugin"
 
 _TASTY_CLASSES="$(ls -d javalib/.3/target/scala-*/classes javalib/target/out/native*/scala-*/javalib/classes 2>/dev/null | head -1 || true)"
