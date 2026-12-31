@@ -1,0 +1,312 @@
+diff --git a/javalib/src/main/scala/java/lang/reflect/Array.scala b/javalib/src/main/scala/java/lang/reflect/Array.scala
+index e192537..fbaaa2d 100644
+--- a/javalib/src/main/scala/java/lang/reflect/Array.scala
++++ b/javalib/src/main/scala/java/lang/reflect/Array.scala
+@@ -75,8 +75,8 @@ object Array {
+   }
+ 
+   def getLength(array: AnyRef): Int = array match {
+-    // yes, this is kind of stupid, but that's how it is
+-    case array: Array[_] => array.asInstanceOf[NativeArray[_]].length
++    // Every array is a NativeArray: a class test, not getClass().isArray()
++    case array: NativeArray[_] => array.length
+     case null            => throw new NullPointerException()
+     case _ => throw new IllegalArgumentException("argument type mismatch")
+   }
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/ClassReference.scala b/tools/src/main/scala/scala/scalanative/codegen/ClassReference.scala
+index 7503ccf..fa7eb83 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/ClassReference.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/ClassReference.scala
+@@ -70,6 +70,23 @@ private[scalanative] object ClassReference {
+     internalSwitch("scalanative.internal.tinyObjectHeaders") &&
+       !sys.env.get("SCALANATIVE_TINY_HEADERS").contains("0")
+ 
++  /** scalino: the RTTI of every class is in the class base, not only that of
++   *  the statically allocated ones. Release modes only: a change to any class
++   *  moves the others, which drops the lower cache of the development loop.
++   *  Not with full LTO, which merges the module of the class base, a single
++   *  large constant, with the code (slow SimplifyCFG). SCALANATIVE_CLASS_BASE_ALL=0
++   *  turns it off.
++   */
++  def allClassesInBase(config: build.NativeConfig): Boolean =
++    config.mode != build.Mode.Debug && config.lto != build.LTO.full &&
++      !sys.env.get("SCALANATIVE_CLASS_BASE_ALL").contains("0")
++
++  /** The position of the class base and of the RTTI it holds: a module of
++   *  their own (CodeGen partitions by source directory), away from the code.
++   */
++  val BasePosition: nir.SourcePosition =
++    nir.SourcePosition(nir.SourceFile.Relative("scalanative-class-base/base"), 0, 0)
++
+   /** Mask of the class reference in a tiny header */
+   final val TinyClassRefMask = ~7
+ 
+@@ -160,7 +177,15 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
+       val lambdaSingletons = meta.classes
+         .filter(cls => cls.allocated && cls.isCapturelessLambda)
+         .sortBy(_.name.mangle)
+-      wellKnown ++ boxes ++ constantModules ++ (lambdas ++ lambdaSingletons).distinct
++      val listed =
++        wellKnown ++ boxes ++ constantModules ++ (lambdas ++ lambdaSingletons).distinct
++      // scalino: every other class too in release modes, so that the class of
++      // an object is tested against a constant (Lower.genIsExactClass)
++      if (!ClassReference.allClassesInBase(meta.config)) listed
++      else {
++        val in = listed.toSet
++        listed ++ meta.classes.filterNot(in).sortBy(_.name.mangle)
++      }
+     }
+ 
+   lazy val layout: nir.Type.StructValue =
+@@ -201,7 +226,7 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
+     meta.globalSections.define(
+       GlobalSections.ClassInfo,
+       nir.Defn.Var(nir.Attrs.None, ClassReference.BaseName, layout, value)(
+-        nir.SourcePosition.NoPosition
++        ClassReference.BasePosition
+       )
+     )
+ }
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/Generate.scala b/tools/src/main/scala/scala/scalanative/codegen/Generate.scala
+index 40834fd..bf0d406 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/Generate.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Generate.scala
+@@ -95,7 +95,7 @@ private[codegen] object Generate {
+           // The class base holds the value. This name becomes an alias, see
+           // AbstractCodeGen.genGlobalDefn
+           buf += nir.Defn.Var(nir.Attrs.None, rtti.name, rtti.struct, nir.Val.Zero(rtti.struct))(
+-            nir.SourcePosition.NoPosition
++            ClassReference.BasePosition
+           )
+         else
+           buf += meta.globalSections.define(
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+index 5e9ee85..604d186 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
+@@ -252,6 +252,7 @@ private[scalanative] object Lower {
+         smiBoxRttiConst,
+         ptrTagBoxRttiConst,
+         ptrTagRefKinds,
++        taggedClasses.map(_.name),
+         writeBarriers,
+         shouldCarrierCompensateBlockingExtern.value,
+         classRttiType,
+@@ -1470,6 +1471,43 @@ private[scalanative] object Lower {
+         ptrTagRefKinds.toSeq.flatMap { case (name, kind) => ClassRef.unapply(name).map(cls => kind -> rtti(cls).const) })
+         .sortBy(_._1)
+ 
++    /** The classes whose instances can be tagged references: the SMI box
++     *  types, Ptr and the PtrTag reference classes. Part of `implGlobals`.
++     */
++    private val taggedClasses: Seq[Class] =
++      if (platform.is32Bit) Nil
++      else
++        (Seq(
++          "java.lang.Boolean",
++          "java.lang.Byte",
++          "java.lang.Short",
++          "java.lang.Character",
++          "java.lang.Integer",
++          "java.lang.Float",
++          "java.lang.Long",
++          "scala.scalanative.unsigned.UByte",
++          "scala.scalanative.unsigned.UShort",
++          "scala.scalanative.unsigned.UInt",
++          "scala.scalanative.unsafe.Ptr"
++        ).map(nir.Global.Top(_)) ++ metaRaw.ptrTagRefKinds.keys.map(_.name).toSeq.sortBy(_.id))
++          .flatMap(knowledge.cls)
++
++    /** Whether a value of static type `ty` can be a tagged reference. */
++    private def mayBeTagged(ty: nir.Type): Boolean =
++      taggedClasses.nonEmpty && (ty match {
++        case ScopeRef(scope) => knowledge.mayBeTagged(scope, taggedClasses)
++        case _               => true
++      })
++
++    /** `typeptrOf` for a value of static type `ty`: only the header load if
++     *  the type rules out a tagged reference.
++     */
++    private def typeptrOf(buf: nir.InstructionBuilder, obj: nir.Val, ty: nir.Type)(implicit
++        srcPosition: nir.SourcePosition,
++        scopeId: nir.ScopeId
++    ): nir.Val =
++      if (mayBeTagged(ty)) typeptrOf(buf, obj) else genLoadRtti(buf, obj)
++
+     /** Computes the RTTI/vtable pointer for `obj`, whether `obj` is a real
+      *  heap object or a SMI-tagged immediate (see `nir.Type.Smi`). Used
+      *  wherever code needs a value's type-info pointer for a static
+@@ -2146,7 +2184,7 @@ private[scalanative] object Lower {
+           genGuardRefNotNull(buf, args.head)
+           val obj = genVal(buf, args.head)
+           val rtti =
+-            if (args.head.ty.isInstanceOf[nir.Type.RefKind]) typeptrOf(buf, obj)
++            if (args.head.ty.isInstanceOf[nir.Type.RefKind]) typeptrOf(buf, obj, args.head.ty)
+             else genLoadRtti(buf, obj)
+           buf.let(n, nir.Op.Copy(rtti), unwind)
+ 
+@@ -2154,7 +2192,7 @@ private[scalanative] object Lower {
+           genGuardRefNotNull(buf, args.head)
+           val Seq(obj, clsRtti: nir.Val.Global) = args.map(genVal(buf, _)): @unchecked
+           val result =
+-            if (args.head.ty.isInstanceOf[nir.Type.RefKind])
++            if (args.head.ty.isInstanceOf[nir.Type.RefKind] && mayBeTagged(args.head.ty))
+               buf.let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, typeptrOf(buf, obj), clsRtti), unwind)
+             else genIsExactClass(buf, obj, clsRtti)
+           buf.let(n, nir.Op.Copy(result), unwind)
+@@ -2222,7 +2260,7 @@ private[scalanative] object Lower {
+         // one even when the call site's static receiver type is a normal
+         // class) - `typeptrOf` handles both cases, allocation-free. See
+         // `typeptrOf`.
+-        val typeptr = typeptrOf(buf, obj)
++        val typeptr = typeptrOf(buf, obj, v.ty)
+         val methptrptr = let(
+           nir.Op.Elem(
+             rtti(cls).struct,
+@@ -2241,7 +2279,7 @@ private[scalanative] object Lower {
+             .indexOf(sig)
+             .ensuring(_ >= 0, s"Not found ${sig.show} entry in ${trt.name.id} methods")
+         )
+-        val rttiPtr = typeptrOf(buf, obj)
++        val rttiPtr = typeptrOf(buf, obj, v.ty)
+ 
+         def genLoadMethod(itables: nir.Val, pos: nir.Val): nir.Val = {
+           val methodsPtr = let(nir.Op.Elem(ITable.layout, itables, Seq(pos, nir.Val.Int(ITable.MethodsIdx))), unwind)
+@@ -2431,12 +2469,42 @@ private[scalanative] object Lower {
+       // whether to branch, then casts the *original* value - identity/bit-
+       // pattern of a successful `asInstanceOf` is unaffected.
+       val obj = genVal(buf, v)
+-      ty match {
++      def test(typeptr: => nir.Val): nir.Val = ty match {
+         case nir.Type.Array(elem, _) if Sub.isStrictArrayTest(ty) && (!isCast || config.semanticsConfig.strictArrayCasts) =>
+-          genArrayIsOp(buf, nir.Type.canonicalArrayElement(elem), typeptrOf(buf, obj), isCast)
++          genArrayIsOp(buf, nir.Type.canonicalArrayElement(elem), typeptr, isCast)
++        // Tested against a constant class reference, without decoding the header
++        case ClassRef(cls) if !knowledge.hasSubclasses(cls) && !taggedClasses.contains(cls) =>
++          genIsExactClass(buf, obj, rtti(cls).const)
+         case _ =>
+-          genClassIs(buf, ty, typeptrOf(buf, obj))
++          genClassIs(buf, ty, typeptr)
+       }
++      // Whether a tagged reference can pass the test: an instance of a tagged class that is a `ty`
++      val taggedMayPass = ty match {
++        case _: nir.Type.Array => false
++        case ScopeRef(scope)   => knowledge.mayBeTagged(scope, taggedClasses)
++        case _                 => true
++      }
++      if (!mayBeTagged(v.ty)) test(genLoadRtti(buf, obj))
++      else if (!taggedMayPass) genUnlessTagged(buf, obj)(test(genLoadRtti(buf, obj)))
++      else test(typeptrOf(buf, obj))
++    }
++
++    /** `test` of a non-null `obj` that is not a tagged reference, false for a tagged one. */
++    private def genUnlessTagged(buf: nir.InstructionBuilder, obj: nir.Val)(test: => nir.Val)(implicit
++        srcPosition: nir.SourcePosition,
++        scopeId: nir.ScopeId
++    ): nir.Val = {
++      import buf._
++      val realL, resultL = fresh()
++      val asLong = conv(nir.Conv.Ptrtoint, nir.Type.Long, obj, unwind)
++      val tagBits = bin(nir.Bin.And, nir.Type.Long, asLong, nir.Val.Long(nir.Type.Smi.TagMask | nir.Type.PtrTag.Mask), unwind)
++      val isTagged = comp(nir.Comp.Ine, nir.Type.Long, tagBits, nir.Val.Long(0L), unwind)
++      branch(isTagged, nir.Next.Label(resultL, Seq(nir.Val.False)), nir.Next(realL))
++      label(realL)
++      jump(resultL, Seq(test))
++      val result = nir.Val.Local(fresh(), nir.Type.Bool)
++      label(resultL, Seq(result))
++      result
+     }
+ 
+     private def genClassIs(
+diff --git a/tools/src/main/scala/scala/scalanative/codegen/LowerKnowledge.scala b/tools/src/main/scala/scala/scalanative/codegen/LowerKnowledge.scala
+index 80de962..f410bb9 100644
+--- a/tools/src/main/scala/scala/scalanative/codegen/LowerKnowledge.scala
++++ b/tools/src/main/scala/scala/scalanative/codegen/LowerKnowledge.scala
+@@ -171,6 +171,17 @@ private[codegen] final class LowerKnowledge(meta: Metadata) {
+       answer
+     }
+ 
++  /** Whether a value of static type `scope` can be an instance of one of
++   *  `tagged`: `scope` is one of these classes or one of their supertypes.
++   */
++  def mayBeTagged(scope: ScopeInfo, tagged: Seq[Class]): Boolean = {
++    mut(scope.name)
++    tagged.exists { cls =>
++      kind(cls.name)
++      cls.is(scope)
++    }
++  }
++
+   /** Whether any class extends `cls` directly. */
+   def hasSubclasses(cls: Class): Boolean = {
+     mut(cls.name)
+diff --git a/tools/src/main/scala/scala/scalanative/interflow/Eval.scala b/tools/src/main/scala/scala/scalanative/interflow/Eval.scala
+index 23fe8ae..b894a0e 100644
+--- a/tools/src/main/scala/scala/scalanative/interflow/Eval.scala
++++ b/tools/src/main/scala/scala/scalanative/interflow/Eval.scala
+@@ -38,8 +38,18 @@ private[interflow] trait Eval { self: Interflow =>
+ 
+     pc += 1
+ 
++    // scalino: a block that ends in a throw or an unreachable is cold
++    val isCold = {
++      var end = pc
++      while (!insts(end).isInstanceOf[nir.Inst.Cf]) end += 1
++      insts(end).isInstanceOf[nir.Inst.Throw] ||
++      insts(end).isInstanceOf[nir.Inst.Unreachable]
++    }
++
+     // Implicit scopeId required for materialization of insts other than Inst.Let
+     implicit var lastScopeId = scopeMapping(nir.ScopeId.TopLevel)
++    val coldDepth = coldBlocks
++    if (isCold) coldDepth(0) += 1
+     try
+       while (true) {
+         val inst = insts(pc)
+@@ -175,7 +185,10 @@ private[interflow] trait Eval { self: Interflow =>
+             bailOut
+         }
+       }
+-    finally state.handler = nir.Next.None
++    finally {
++      state.handler = nir.Next.None
++      if (isCold) coldDepth(0) -= 1
++    }
+ 
+     unreachable
+   }
+diff --git a/tools/src/main/scala/scala/scalanative/interflow/Inline.scala b/tools/src/main/scala/scala/scalanative/interflow/Inline.scala
+index 835210a..7b619a1 100644
+--- a/tools/src/main/scala/scala/scalanative/interflow/Inline.scala
++++ b/tools/src/main/scala/scala/scalanative/interflow/Inline.scala
+@@ -105,7 +105,11 @@ private[interflow] trait Inline { self: Interflow =>
+             }
+           )
+ 
+-        val shall = if (mode != build.Mode.Debug && pgoCold && !alwaysInline) {
++        val shall = if (mode != build.Mode.Debug && inColdBlock && !alwaysInline) {
++          // scalino: a block that ends in a throw only builds the exception,
++          // what is not inlined there stays out of the caller
++          isSmall
++        } else if (mode != build.Mode.Debug && pgoCold && !alwaysInline) {
+           // never ran in the profile: only inline what is free anyway
+           val s = isSmall
+           if (Inline.pgoStats) Inline.count(if (s) "pgo-cold-small" else "pgo-cold-skipped")
+diff --git a/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala b/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala
+index 3307ccd..dc5a1ba 100644
+--- a/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala
++++ b/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala
+@@ -254,6 +254,13 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
+   private val blockFreshTl =
+     ThreadLocal.withInitial(() => List.empty[nir.Fresh])
+ 
++  /* scalino: depth of blocks being evaluated that end in a throw or an
++   * unreachable, with what is inlined into them. See Inline.shallInline.
++   */
++  private val coldBlocksTl = ThreadLocal.withInitial(() => Array(0))
++  def inColdBlock: Boolean = coldBlocksTl.get()(0) > 0
++  def coldBlocks: Array[Int] = coldBlocksTl.get()
++
+   def hasOriginal(name: nir.Global.Member): Boolean = {
+     recordAsk(name)
+     originals.contains(name) && originals(name).isInstanceOf[nir.Defn.Define]
