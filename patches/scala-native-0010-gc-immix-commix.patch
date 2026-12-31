@@ -1,5 +1,5 @@
 diff --git a/nativelib/src/main/resources/scala-native/gc/boehm/gc.c b/nativelib/src/main/resources/scala-native/gc/boehm/gc.c
-index 5638df0c0..3eeaf90b0 100644
+index 5638df0..3eeaf90 100644
 --- a/nativelib/src/main/resources/scala-native/gc/boehm/gc.c
 +++ b/nativelib/src/main/resources/scala-native/gc/boehm/gc.c
 @@ -310,6 +310,7 @@ size_t scalanative_GC_stats_collection_duration_total() {
@@ -11,7 +11,7 @@ index 5638df0c0..3eeaf90b0 100644
  void scalanative_GC_set_weak_references_collected_callback(
      WeakReferencesCollectedCallback callback) {
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/Allocator.c b/nativelib/src/main/resources/scala-native/gc/commix/Allocator.c
-index a3d9905e3..c84e44d9d 100644
+index a3d9905..c84e44d 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/Allocator.c
 +++ b/nativelib/src/main/resources/scala-native/gc/commix/Allocator.c
 @@ -228,7 +228,7 @@ static word_t *Allocator_allocClaimed(Allocator *allocator, size_t size) {
@@ -41,7 +41,7 @@ index a3d9905e3..c84e44d9d 100644
      int lostCollections = 0;
      do {
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/Allocator.h b/nativelib/src/main/resources/scala-native/gc/commix/Allocator.h
-index d228ff382..42a9744ac 100644
+index d228ff3..42a9744 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/Allocator.h
 +++ b/nativelib/src/main/resources/scala-native/gc/commix/Allocator.h
 @@ -29,6 +29,9 @@ typedef struct {
@@ -55,7 +55,7 @@ index d228ff382..42a9744ac 100644
      // Recycled blocks taken off a shared list that still have free lines.
      // Owned by this mutator until the next collection.
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/CommixGC.c b/nativelib/src/main/resources/scala-native/gc/commix/CommixGC.c
-index cc63fa488..1f68d5027 100644
+index cc63fa4..1f68d50 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/CommixGC.c
 +++ b/nativelib/src/main/resources/scala-native/gc/commix/CommixGC.c
 @@ -69,5 +69,6 @@ GC_ALLOC_INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
@@ -66,7 +66,7 @@ index cc63fa488..1f68d5027 100644
  
  #endif // defined(SCALANATIVE_GC_COMMIX)
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/Constants.h b/nativelib/src/main/resources/scala-native/gc/commix/Constants.h
-index 836b1d081..2c59f3746 100644
+index 836b1d0..2c59f37 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/Constants.h
 +++ b/nativelib/src/main/resources/scala-native/gc/commix/Constants.h
 @@ -29,7 +29,7 @@
@@ -79,7 +79,7 @@ index 836b1d081..2c59f3746 100644
  
  #ifndef LAZY_SWEEP_MIN_BATCH
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/GCThread.c b/nativelib/src/main/resources/scala-native/gc/commix/GCThread.c
-index d415fc52a..12f6c2bdf 100644
+index d415fc5..12f6c2b 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/GCThread.c
 +++ b/nativelib/src/main/resources/scala-native/gc/commix/GCThread.c
 @@ -7,6 +7,7 @@
@@ -107,7 +107,7 @@ index d415fc52a..12f6c2bdf 100644
      Heap *heap = thread->heap;
      semaphore_t start = heap->gcThreads.startMaster;
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/Heap.c b/nativelib/src/main/resources/scala-native/gc/commix/Heap.c
-index cac2a2a42..8bbe7b84e 100644
+index cac2a2a..8bbe7b8 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/Heap.c
 +++ b/nativelib/src/main/resources/scala-native/gc/commix/Heap.c
 @@ -296,6 +296,18 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
@@ -130,7 +130,7 @@ index cac2a2a42..8bbe7b84e 100644
      Synchronizer_release();
  #else
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/LargeAllocator.c b/nativelib/src/main/resources/scala-native/gc/commix/LargeAllocator.c
-index 431771a41..ffee59435 100644
+index 431771a..ffee594 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/LargeAllocator.c
 +++ b/nativelib/src/main/resources/scala-native/gc/commix/LargeAllocator.c
 @@ -262,7 +262,7 @@ word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
@@ -143,7 +143,7 @@ index 431771a41..ffee59435 100644
              return object;
          }
 diff --git a/nativelib/src/main/resources/scala-native/gc/commix/Marker.c b/nativelib/src/main/resources/scala-native/gc/commix/Marker.c
-index fd7228ce4..1a3bfdcb6 100644
+index fd7228c..1a3bfdc 100644
 --- a/nativelib/src/main/resources/scala-native/gc/commix/Marker.c
 +++ b/nativelib/src/main/resources/scala-native/gc/commix/Marker.c
 @@ -202,10 +202,51 @@ void Marker_markObject(Heap *heap, Stats *stats, GreyPacket **outHolder,
@@ -199,7 +199,7 @@ index fd7228ce4..1a3bfdcb6 100644
          ObjectMeta *fieldMeta = Bytemap_Get(heap->bytemap, field);
          if (ObjectMeta_IsAllocated(fieldMeta)) {
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Allocator.c b/nativelib/src/main/resources/scala-native/gc/immix/Allocator.c
-index 393616ed8..8e3c642ac 100644
+index 393616e..8e3c642 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Allocator.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Allocator.c
 @@ -7,6 +7,46 @@
@@ -354,7 +354,7 @@ index 393616ed8..8e3c642ac 100644
          uint64_t generation = atomic_load_explicit(&heap->collectionGeneration,
                                                     memory_order_acquire);
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Allocator.h b/nativelib/src/main/resources/scala-native/gc/immix/Allocator.h
-index 7f55ddf6b..bb0bf29bc 100644
+index 7f55ddf..bb0bf29 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Allocator.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Allocator.h
 @@ -29,6 +29,9 @@ typedef struct {
@@ -384,7 +384,7 @@ index 7f55ddf6b..bb0bf29bc 100644
                      Bytemap *bytemap, word_t *blockMetaStart,
                      word_t *heapStart);
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Block.c b/nativelib/src/main/resources/scala-native/gc/immix/Block.c
-index a35f06c80..0a2306c47 100644
+index a35f06c..0a2306c 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Block.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Block.c
 @@ -3,110 +3,127 @@
@@ -587,7 +587,7 @@ index a35f06c80..0a2306c47 100644
  
  #endif
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Block.h b/nativelib/src/main/resources/scala-native/gc/immix/Block.h
-index a2b99c218..4af78e6d4 100644
+index a2b99c2..4af78e6 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Block.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Block.h
 @@ -2,10 +2,23 @@
@@ -618,7 +618,7 @@ index a2b99c218..4af78e6d4 100644
  #endif // IMMIX_BLOCK_H
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/GCWorkers.c b/nativelib/src/main/resources/scala-native/gc/immix/GCWorkers.c
 new file mode 100644
-index 000000000..3062068c1
+index 0000000..3062068
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/GCWorkers.c
 @@ -0,0 +1,359 @@
@@ -983,7 +983,7 @@ index 000000000..3062068c1
 +#endif // SCALANATIVE_GC_IMMIX
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/GCWorkers.h b/nativelib/src/main/resources/scala-native/gc/immix/GCWorkers.h
 new file mode 100644
-index 000000000..ea048381c
+index 0000000..ea04838
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/GCWorkers.h
 @@ -0,0 +1,46 @@
@@ -1034,7 +1034,7 @@ index 000000000..ea048381c
 +
 +#endif // IMMIX_GCWORKERS_H
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Heap.c b/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
-index f738b0600..0c086edf4 100644
+index f738b06..d779345 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Heap.c
 @@ -8,6 +8,7 @@
@@ -1100,7 +1100,7 @@ index f738b0600..0c086edf4 100644
 +    (void)id;
 +    (void)count;
 +    Heap *heap = (Heap *)arg;
-+    uint32_t blockCount = heap->blockCount;
++    uint32_t blockCount = Heap_blockRange(heap);
 +    for (;;) {
 +        uint32_t first = atomic_fetch_add_explicit(
 +            &clearMarksCursor, CLEAR_MARKS_BLOCKS, memory_order_relaxed);
@@ -1132,7 +1132,7 @@ index f738b0600..0c086edf4 100644
 +}
 +
 +static void Heap_clearMarks(Heap *heap) {
-+    int workers = (int)(heap->blockCount / (4 * CLEAR_MARKS_BLOCKS)) + 1;
++    int workers = (int)(Heap_blockRange(heap) / (4 * CLEAR_MARKS_BLOCKS)) + 1;
 +    if (workers > GCWorkers_MaxCount())
 +        workers = GCWorkers_MaxCount();
 +    workers = GCWorkers_Prepare(workers);
@@ -1308,7 +1308,7 @@ index f738b0600..0c086edf4 100644
 +        // Large-object footprint and free-run fragmentation (they never move).
 +        uint32_t largeBlocks = 0, largeSuperblocks = 0, runs = 0, longest = 0,
 +                 run = 0, freeTotal = 0;
-+        for (uint32_t i = 0; i < blockCount; i++) {
++        for (uint32_t i = 0; i < Heap_blockRange(heap); i++) {
 +            BlockMeta *m = BlockMeta_GetFromIndex(heap->blockMetaStart, i);
 +            if (BlockMeta_IsFree(m)) {
 +                freeTotal++;
@@ -1376,7 +1376,7 @@ index f738b0600..0c086edf4 100644
      return gcTooFrequent || freeBlockCount * 2 < blockCount ||
             (4 * unavailableBlockCount > blockCount &&
              20 * freeBlockCount < 13 * blockCount);
-@@ -475,6 +711,179 @@ static void Heap_releaseFreeBlocks(Heap *heap, uint32_t count) {
+@@ -475,6 +711,180 @@ static void Heap_releaseFreeBlocks(Heap *heap, uint32_t count) {
                  (size_t)heap->heapSize);
  }
  
@@ -1462,7 +1462,8 @@ index f738b0600..0c086edf4 100644
 +// Splits [0, blockCount) into batches of about `batchSize` blocks, moving a
 +// boundary that falls inside a superblock to the superblock's end.
 +static void Sweep_prepareBatches(Heap *heap, uint32_t batchSize) {
-+    uint32_t blockCount = heap->blockCount;
++    // released blocks included: they stay below blockMetaEnd
++    uint32_t blockCount = Heap_blockRange(heap);
 +    uint32_t maxBatches = blockCount / batchSize + 2;
 +    if (maxBatches + 1 > sweep.batchStartCapacity) {
 +        uint32_t *grown = (uint32_t *)realloc(
@@ -1556,7 +1557,7 @@ index f738b0600..0c086edf4 100644
  void Heap_Recycle(Heap *heap) {
      Block_recycledFreeLines = 0;
      LargeAllocator_sweptFreeBytes = 0;
-@@ -484,11 +893,7 @@ void Heap_Recycle(Heap *heap) {
+@@ -484,11 +894,7 @@ void Heap_Recycle(Heap *heap) {
          LargeAllocator_Clear(&thread->largeAllocator);
      }
      BlockAllocator_Clear(&blockAllocator);
@@ -1569,7 +1570,7 @@ index f738b0600..0c086edf4 100644
  
  #ifdef SCALANATIVE_MULTITHREADING_ENABLED
      size_t targetCount = Heap_collectRecycleTargets();
-@@ -501,33 +906,64 @@ void Heap_Recycle(Heap *heap) {
+@@ -501,33 +907,64 @@ void Heap_Recycle(Heap *heap) {
  #define NextMutatorThread() mainThread
  #endif
  
@@ -1594,7 +1595,7 @@ index f738b0600..0c086edf4 100644
 -        } else {
 -            assert(BlockMeta_IsFree(current));
 -            BlockAllocator_AddFreeBlocks(&blockAllocator, current, 1);
-+    uint32_t blockCount = heap->blockCount;
++    uint32_t blockCount = Heap_blockRange(heap);
 +    int workers = (int)(blockCount / SWEEP_BLOCKS_PER_WORKER);
 +    if (workers < 1)
 +        workers = 1;
@@ -1659,7 +1660,7 @@ index f738b0600..0c086edf4 100644
  
      // A new cycle: who allocates in it decides the next distribution.
      MutatorThreads_foreach(mutatorThreads, node) {
-@@ -538,7 +974,25 @@ void Heap_Recycle(Heap *heap) {
+@@ -538,7 +975,25 @@ void Heap_Recycle(Heap *heap) {
  #ifdef SCALANATIVE_MULTITHREADING_ENABLED
      atomic_thread_fence(memory_order_seq_cst);
  #endif
@@ -1687,7 +1688,7 @@ index f738b0600..0c086edf4 100644
          if (heap->heapSize < EARLY_GROWTH_THRESHOLD) {
              growth = EARLY_GROWTH_RATE;
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Heap.h b/nativelib/src/main/resources/scala-native/gc/immix/Heap.h
-index 0debc8218..611660818 100644
+index 0debc82..6116608 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Heap.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Heap.h
 @@ -26,6 +26,10 @@ typedef struct {
@@ -1725,7 +1726,7 @@ index 0debc8218..611660818 100644
  void Heap_Collect(Heap *heap, Stack *stack, bool clearSoftReferences);
  // False when the allocation should fail with an OutOfMemoryError
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/ImmixGC.c b/nativelib/src/main/resources/scala-native/gc/immix/ImmixGC.c
-index 6098b8de5..5559740f0 100644
+index 6098b8d..5559740 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/ImmixGC.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/ImmixGC.c
 @@ -58,4 +58,8 @@ GC_ALLOC_INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
@@ -1738,7 +1739,7 @@ index 6098b8de5..5559740f0 100644
 +
  #endif
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c b/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c
-index 9f575da6f..df4206771 100644
+index 9f575da..df42067 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.c
 @@ -8,6 +8,7 @@
@@ -1824,7 +1825,7 @@ index 9f575da6f..df4206771 100644
              return object;
          }
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.h b/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.h
-index e7d9c67eb..faaf57b7c 100644
+index e7d9c67..faaf57b 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/LargeAllocator.h
 @@ -5,6 +5,7 @@
@@ -1850,7 +1851,7 @@ index e7d9c67eb..faaf57b7c 100644
  
  #endif // IMMIX_LARGEALLOCATOR_H
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Marker.c b/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
-index 3d44703ea..48ee7e9f5 100644
+index 3d44703..cb00104 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Marker.c
 @@ -2,125 +2,2425 @@
@@ -2485,7 +2486,7 @@ index 3d44703ea..48ee7e9f5 100644
 +    FILE *f = fopen(evacLogFilePath, "a");
 +    if (f == NULL)
 +        return;
-+    uint32_t blockCount = heap->blockCount;
++    uint32_t blockCount = Heap_blockRange(heap);
 +    uint32_t candidateBlocks = 0;
 +    uint64_t candidateReclaimableBytes = 0;
 +    uint64_t candidateLiveBytes = 0;
@@ -2663,7 +2664,7 @@ index 3d44703ea..48ee7e9f5 100644
 +// collected (evacuation off) -- callers treat 0 as "unknown".
 +//
 +// The tally is sized when marking starts, but evacuation can grow the heap
-+// mid-cycle for its destination blocks, so heap->blockCount may exceed the
++// mid-cycle for its destination blocks, so Heap_blockRange(heap) may exceed the
 +// tally's capacity by the time Heap_shouldGrow asks. Returning 0 ("unknown")
 +// then made every evacuating cycle fall back to the free-block-only growth
 +// policy, which grew the heap by ~10% per cycle (to the maximum) although
@@ -2672,8 +2673,8 @@ index 3d44703ea..48ee7e9f5 100644
 +uint64_t Marker_LiveBytes(Heap *heap) {
 +    if (!Evac_enabled() || blockLiveBytes == NULL)
 +        return 0;
-+    uint32_t limit = heap->blockCount < blockLiveBytesCapacity
-+                         ? heap->blockCount
++    uint32_t limit = Heap_blockRange(heap) < blockLiveBytesCapacity
++                         ? Heap_blockRange(heap)
 +                         : blockLiveBytesCapacity;
 +    uint64_t total = 0;
 +    for (uint32_t i = 0; i < limit; i++)
@@ -3152,11 +3153,11 @@ index 3d44703ea..48ee7e9f5 100644
 +// contents here would misinterpret every forwarded (tombstoned) object as
 +// a live survivor and read its corrupted rtti.
 +//
-+// scoredBlockCount is Marker_Evacuate's OWN snapshot of heap->blockCount
++// scoredBlockCount is Marker_Evacuate's OWN snapshot of Heap_blockRange(heap)
 +// taken at the start of this cycle, BEFORE any heap growth it makes.
 +// blockLiveBytes/blockPinned were sized to that snapshot (in
 +// Marker_MarkRoots, before this function ever runs). Reading
-+// heap->blockCount directly here instead would include blocks added by a
++// Heap_blockRange(heap) directly here instead would include blocks added by a
 +// mid-cycle growth -- genuinely new blocks the scoring pass never saw, so
 +// indexing blockLiveBytes[i] for one is a flat-out out-of-bounds read on a
 +// malloc'd array. That was a real, reproduced bug: non-deterministic
@@ -3347,7 +3348,7 @@ index 3d44703ea..48ee7e9f5 100644
 +}
 +
 +// Runs one evacuation phase over the blocks [0, blockCount) (the scored
-+// count: a phase that walks the whole heap passes heap->blockCount) or, for
++// count: a phase that walks the whole heap passes Heap_blockRange(heap)) or, for
 +// the root fixup, over the root tasks.
 +static void Evac_runPhase(Heap *heap, EvacPhaseKind kind, uint32_t blockCount,
 +                          int workers) {
@@ -3484,10 +3485,10 @@ index 3d44703ea..48ee7e9f5 100644
 +    (void)stack; // no new marking happens here, kept for call-site symmetry
 +    if (!Evac_enabled())
 +        return;
-+    if (blockLiveBytes == NULL || blockLiveBytesCapacity < heap->blockCount)
++    if (blockLiveBytes == NULL || blockLiveBytesCapacity < Heap_blockRange(heap))
 +        return; // live-byte tally wasn't collected this cycle -- nothing to do
 +
-+    uint32_t blockCount = heap->blockCount;
++    uint32_t blockCount = Heap_blockRange(heap);
 +    uint64_t totalLiveBytes = 0;
 +    uint32_t candidateBlockCount = 0;
 +    evacCandidateBlocksCount = 0;
@@ -3635,8 +3636,8 @@ index 3d44703ea..48ee7e9f5 100644
 +    }
 +    Evac_runPhase(heap, evac_fixup_roots, 0, GCWorkers_MaxCount());
 +    // Over every block there is now: the heap may have grown during the copy
-+    Evac_runPhase(heap, evac_fixup_heap, heap->blockCount,
-+                  Evac_workersFor(heap->blockCount, EVAC_BLOCKS_PER_WORKER));
++    Evac_runPhase(heap, evac_fixup_heap, Heap_blockRange(heap),
++                  Evac_workersFor(Heap_blockRange(heap), EVAC_BLOCKS_PER_WORKER));
 +
 +    // Debug-only: $SCALANATIVE_EVAC_VALIDATE_FILE (zero-cost when unset) --
 +    // re-walks every live, non-candidate (survivor) object's fields right
@@ -3652,7 +3653,7 @@ index 3d44703ea..48ee7e9f5 100644
 +    if (getenv("SCALANATIVE_EVAC_VALIDATE_FILE") != NULL) {
 +        const char *validateFilePath = getenv("SCALANATIVE_EVAC_VALIDATE_FILE");
 +        validateScoredBlocks = blockCount;
-+        for (uint32_t i = 0; i < heap->blockCount; i++) {
++        for (uint32_t i = 0; i < Heap_blockRange(heap); i++) {
 +            BlockMeta *meta = BlockMeta_GetFromIndex(heap->blockMetaStart, i);
 +            word_t *blockStart = heap->heapStart + (size_t)i * WORDS_IN_BLOCK;
 +            if (BlockMeta_IsSuperblockStart(meta)) {
@@ -4492,8 +4493,8 @@ index 3d44703ea..48ee7e9f5 100644
 +        while (!Stack_IsEmpty(&w->weakRefs))
 +            Stack_Push(&weakRefStack, Stack_Pop(&w->weakRefs));
 +        if (i > 0 && g_evacTrackingOn) {
-+            uint32_t limit = heap->blockCount < w->liveBytesCapacity
-+                                 ? heap->blockCount
++            uint32_t limit = Heap_blockRange(heap) < w->liveBytesCapacity
++                                 ? Heap_blockRange(heap)
 +                                 : w->liveBytesCapacity;
 +            for (uint32_t b = 0; b < limit; b++)
 +                blockLiveBytes[b] += w->liveBytes[b];
@@ -4636,7 +4637,7 @@ index 3d44703ea..48ee7e9f5 100644
 +#endif
 +    if (debugHooks)
 +        return 1;
-+    int byHeap = (int)(heap->blockCount / MARK_BLOCKS_PER_WORKER);
++    int byHeap = (int)(Heap_blockRange(heap) / MARK_BLOCKS_PER_WORKER);
 +    if (byHeap < 1)
 +        byHeap = 1;
 +    return byHeap < max ? byHeap : max;
@@ -4674,8 +4675,8 @@ index 3d44703ea..48ee7e9f5 100644
 +    g_evacTrackingOn =
 +        !Heap_minorCollection && (EvacLog_enabled() || Evac_enabled());
 +    if (g_evacTrackingOn) {
-+        EvacLog_reset(heap->blockCount);
-+        EvacPin_reset(heap->blockCount);
++        EvacLog_reset(Heap_blockRange(heap));
++        EvacPin_reset(Heap_blockRange(heap));
 +    }
 +
 +    int workers = GCWorkers_Prepare(Marker_workerCount(heap));
@@ -4802,7 +4803,7 @@ index 3d44703ea..48ee7e9f5 100644
  
  #endif
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix/Marker.h b/nativelib/src/main/resources/scala-native/gc/immix/Marker.h
-index 7f2c4645d..ed72e85c4 100644
+index 7f2c464..ed72e85 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix/Marker.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix/Marker.h
 @@ -5,6 +5,12 @@
@@ -4820,7 +4821,7 @@ index 7f2c4645d..ed72e85c4 100644
  
  #endif // IMMIX_MARKER_H
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/AllocatedBytes.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/AllocatedBytes.h
-index cb585c17d..b3d1c361a 100644
+index cb585c1..b3d1c36 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/AllocatedBytes.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/AllocatedBytes.h
 @@ -79,4 +79,67 @@ static inline uint64_t Allocator_getAllocatedBytesRacy(Allocator *allocator) {
@@ -4892,7 +4893,7 @@ index cb585c17d..b3d1c361a 100644
 +
  #endif // IMMIX_COMMIX_ALLOCATED_BYTES_H
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/CommonConstants.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/CommonConstants.h
-index 188490204..ea9909e63 100644
+index 1884902..ea9909e 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/CommonConstants.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/CommonConstants.h
 @@ -48,8 +48,44 @@
@@ -4944,7 +4945,7 @@ index 188490204..ea9909e63 100644
  #endif // IMMIX_COMMON_CONSTANTS_H
 \ No newline at end of file
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c
-index f71d2285a..72c1e4ad7 100644
+index f71d228..72c1e4a 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/HeapCommon.c
 @@ -3,6 +3,9 @@
@@ -4975,7 +4976,7 @@ index f71d2285a..72c1e4ad7 100644
  }
  
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c
-index 29ff9bc56..e232b53cc 100644
+index 29ff9bc..e232b53 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/MutatorThread.c
 @@ -4,6 +4,7 @@
@@ -5003,7 +5004,7 @@ index 29ff9bc56..e232b53cc 100644
      if (atomic_load_explicit(&self->state, memory_order_relaxed) !=
          GC_MutatorThreadState_Unmanaged)
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.c
-index 967c30ef6..61b26c12e 100644
+index 967c30e..61b26c1 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.c
 @@ -12,8 +12,12 @@ word_t *Object_LastWord(Object *object) {
@@ -5071,7 +5072,7 @@ index 967c30ef6..61b26c12e 100644
      // Mark the object itself
      ObjectMeta_SetMarked(objectMeta);
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.h
-index 25db30438..d028c4934 100644
+index 25db304..d028c49 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/Object.h
 @@ -7,6 +7,14 @@
@@ -5090,7 +5091,7 @@ index 25db30438..d028c4934 100644
  
  #endif // IMMIX_COMMIX_OBJECT_H
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/ObjectSize.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/ObjectSize.h
-index f89b14ac2..ff16ead1f 100644
+index f89b14a..ff16ead 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/ObjectSize.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/ObjectSize.h
 @@ -19,7 +19,9 @@ struct Chunk {
@@ -5105,7 +5106,7 @@ index f89b14ac2..ff16ead1f 100644
          return MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
      } else {
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/RegistersCapture.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/RegistersCapture.h
-index 8e797a9f1..8229b84a1 100644
+index 8e797a9..8229b84 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/RegistersCapture.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/RegistersCapture.h
 @@ -6,13 +6,14 @@
@@ -5249,7 +5250,7 @@ index 8e797a9f1..8229b84a1 100644
  #error "Unable to capture registers state"
  #endif // CaptureRegisters
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
-index 7e142318c..9555944e1 100644
+index 7e14231..9555944 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
 @@ -129,8 +129,14 @@ static LONG WINAPI UnhandledAccessViolationFilter(EXCEPTION_POINTERS *ex) {
@@ -5326,7 +5327,7 @@ index 7e142318c..9555944e1 100644
  #endif
              thread_yield();
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/WeakSlots.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/WeakSlots.c
-index 3b673ebde..aa3dac73d 100644
+index 3b673eb..aa3dac7 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/WeakSlots.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/WeakSlots.c
 @@ -93,4 +93,12 @@ void WeakSlots_Clear(void) {
@@ -5343,7 +5344,7 @@ index 3b673ebde..aa3dac73d 100644
 +
  #endif
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/WeakSlots.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/WeakSlots.h
-index eb0f1284d..c32d07c6d 100644
+index eb0f128..c32d07c 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/WeakSlots.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/WeakSlots.h
 @@ -1,6 +1,8 @@
@@ -5366,7 +5367,7 @@ index eb0f1284d..c32d07c6d 100644
 +
  #endif // IMMIX_COMMIX_WEAK_SLOTS_H
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/metadata/ObjectMeta.h b/nativelib/src/main/resources/scala-native/gc/immix_commix/metadata/ObjectMeta.h
-index 9fadd998c..674b1bbf8 100644
+index 9fadd99..674b1bb 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/metadata/ObjectMeta.h
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/metadata/ObjectMeta.h
 @@ -66,6 +66,20 @@ static inline void ObjectMeta_Sweep(ObjectMeta *cursor) {
@@ -5391,7 +5392,7 @@ index 9fadd998c..674b1bbf8 100644
      for (size_t i = 0; i < WORDS_IN_LINE / ALLOCATION_ALIGNMENT_WORDS; i++) {
          ObjectMeta_Sweep(&data[i]);
 diff --git a/nativelib/src/main/resources/scala-native/gc/none/gc.c b/nativelib/src/main/resources/scala-native/gc/none/gc.c
-index 8ac8bbe84..6e9d61d6c 100644
+index 8ac8bbe..6e9d61d 100644
 --- a/nativelib/src/main/resources/scala-native/gc/none/gc.c
 +++ b/nativelib/src/main/resources/scala-native/gc/none/gc.c
 @@ -261,6 +261,7 @@ void *scalanative_GC_alloc_array(Rtti *info, size_t length, size_t stride) {
