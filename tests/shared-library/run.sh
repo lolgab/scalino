@@ -85,8 +85,10 @@ case $os in
     # scalino's own builds use (the host's arch from the toolchain scalino picked: Git Bash may be x86_64
     # under emulation on an ARM64 runner)
     triple="${tools%/bin}"; triple="${triple##*-windows-}-pc-windows-gnu"
-    "$cc" --target="$triple" --sysroot="$("$scalino" sysroot path "$triple" | tr -d '\r')" -fuse-ld=lld \
-      -O1 -o "$host.exe" tests/shared-library/host.c ;;
+    sysroot="$("$scalino" sysroot path "$triple" | tr -d '\r')"
+    # the headers every mingw arch shares are in generic-w64-mingw32/include, as in cli/SysrootBuild.scala
+    "$cc" --target="$triple" --sysroot="$sysroot" -idirafter "$sysroot/generic-w64-mingw32/include" \
+      -rtlib=compiler-rt -unwindlib=libunwind -fuse-ld=lld -O1 -o "$host.exe" tests/shared-library/host.c ;;
   linux) "$cc" -O1 -pthread -o "$host" tests/shared-library/host.c -ldl ;;
   *) "$cc" -O1 -o "$host" tests/shared-library/host.c ;;
 esac
