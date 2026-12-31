@@ -1,5 +1,5 @@
 diff --git a/nativelib/src/main/resources/scala-native/delimcc_oneshot.c b/nativelib/src/main/resources/scala-native/delimcc_oneshot.c
-index 468dc3a50..2d21732ed 100644
+index 468dc3a..2d21732 100644
 --- a/nativelib/src/main/resources/scala-native/delimcc_oneshot.c
 +++ b/nativelib/src/main/resources/scala-native/delimcc_oneshot.c
 @@ -499,7 +499,8 @@ static void adviseStack(Coroutine *coroutine, int advice) {
@@ -13,7 +13,7 @@ index 468dc3a50..2d21732ed 100644
  #else
  #define RELEASE_PAGES MADV_FREE
 diff --git a/nativelib/src/main/resources/scala-native/framePointerWalk.c b/nativelib/src/main/resources/scala-native/framePointerWalk.c
-index f234c5ebf..fb12e7dcb 100644
+index f234c5e..fb12e7d 100644
 --- a/nativelib/src/main/resources/scala-native/framePointerWalk.c
 +++ b/nativelib/src/main/resources/scala-native/framePointerWalk.c
 @@ -77,6 +77,9 @@ static struct {
@@ -27,7 +27,7 @@ index f234c5ebf..fb12e7dcb 100644
          const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
          uintptr_t start = info->dlpi_addr + ph->p_vaddr;
 diff --git a/nativelib/src/main/resources/scala-native/gc/shared/MemoryMap.c b/nativelib/src/main/resources/scala-native/gc/shared/MemoryMap.c
-index af2796722..759df4cc7 100644
+index af27967..759df4c 100644
 --- a/nativelib/src/main/resources/scala-native/gc/shared/MemoryMap.c
 +++ b/nativelib/src/main/resources/scala-native/gc/shared/MemoryMap.c
 @@ -22,8 +22,9 @@
@@ -43,7 +43,7 @@ index af2796722..759df4cc7 100644
  #endif
  
 diff --git a/nativelib/src/main/resources/scala-native/gc/shared/SafepointPollTrampoline-aarch64.S b/nativelib/src/main/resources/scala-native/gc/shared/SafepointPollTrampoline-aarch64.S
-index 0ebeed76b..910bd41d8 100644
+index 0ebeed7..910bd41 100644
 --- a/nativelib/src/main/resources/scala-native/gc/shared/SafepointPollTrampoline-aarch64.S
 +++ b/nativelib/src/main/resources/scala-native/gc/shared/SafepointPollTrampoline-aarch64.S
 @@ -1,28 +1,22 @@
@@ -193,7 +193,7 @@ index 0ebeed76b..910bd41d8 100644
  #endif
  
 diff --git a/nativelib/src/main/resources/scala-native/gc/shared/SafepointPollTrampoline.c b/nativelib/src/main/resources/scala-native/gc/shared/SafepointPollTrampoline.c
-index 8e5bece7e..c9fe5fb2d 100644
+index 8e5bece..c9fe5fb 100644
 --- a/nativelib/src/main/resources/scala-native/gc/shared/SafepointPollTrampoline.c
 +++ b/nativelib/src/main/resources/scala-native/gc/shared/SafepointPollTrampoline.c
 @@ -81,12 +81,6 @@ void scalanative_gc_safepoint_poll_trampoline(void);
@@ -308,7 +308,7 @@ index 8e5bece7e..c9fe5fb2d 100644
      SN_UC_SET_PC(uc, (void *)scalanative_gc_safepoint_poll_trampoline);
      return true;
 diff --git a/nativelib/src/main/resources/scala-native/gc/shared/ScalaNativeGC.h b/nativelib/src/main/resources/scala-native/gc/shared/ScalaNativeGC.h
-index 45a6d7b42..4b359c8d6 100644
+index 45a6d7b..4b359c8 100644
 --- a/nativelib/src/main/resources/scala-native/gc/shared/ScalaNativeGC.h
 +++ b/nativelib/src/main/resources/scala-native/gc/shared/ScalaNativeGC.h
 @@ -33,6 +33,9 @@ void *scalanative_GC_alloc_large(Rtti *info, size_t size);
@@ -322,7 +322,7 @@ index 45a6d7b42..4b359c8d6 100644
  typedef void (*WeakReferencesCollectedCallback)();
  void scalanative_GC_set_weak_references_collected_callback(
 diff --git a/nativelib/src/main/resources/scala-native/gc/shared/ThreadUtil.c b/nativelib/src/main/resources/scala-native/gc/shared/ThreadUtil.c
-index 096a0d70f..7fa201b38 100644
+index 096a0d7..7fa201b 100644
 --- a/nativelib/src/main/resources/scala-native/gc/shared/ThreadUtil.c
 +++ b/nativelib/src/main/resources/scala-native/gc/shared/ThreadUtil.c
 @@ -1,6 +1,9 @@
@@ -350,7 +350,7 @@ index 096a0d70f..7fa201b38 100644
  }
  
 diff --git a/nativelib/src/main/resources/scala-native/gc/shared/Time.c b/nativelib/src/main/resources/scala-native/gc/shared/Time.c
-index 34ba84f13..f2a773ee7 100644
+index 34ba84f..f2a773e 100644
 --- a/nativelib/src/main/resources/scala-native/gc/shared/Time.c
 +++ b/nativelib/src/main/resources/scala-native/gc/shared/Time.c
 @@ -33,10 +33,15 @@ static int winFreqQuadPart(long long *quad) {
@@ -384,7 +384,7 @@ index 34ba84f13..f2a773ee7 100644
      int clock = CLOCK_MONOTONIC_RAW;
  #endif // !FreeBSD || !OpenBSD
 diff --git a/nativelib/src/main/resources/scala-native/gc/shared/Time.h b/nativelib/src/main/resources/scala-native/gc/shared/Time.h
-index 2bd0b0467..4c670813c 100644
+index 2bd0b04..4c67081 100644
 --- a/nativelib/src/main/resources/scala-native/gc/shared/Time.h
 +++ b/nativelib/src/main/resources/scala-native/gc/shared/Time.h
 @@ -5,6 +5,7 @@
@@ -397,7 +397,7 @@ index 2bd0b0467..4c670813c 100644
  
 diff --git a/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.c b/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.c
 new file mode 100644
-index 000000000..f929df0e4
+index 0000000..f929df0
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.c
 @@ -0,0 +1,25 @@
@@ -428,7 +428,7 @@ index 000000000..f929df0e4
 +}
 diff --git a/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.h b/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.h
 new file mode 100644
-index 000000000..e6e4275a7
+index 0000000..e6e4275
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/gc/shared/WriteBarrier.h
 @@ -0,0 +1,30 @@
@@ -463,7 +463,7 @@ index 000000000..e6e4275a7
 +
 +#endif // GC_WRITE_BARRIER_H
 diff --git a/nativelib/src/main/resources/scala-native/nativeThreadTLS.c b/nativelib/src/main/resources/scala-native/nativeThreadTLS.c
-index 29f40b643..a8cd999a0 100644
+index 29f40b6..a8cd999 100644
 --- a/nativelib/src/main/resources/scala-native/nativeThreadTLS.c
 +++ b/nativelib/src/main/resources/scala-native/nativeThreadTLS.c
 @@ -1,3 +1,7 @@
@@ -528,7 +528,7 @@ index 29f40b643..a8cd999a0 100644
      {
          pthread_attr_t attr;
 diff --git a/nativelib/src/main/resources/scala-native/objectHeader.h b/nativelib/src/main/resources/scala-native/objectHeader.h
-index 97ac3ec7f..b99148387 100644
+index 97ac3ec..b991483 100644
 --- a/nativelib/src/main/resources/scala-native/objectHeader.h
 +++ b/nativelib/src/main/resources/scala-native/objectHeader.h
 @@ -94,8 +94,22 @@ extern char __scalanative_class_base[] __attribute__((visibility("hidden")));
@@ -672,7 +672,7 @@ index 97ac3ec7f..b99148387 100644
  #endif // SCALANATIVE_OBJECT_HEADER_H
 diff --git a/nativelib/src/main/resources/scala-native/platform/cosmo_x86_64.c b/nativelib/src/main/resources/scala-native/platform/cosmo_x86_64.c
 new file mode 100644
-index 000000000..e18275b19
+index 0000000..e18275b
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/platform/cosmo_x86_64.c
 @@ -0,0 +1,156 @@
@@ -833,7 +833,7 @@ index 000000000..e18275b19
 +
 +#endif
 diff --git a/nativelib/src/main/resources/scala-native/platform/platform.c b/nativelib/src/main/resources/scala-native/platform/platform.c
-index 45619bfba..cf9a9ee3b 100644
+index 45619bf..cf9a9ee 100644
 --- a/nativelib/src/main/resources/scala-native/platform/platform.c
 +++ b/nativelib/src/main/resources/scala-native/platform/platform.c
 @@ -17,8 +17,16 @@
@@ -938,7 +938,7 @@ index 45619bfba..cf9a9ee3b 100644
      struct utsname name;
      if (uname(&name) == 0) {
 diff --git a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/__libunwind_config.h b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/__libunwind_config.h
-index 383430550..7cc9de4da 100644
+index 3834305..7cc9de4 100644
 --- a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/__libunwind_config.h
 +++ b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/__libunwind_config.h
 @@ -14,6 +14,13 @@
@@ -956,7 +956,7 @@ index 383430550..7cc9de4da 100644
      !defined(__ARM_DWARF_EH__) && !defined(__SEH__)
  #define _LIBUNWIND_ARM_EHABI
 diff --git a/nativelib/src/main/resources/scala-native/platform/posix/unwind.c b/nativelib/src/main/resources/scala-native/platform/posix/unwind.c
-index 39649b185..bc2d63de1 100644
+index 39649b1..bc2d63d 100644
 --- a/nativelib/src/main/resources/scala-native/platform/posix/unwind.c
 +++ b/nativelib/src/main/resources/scala-native/platform/posix/unwind.c
 @@ -9,7 +9,11 @@
@@ -1026,7 +1026,7 @@ index 39649b185..bc2d63de1 100644
  #endif // Unix or Mac OS
 diff --git a/nativelib/src/main/resources/scala-native/profiler.c b/nativelib/src/main/resources/scala-native/profiler.c
 new file mode 100644
-index 000000000..ae26c38fe
+index 0000000..ae26c38
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/profiler.c
 @@ -0,0 +1,999 @@
@@ -2031,7 +2031,7 @@ index 000000000..ae26c38fe
 +#endif
 diff --git a/nativelib/src/main/resources/scala-native/profiler.h b/nativelib/src/main/resources/scala-native/profiler.h
 new file mode 100644
-index 000000000..1561275ae
+index 0000000..1561275
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/profiler.h
 @@ -0,0 +1,16 @@
@@ -2053,7 +2053,7 @@ index 000000000..1561275ae
 +#endif
 diff --git a/nativelib/src/main/resources/scala-native/ptrtag_rtti.c b/nativelib/src/main/resources/scala-native/ptrtag_rtti.c
 new file mode 100644
-index 000000000..1c595e4bf
+index 0000000..1c595e4
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/ptrtag_rtti.c
 @@ -0,0 +1,8 @@
@@ -2067,7 +2067,7 @@ index 000000000..1c595e4bf
 +}
 diff --git a/nativelib/src/main/resources/scala-native/sanitizerOptions.c b/nativelib/src/main/resources/scala-native/sanitizerOptions.c
 new file mode 100644
-index 000000000..0e7422398
+index 0000000..0e74223
 --- /dev/null
 +++ b/nativelib/src/main/resources/scala-native/sanitizerOptions.c
 @@ -0,0 +1,36 @@
@@ -2108,7 +2108,7 @@ index 000000000..0e7422398
 +
 +#endif
 diff --git a/nativelib/src/main/resources/scala-native/stackOverflowGuards.c b/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
-index 993c8f29e..b823abf04 100644
+index 993c8f2..b823abf 100644
 --- a/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
 +++ b/nativelib/src/main/resources/scala-native/stackOverflowGuards.c
 @@ -7,6 +7,7 @@
@@ -2145,7 +2145,7 @@ index 993c8f29e..b823abf04 100644
  }
  
 diff --git a/nativelib/src/main/resources/scala-native/stackOverflowGuards.h b/nativelib/src/main/resources/scala-native/stackOverflowGuards.h
-index bc969178a..98204888d 100644
+index bc96917..9820488 100644
 --- a/nativelib/src/main/resources/scala-native/stackOverflowGuards.h
 +++ b/nativelib/src/main/resources/scala-native/stackOverflowGuards.h
 @@ -181,19 +181,18 @@ static inline bool inStackPageBound(void *pageAddr, void *addr) {
@@ -2176,8 +2176,33 @@ index bc969178a..98204888d 100644
  #endif
  #endif
 \ No newline at end of file
+diff --git a/nativelib/src/main/resources/scala-native/staticSections.c b/nativelib/src/main/resources/scala-native/staticSections.c
+index 8569fe3..df58fcb 100644
+--- a/nativelib/src/main/resources/scala-native/staticSections.c
++++ b/nativelib/src/main/resources/scala-native/staticSections.c
+@@ -1,8 +1,19 @@
+ #include "staticSections.h"
+ #include <stdint.h>
+ 
++/* AddressSanitizer: no redzone after an anchor, the entries follow it */
++#if defined(__has_feature)
++#if __has_feature(address_sanitizer)
++#define SN_SECTION_NO_REDZONE __attribute__((no_sanitize("address")))
++#endif
++#endif
++#ifndef SN_SECTION_NO_REDZONE
++#define SN_SECTION_NO_REDZONE
++#endif
++
+ #define SN_SECTION_STORAGE(name)                                               \
+-    __attribute__((section(name), used, aligned(sizeof(uintptr_t))))
++    __attribute__((section(name), used, aligned(sizeof(uintptr_t))))           \
++    SN_SECTION_NO_REDZONE
+ 
+ #if defined(_WIN32)
+ 
 diff --git a/windowslib/src/main/resources/scala-native/windows/time.c b/windowslib/src/main/resources/scala-native/windows/time.c
-index 787566a5f..8405812a8 100644
+index 787566a..8405812 100644
 --- a/windowslib/src/main/resources/scala-native/windows/time.c
 +++ b/windowslib/src/main/resources/scala-native/windows/time.c
 @@ -12,8 +12,12 @@
