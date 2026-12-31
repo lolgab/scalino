@@ -8,28 +8,28 @@
 class Scalino < Formula
   desc "Scala 3 toolchain that compiles straight to native binaries -- no JVM at any step"
   homepage "https://github.com/lolgab/scalino"
-  version "0.0.41"
+  version "0.0.42"
   license "Apache-2.0"
 
   on_macos do
     on_intel do
       url "https://github.com/lolgab/scalino/releases/download/v#{version}/scalino-v#{version}-macos-x86_64.tar.gz"
-      sha256 "1b41be09b64705d6389297bb2856b55b0790de1026a64657fb1ebc2f342d04db"
+      sha256 "ed4fb483bf1b593c186654aff59871070917a97ca6c907d6dbb08b81f7b06e72"
     end
     on_arm do
       url "https://github.com/lolgab/scalino/releases/download/v#{version}/scalino-v#{version}-macos-arm64.tar.gz"
-      sha256 "9aa88b3e5068d89b1218dd07c2ff8eb4ed79f39ecb7121a691eb30b4c64cd7ba"
+      sha256 "26a58a241dbdc803507b97a3be0c0d4328034f678e360bc81e8a8e3ca30e2471"
     end
   end
 
   on_linux do
     on_intel do
       url "https://github.com/lolgab/scalino/releases/download/v#{version}/scalino-v#{version}-linux-x86_64.tar.gz"
-      sha256 "579a26aa82afaa0273fc48d2946767b883abe93721b9c622ea32bd824fbbf083"
+      sha256 "594bdfaeb2c208bca50507f6b4a7d8d453216d608f4404916fe12d6e841850f0"
     end
     on_arm do
       url "https://github.com/lolgab/scalino/releases/download/v#{version}/scalino-v#{version}-linux-arm64.tar.gz"
-      sha256 "2b9e83fed861b9cdb84d460b299dac939b25fd4c96b1e01857278fd92a56c006"
+      sha256 "a86095953ae5b0a20087b20f10e0673fa0b68992f51460f8e9dcc9f72a5482d6"
     end
   end
 

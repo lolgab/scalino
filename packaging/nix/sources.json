@@ -1,9 +1,9 @@
 {
-  "version": "0.0.41",
-  "linux-x86_64": { "sha256": "579a26aa82afaa0273fc48d2946767b883abe93721b9c622ea32bd824fbbf083" },
-  "linux-arm64":  { "sha256": "2b9e83fed861b9cdb84d460b299dac939b25fd4c96b1e01857278fd92a56c006" },
-  "macos-x86_64": { "sha256": "1b41be09b64705d6389297bb2856b55b0790de1026a64657fb1ebc2f342d04db" },
-  "macos-arm64":  { "sha256": "9aa88b3e5068d89b1218dd07c2ff8eb4ed79f39ecb7121a691eb30b4c64cd7ba" },
+  "version": "0.0.42",
+  "linux-x86_64": { "sha256": "594bdfaeb2c208bca50507f6b4a7d8d453216d608f4404916fe12d6e841850f0" },
+  "linux-arm64":  { "sha256": "a86095953ae5b0a20087b20f10e0673fa0b68992f51460f8e9dcc9f72a5482d6" },
+  "macos-x86_64": { "sha256": "ed4fb483bf1b593c186654aff59871070917a97ca6c907d6dbb08b81f7b06e72" },
+  "macos-arm64":  { "sha256": "26a58a241dbdc803507b97a3be0c0d4328034f678e360bc81e8a8e3ca30e2471" },
   "scalaVersion": "3.10.1",
   "stdlibSources": {
     "scala-library":     { "sha256": "382de23b9a6faa8e7bc7175e604e459393aa912a04263dc092192aa654d8d5ad" },
