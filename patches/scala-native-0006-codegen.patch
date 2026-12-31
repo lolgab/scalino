@@ -1,8 +1,35 @@
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/AllocationFastPath.scala b/tools/src/main/scala/scala/scalanative/codegen/AllocationFastPath.scala
-index f9127cd0d..35d8bd81b 100644
+index f9127cd..cde3375 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/AllocationFastPath.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/AllocationFastPath.scala
-@@ -151,14 +151,14 @@ private[scalanative] object AllocationFastPath {
+@@ -4,7 +4,7 @@ package codegen
+ 
+ import scala.collection.mutable
+ 
+-import scala.scalanative.build.{Discover, GC, Mode, NativeConfig}
++import scala.scalanative.build.{Discover, GC, Mode, NativeConfig, TargetTriple}
+ import scala.scalanative.linker.{ClassRef, ReachabilityAnalysis}
+ import scala.scalanative.nir.ControlFlow.{Block, Graph}
+ 
+@@ -58,14 +58,16 @@ private[scalanative] object AllocationFastPath {
+   /** release-fast and release-full builds with Immix or Commix on 64-bit targets, unless the GC checks its allocations
+    *  (release-size keeps the call: the fast path adds about 100 bytes to each allocation). Programs that suspend
+    *  continuations with multithreading keep the call: a resumed frame can run on another thread than the one it read
+-   *  the thread-local from.
++   *  the thread-local from. Not on Cosmopolitan libc, whose thread-local accesses only C objects get rewritten.
+    */
+   def isUsed(config: NativeConfig, analysis: ReachabilityAnalysis.Result): Boolean = {
+     def threadLocalIsSafe =
+       !config.multithreadingSupport ||
+         !analysis.usesContinuations && Discover.features.threadLocalAddress(config).isAvailable
++    def targetsCosmopolitan = config.targetTriple.exists(TargetTriple.parse(_).os == TargetTriple.OS.Cosmo)
+     (config.gc == GC.Immix || config.gc == GC.Commix) &&
+       !config.is32BitPlatform &&
++      !targetsCosmopolitan &&
+       (config.mode == Mode.ReleaseFast || config.mode == Mode.ReleaseFull) &&
+       !assertsAllocations(config.compileOptions ++ config.cOptions) &&
+       threadLocalIsSafe
+@@ -151,14 +153,14 @@ private[scalanative] object AllocationFastPath {
        bytes: nir.Val,
        slowPath: nir.Op,
        unwind: nir.Next
@@ -20,7 +47,7 @@ index f9127cd0d..35d8bd81b 100644
          else CurrentMutatorThread
        val allocator = buf.load(nir.Type.Ptr, field(mutatorThread, AllocatorOffset), none)
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/ClassReference.scala b/tools/src/main/scala/scala/scalanative/codegen/ClassReference.scala
-index 3b635f34d..7503ccff0 100644
+index 3b635f3..7503ccf 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/ClassReference.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/ClassReference.scala
 @@ -53,8 +53,29 @@ private[scalanative] object ClassReference {
@@ -90,7 +117,7 @@ index 3b635f34d..7503ccff0 100644
          throw new build.BuildException(
            s"Instances of ${cls.name.id} cannot be allocated statically: " +
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/CommonMemoryLayouts.scala b/tools/src/main/scala/scala/scalanative/codegen/CommonMemoryLayouts.scala
-index 7445fa97f..b0acce8f4 100644
+index 7445fa9..b0acce8 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/CommonMemoryLayouts.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/CommonMemoryLayouts.scala
 @@ -118,6 +118,8 @@ private[codegen] class CommonMemoryLayouts(implicit meta: Metadata) {
@@ -128,7 +155,7 @@ index 7445fa97f..b0acce8f4 100644
  
    object Array
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/FieldLayout.scala b/tools/src/main/scala/scala/scalanative/codegen/FieldLayout.scala
-index 7dcd1547b..5cd39ebdd 100644
+index 7dcd154..5cd39eb 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/FieldLayout.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/FieldLayout.scala
 @@ -26,7 +26,9 @@ private[codegen] class FieldLayout(cls: Class)(implicit meta: Metadata) {
@@ -213,7 +240,7 @@ index 7dcd1547b..5cd39ebdd 100644
 +      })
  }
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/Generate.scala b/tools/src/main/scala/scala/scalanative/codegen/Generate.scala
-index 321331fe5..40834fd01 100644
+index 321331f..40834fd 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/Generate.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/Generate.scala
 @@ -15,14 +15,14 @@ private[codegen] object Generate {
@@ -320,7 +347,7 @@ index 321331fe5..40834fd01 100644
          case defn @ nir.Defn.Define(_, name: nir.Global.Member, _, _, _) if name.sig.isClinit =>
            nir.Inst.Let(
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/GenerateReflectiveProxies.scala b/tools/src/main/scala/scala/scalanative/codegen/GenerateReflectiveProxies.scala
-index 0d9a0901b..0c1a85157 100644
+index 0d9a090..0c1a851 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/GenerateReflectiveProxies.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/GenerateReflectiveProxies.scala
 @@ -144,8 +144,8 @@ private[codegen] object GenerateReflectiveProxies {
@@ -335,7 +362,7 @@ index 0d9a0901b..0c1a85157 100644
  
      // filters methods with same name and args but different return type for each given type
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/GlobalSections.scala b/tools/src/main/scala/scala/scalanative/codegen/GlobalSections.scala
-index dac518a41..0198399d9 100644
+index dac518a..0198399 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/GlobalSections.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/GlobalSections.scala
 @@ -102,6 +102,13 @@ private[codegen] final class GlobalSections {
@@ -353,7 +380,7 @@ index dac518a41..0198399d9 100644
    def forConstant(value: nir.Val): Option[GlobalSections.Constant] =
      constants.get(value)
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
-index 26311c519..5e9ee85d2 100644
+index 26311c5..5e9ee85 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/Lower.scala
 @@ -16,30 +16,80 @@ private[scalanative] object Lower {
@@ -2274,7 +2301,7 @@ index 26311c519..5e9ee85d2 100644
      buf ++= UnboxTo.values
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/LowerCache.scala b/tools/src/main/scala/scala/scalanative/codegen/LowerCache.scala
 new file mode 100644
-index 000000000..ba41b353c
+index 0000000..ba41b35
 --- /dev/null
 +++ b/tools/src/main/scala/scala/scalanative/codegen/LowerCache.scala
 @@ -0,0 +1,472 @@
@@ -2752,7 +2779,7 @@ index 000000000..ba41b353c
 +}
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/LowerKnowledge.scala b/tools/src/main/scala/scala/scalanative/codegen/LowerKnowledge.scala
 new file mode 100644
-index 000000000..80de96240
+index 0000000..80de962
 --- /dev/null
 +++ b/tools/src/main/scala/scala/scalanative/codegen/LowerKnowledge.scala
 @@ -0,0 +1,245 @@
@@ -3002,7 +3029,7 @@ index 000000000..80de96240
 +  }
 +}
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala b/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala
-index db987cd8c..c3b97057d 100644
+index db987cd..c3b9705 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/Metadata.scala
 @@ -7,6 +7,18 @@ import scalanative.linker.{Class, ReachabilityAnalysis, ScopeInfo, Trait}
@@ -3145,7 +3172,7 @@ index db987cd8c..c3b97057d 100644
     *  in the bytecode of scalac, without the ones inherited through another
     *  parent. Classes of the JDK are not compiled by scalac and keep them.
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/SourceCodeCache.scala b/tools/src/main/scala/scala/scalanative/codegen/SourceCodeCache.scala
-index e157b2bd1..4e3761ab8 100644
+index e157b2b..4e3761a 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/SourceCodeCache.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/SourceCodeCache.scala
 @@ -116,6 +116,16 @@ private[codegen] class SourceCodeCache(config: build.Config) {
@@ -3183,7 +3210,7 @@ index e157b2bd1..4e3761ab8 100644
            .orElse {
              if (loggedMissingSourcesForCp.add(pos.nirSource.directory))
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/StableHash.scala b/tools/src/main/scala/scala/scalanative/codegen/StableHash.scala
-index 6ad0b9659..593d142d2 100644
+index 6ad0b96..593d142 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/StableHash.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/StableHash.scala
 @@ -34,7 +34,7 @@ private[codegen] object StableHash {
@@ -3270,7 +3297,7 @@ index 6ad0b9659..593d142d2 100644
    def traitKey(trt: linker.Trait): Int = fnv1a32(trt.name.mangle)
  
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
-index 0ee0d9d93..9cb1253b0 100644
+index 0ee0d9d..9cb1253 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
 @@ -368,7 +368,8 @@ private[codegen] abstract class AbstractCodeGen(
@@ -3412,7 +3439,7 @@ index 0ee0d9d93..9cb1253b0 100644
      value match {
        case nir.MemoryOrder.Unordered => ir.AtomicOrdering.Unordered
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/CodeGen.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/CodeGen.scala
-index ca632c315..d95260587 100644
+index ca632c3..d952605 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/llvm/CodeGen.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/CodeGen.scala
 @@ -38,6 +38,10 @@ object CodeGen {
@@ -3438,7 +3465,7 @@ index ca632c315..d95260587 100644
  
    private[scalanative] def lower(
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/MetadataCodeGen.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/MetadataCodeGen.scala
-index b61e6ba14..251bf752c 100644
+index b61e6ba..251bf75 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/llvm/MetadataCodeGen.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/MetadataCodeGen.scala
 @@ -479,7 +479,9 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
@@ -3482,7 +3509,7 @@ index b61e6ba14..251bf752c 100644
                  baseType = compositeType(
                    ir.DW.TAG_array_type,
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/ir/Attributes.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/ir/Attributes.scala
-index 2da6a3e7d..8de294392 100644
+index 2da6a3e..8de2943 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/llvm/ir/Attributes.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/ir/Attributes.scala
 @@ -78,6 +78,8 @@ private[scalanative] object AttributeKind {

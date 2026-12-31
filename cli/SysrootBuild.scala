@@ -200,8 +200,10 @@ object SysrootBuild:
 
   /** Scala Native's data sections (classes, strings, ...), which ape.lds leaves as orphan sections after .data:
    *  then the x86_64 image's PE header (the one Windows loads) says more file data than there is and `apelink`
-   *  rejects it. Inside .data, as ape.lds puts Cosmopolitan's own (before .dataepilogue). */
-  private val ScalaNativeSections = List("sn_classlist", "sn_global_objects", "sn_strings", "sn_classinfo")
+   *  rejects it. Inside .data, as ape.lds puts Cosmopolitan's own (before .dataepilogue). Every ELF section of
+   *  nativelib's staticSections.c. */
+  private val ScalaNativeSections =
+    List("sn_classlist", "sn_global_objects", "sn_strings", "sn_classinfo", "sn_stringlist", "sn_arrayclasses")
 
   private def buildCosmo(work: Path, out: Path): Unit =
     val ver = pin("COSMOCC_VERSION")
