@@ -8,7 +8,7 @@ involved.
 
 ## The patch series
 
-The patches are split by area, with disjoint file sets, so they are independent of each other:
+The patches up to `unit-tests` are split by area, with disjoint file sets, so they are independent of each other; `shared-libraries` goes on top of them:
 
 | patch | contents |
 | --- | --- |
@@ -23,6 +23,7 @@ The patches are split by area, with disjoint file sets, so they are independent 
 | `docs` | `gc-safepoint-trampoline.md` |
 | `lldb-formatter` | `ScalaNativeLLDBFormatter.py` for `scalino debug` |
 | `unit-tests` | tests of the patched behaviour that run in Scala Native's own suite |
+| `shared-libraries` | `--native-target dynamic`: library constructor, exports, host-safe signal handling |
 
 ## Bumping `SCALA_NATIVE_REF`
 
