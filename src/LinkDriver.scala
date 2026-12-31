@@ -109,7 +109,8 @@ object LinkDriver:
       |  workDir      directory for the build output and caches; `{main}` in it is
       |               replaced by the main class (required with several of them)
       |  mainClass    entry point, also the output binary's name; several, separated
-      |               by commas, link one binary each in this one process
+      |               by commas, link one binary each in this one process. With
+      |               --target dynamic|static: the library's name (libNAME.so...)
       |  clang        path to clang
       |  clang++      path to clang++
       |  log level    quiet, info (default) or verbose
@@ -235,11 +236,16 @@ object LinkDriver:
     val lto = try opts.lto.map(LTO.apply).getOrElse(LTO.default) catch case e: IllegalArgumentException => die(e.getMessage)
     val target = try opts.target.map(parseBuildTarget).getOrElse(BuildTarget.default) catch case e: IllegalArgumentException => die(e.getMessage)
     val sanitizer = try opts.sanitize.map(parseSanitizer) catch case e: IllegalArgumentException => die(e.getMessage)
+    // A library has no main class: Scala Native then generates ScalaNativeInit, and its entry points are
+    // the @exported functions. The name given in the main class's place names the library.
+    val isLibrary = target != BuildTarget.application
+    if isLibrary && mainClasses.size > 1 then die(s"a library is linked one at a time, got ${mainClasses.mkString(", ")}")
+    if isLibrary && opts.targetTriples.exists(t => t == "cosmo" || t.endsWith("-unknown-cosmo")) then
+      die("Cosmopolitan libc builds programs, not libraries: drop --target or the cosmo target")
+    def withMain(c: Config, m: String): Config = c.withModuleName(m).withMainClass(if isLibrary then None else Some(m))
 
-    val config = Config.empty
+    val config = withMain(Config.empty, mainClass)
       .withBaseDir(workDir)
-      .withModuleName(mainClass)
-      .withMainClass(Some(mainClass))
       .withClassPath(cp)
       .withLogger(logger)
       .withCompilerConfig(
@@ -385,8 +391,14 @@ object LinkDriver:
       val rt = compilerRtFlags(sysrootAbs, targetDir, clangOf(t))
       // 32-bit: 64-bit atomics LLVM can't inline become __atomic_* calls, which only libatomic has
       val is32 = Set("i386", "i486", "i586", "i686").contains(t.takeWhile(_ != '-')) || t.startsWith("arm") && !t.startsWith("arm64")
+      // A musl library is loaded by a musl program, whose libc it uses: the sysroot has no libc.so to name, and
+      // linking libc.a in would give the process two C libraries.
+      val musl =
+        if !isMusl(t) then Nil
+        else if target == BuildTarget.libraryDynamic then List("-nolibc")
+        else List("-static")
       List(s"--sysroot=$sysrootAbs") ++ rt ++ (if rt.nonEmpty then List("--unwindlib=none") else Nil) ++
-        (if isMusl(t) then List("-static") else Nil) ++ (if is32 then List("-latomic") else Nil) ++
+        musl ++ (if is32 then List("-latomic") else Nil) ++
         // Raspbian's libatomic.a is not position independent: an ARMv6 binary can't be a PIE
         (if t.startsWith("armv6") then List("-no-pie") else Nil)
 
@@ -622,7 +634,9 @@ object LinkDriver:
       if t == Universal2 then
         // each architecture with its own sysroot and addons, as when it is the target
         val cs = Universal2Parts.map(forTriple(forMain, dir.resolve(t), _))
-        (cs, Some(Fat(cs, dir.resolve(t).resolve(forMain.mainClass.getOrElse(forMain.moduleName)))))
+        // a library: named like each half (libNAME.dylib)
+        val name = if isLibrary then cs.head.artifactName else forMain.mainClass.getOrElse(forMain.moduleName)
+        (cs, Some(Fat(cs, dir.resolve(t).resolve(name))))
       else if !isCosmo(t) then (List(forTriple(forMain, dir, t)), None)
       else
         val arches = if t == "cosmo" then List("x86_64", "aarch64") else List(t.takeWhile(_ != '-'))
@@ -636,7 +650,7 @@ object LinkDriver:
         val dir = workDirFor(m)
         val forMain =
           if m == mainClass then config
-          else config.withBaseDir(dir).withModuleName(m).withMainClass(Some(m)).withClassPath(cpFor(dir))
+          else withMain(config, m).withBaseDir(dir).withClassPath(cpFor(dir))
         if opts.targetTriples.isEmpty then List((List(forMain), None)) else opts.targetTriples.distinct.map(forTarget(forMain, dir, _))
       }
       (perTarget.flatMap(_._1), perTarget.flatMap(_._2))

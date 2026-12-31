@@ -1549,6 +1549,105 @@ With [cross-compilation](#cross-compilation) one machine can build every target
 into the same output directory. Building each OS and architecture on its own CI
 runner works too. Either way, run `--format brew` last.
 
+## Shared libraries
+
+`--native-target dynamic`, or `//> using nativeTarget library-dynamic`, makes
+`scalino package` link a shared library instead of a program: a `.so`,
+`.dylib` or `.dll` that a C program, or a plugin host such as a DAW, loads and
+calls. Its entry points are the functions marked `@exported`. It has no main
+class.
+
+```scala
+//> using platform native
+//> using nativeTarget library-dynamic
+import scala.scalanative.unsafe.*
+
+object Gain:
+  @exported("gain_apply")
+  def apply(samples: Ptr[CFloat], n: CInt, gain: CFloat): Unit =
+    for i <- 0 until n do samples(i) = samples(i) * gain
+
+  @exported("gain_version")
+  def version(): CString = c"gain 1.0"
+```
+
+```c
+#include <stdio.h>
+
+void gain_apply(float *samples, int n, float gain);
+const char *gain_version(void);
+
+int main(void) {
+    float buf[4] = {0.1f, 0.2f, 0.3f, 0.4f};
+    gain_apply(buf, 4, 2.0f);
+    printf("%s: %.1f %.1f %.1f %.1f\n", gain_version(), buf[0], buf[1], buf[2], buf[3]);
+    return 0;
+}
+```
+
+```console
+$ scalino package gain
+Compiling project (Scala 3.10.1, Scala Native 0.5.14-SNAPSHOT)
+Compiled project (Scala 3.10.1, Scala Native 0.5.14-SNAPSHOT)
+Wrote /Users/me/gain-demo/libgain.dylib
+$ nm -gU libgain.dylib
+00000000000fba0c T _ScalaNativeInit
+000000000021dee8 T _gain_apply
+000000000021dfd4 T _gain_version
+$ cc host.c -L. -lgain -Wl,-rpath,@executable_path -o host && ./host
+gain 1.0: 0.2 0.4 0.6 0.8
+```
+
+The file is named after `-o` if you give one (`-o libgain.so`, `-o gain.dll`),
+else after `//> using packageName`, else after the project directory:
+`libNAME.so` on Linux and the BSDs, `libNAME.dylib` on Apple platforms,
+`NAME.dll` on Windows. It works with `--native-target-triple` like a program
+does: several triples write `libgain-<triple>.so` and so on, and
+`universal2-apple-darwin` writes one dylib with both Mac halves.
+`--native-target static` writes `libNAME.a` (`NAME.lib` on Windows) for
+linking into a C program instead.
+
+What the library exports is the `@exported` functions and `ScalaNativeInit`,
+nothing else. The Scala Native runtime, libunwind, libc++ and compiler-rt are
+inside but hidden: on Linux a version script ends in `local: *;` and the
+library is linked with `-Bsymbolic`, so its calls never resolve to a symbol of
+the host or of another library with the same name. Two Scala Native libraries
+can be loaded into one process, each with its own runtime and heap. Mac
+libraries are ad-hoc signed, both halves of a universal one too.
+
+The runtime starts when the library is loaded (a constructor runs
+`ScalaNativeInit`) on Linux, macOS and the BSDs. On Windows it starts on the
+first call to an `@exported` function, because `DllMain` runs under the
+loader lock, where waiting for another thread deadlocks. Setting
+`SCALANATIVE_NO_DYLIB_CTOR` in the environment turns the constructor off, and
+the runtime then starts on the first call everywhere. A host that wants to
+choose when can call `int ScalaNativeInit(void)` (0 means started), once and
+before anything else, where no constructor ran: on Windows or with the
+variable set.
+
+Any thread may call the exported functions, also threads the library has never
+seen: the first call from a thread attaches it to the runtime, and it is
+detached when it exits. While a thread is inside Scala code, a collection waits
+for it to reach a safepoint. In a library the compiler polls for safepoints
+instead of using memory-protection traps, even in the release modes, so the
+library installs no `SIGSEGV`/`SIGBUS` handler. A crash in the host's own code
+goes to the host's handler, or kills the process as it would without the
+library.
+
+Once its runtime has started, a library cannot be unloaded: `dlclose` and
+`FreeLibrary` leave it in place until the process exits. Its GC threads,
+thread exit callbacks and exception handlers point into its code, so unmapping
+it would crash the process later. If you know the library never started a
+thread and want it unloadable anyway, compile with
+`//> using nativeCompile -DSCALANATIVE_NO_DYLIB_PIN`. On macOS that changes
+nothing: dyld never unloads a library with thread-local variables, and the
+runtime has some.
+
+Link options work as for a program, e.g. `//> using nativeLinking -lsndfile`
+for a C library the plugin uses. `scalino run` refuses a library
+target; `scalino test` and `bench` build a test program from the same
+sources.
+
 ## Publishing libraries
 
 `scalino publish-local` publishes the library in the current directory to

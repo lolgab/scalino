@@ -158,7 +158,7 @@ object Fuzz:
     val ob = o.copy(
       cliNativeMode = o.cliNativeMode.orElse(directives.nativeMode).orElse(Some("release-fast")),
       cliSanitize = o.cliSanitize.orElse(directives.nativeSanitize).orElse(Some("address")))
-    val base = resolveNativeOpts(directives, ob)
+    val base = asProgram(resolveNativeOpts(directives, ob))
     if base.targetTriples.nonEmpty then
       fail(s"fuzz: builds for this machine, not for ${base.targetTriples.mkString(", ")}: libFuzzer comes with the host's clang")
     val (clang, _) = hostClangs(base)

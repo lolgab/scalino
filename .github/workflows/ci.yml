@@ -441,6 +441,14 @@ jobs:
         shell: bash
         run: ./tests/native/run.sh dist/scalino
 
+      - name: Smoke test -- shared libraries in a host process
+        if: matrix.test == 'native'
+        # Two Scala Native libraries loaded by a C host, called from its threads while they collect, unloaded;
+        # the host's own crash stays its own. On Linux also a musl build, loaded in Alpine (Docker).
+        # On a Mac also universal2, both halves signed. See tests/shared-library/run.sh.
+        shell: bash
+        run: MUSL="$([[ "$RUNNER_OS" == Linux ]] && echo 1 || echo 0)" ./tests/shared-library/run.sh dist/scalino shared-library-out
+
       - name: Smoke test -- libraries built with Scala Native 0.5.12
         if: matrix.test == 'native'
         # snunit 0.13.0 from Maven Central references posixlib externs by their 0.5.12 link names.
@@ -1294,6 +1302,14 @@ jobs:
         # both Mac halves linked on Windows (lld) and joined; they run in the universal2 jobs' Macs
         shell: bash
         run: RUN=0 ./tests/universal2/run.sh "$(command -v scalino)" universal2-out
+
+      - name: Smoke test -- shared libraries in a host process
+        if: ${{ !cancelled() }}
+        # The DLLs are loaded by a C host built with llvm-mingw, called from its threads, freed (they pin
+        # themselves) and loaded again. Their runtime starts on the first call, not in DllMain.
+        # See tests/shared-library/run.sh.
+        shell: bash
+        run: ./tests/shared-library/run.sh "$(command -v scalino)" shared-library-out
 
       - name: Smoke test -- coverage
         if: ${{ !cancelled() }}
