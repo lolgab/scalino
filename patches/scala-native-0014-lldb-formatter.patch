@@ -1,5 +1,5 @@
 diff --git a/ScalaNativeLLDBFormatter.py b/ScalaNativeLLDBFormatter.py
-index 6d2266633..4581581d4 100644
+index 6d22666..8d748da 100644
 --- a/ScalaNativeLLDBFormatter.py
 +++ b/ScalaNativeLLDBFormatter.py
 @@ -471,6 +471,54 @@ CLASS_RTTI_SYMBOL = '_SM15java.lang.ClassG4type'
@@ -225,7 +225,20 @@ index 6d2266633..4581581d4 100644
              return None
          rtti = self.read_rtti(addr)
          if not rtti:
-@@ -941,6 +1089,8 @@ class Runtime(object):
+@@ -913,9 +1061,10 @@ class Runtime(object):
+         offset = self.read_int(addr + layout.offset, 4) if layout.offset is not None else 0
+         # Compact strings: Latin1 stores one byte per char
+         coder = self.read_int(addr + layout.coder, 1) if layout.coder is not None else STRING_CODER_UTF16
++        # scalino: the elements of a byte array start later than those of a char array
+         if coder == STRING_CODER_LATIN1:
+-            return self.read_latin1(value + self.array_layout.size + (offset or 0), count, limit)
+-        return self.read_chars(value + self.array_layout.size + (offset or 0) * 2, count, limit)
++            return self.read_latin1(value + self.array_data_offset('byte') + (offset or 0), count, limit)
++        return self.read_chars(value + self.array_data_offset('char') + (offset or 0) * 2, count, limit)
+ 
+     def read_latin1(self, addr, count, limit=MAX_STRING_LENGTH):
+         '''`count` Latin1 characters, cut after `limit` of them; None when unreadable.'''
+@@ -941,6 +1090,8 @@ class Runtime(object):
              return 'null'
          obj = self.object(addr)
          if obj is None:
@@ -234,7 +247,7 @@ index 6d2266633..4581581d4 100644
              return '0x%x' % addr
          if depth > MAX_SUMMARY_DEPTH and not obj.info.handler.compact:
              return obj.info.simple_name
-@@ -1017,14 +1167,14 @@ class ObjectHandler(object):
+@@ -1017,14 +1168,14 @@ class ObjectHandler(object):
          positional = info.is_product
          builder = SummaryBuilder(info.simple_name + '(', limit=MAX_SUMMARY_FIELDS)
          for field in info.fields:
@@ -251,7 +264,7 @@ index 6d2266633..4581581d4 100644
  
      def has_children(self, obj):
          return len(obj.info.fields) > 0
-@@ -1070,10 +1220,11 @@ class StringBuilderHandler(LeafHandler):
+@@ -1070,10 +1221,11 @@ class StringBuilderHandler(LeafHandler):
  
  class BoxHandler(LeafHandler):
      '''java.lang.Integer and the other boxed primitives.'''
@@ -265,7 +278,7 @@ index 6d2266633..4581581d4 100644
  
  
  class UnsignedHandler(LeafHandler):
-@@ -1150,12 +1301,12 @@ class TupleHandler(ObjectHandler):
+@@ -1150,12 +1302,12 @@ class TupleHandler(ObjectHandler):
      def summary(self, obj, depth):
          builder = SummaryBuilder('(', limit=22)
          for _, field in self._fields(obj):
@@ -280,7 +293,7 @@ index 6d2266633..4581581d4 100644
  
  
  class CollectionHandler(ObjectHandler):
-@@ -1698,7 +1849,7 @@ def object_summary(valobj, internal_dict, options=None):
+@@ -1698,7 +1850,7 @@ def object_summary(valobj, internal_dict, options=None):
          if not addr:
              sbtype = valobj.GetNonSyntheticValue().GetType()
              return 'null' if sbtype.IsPointerType() else ''
@@ -289,7 +302,7 @@ index 6d2266633..4581581d4 100644
              return ''
          return rt.summary(addr)
      except Exception as e:
-@@ -1766,7 +1917,13 @@ class ScalaObjectProvider(object):
+@@ -1766,7 +1918,13 @@ class ScalaObjectProvider(object):
          if not 0 <= index < len(slots):
              return None
          slot = slots[index]
@@ -304,7 +317,7 @@ index 6d2266633..4581581d4 100644
          if slot.format is not None:
              child.SetFormat(slot.format)
          return child
-@@ -2099,6 +2256,89 @@ def loaded_through(mnemonic, operands):
+@@ -2099,6 +2257,89 @@ def loaded_through(mnemonic, operands):
      return None
  
  
@@ -394,7 +407,7 @@ index 6d2266633..4581581d4 100644
  # How many stops were only safepoint polls, which the program was resumed from
  safepoint_stops_resumed = 0
  
-@@ -2112,7 +2352,9 @@ class SafepointStopHook(object):
+@@ -2112,7 +2353,9 @@ class SafepointStopHook(object):
      '''
  
      def __init__(self, target, extra_args, internal_dict):
@@ -405,7 +418,7 @@ index 6d2266633..4581581d4 100644
  
      def handle_stop(self, exe_ctx, stream):
          try:
-@@ -2126,11 +2368,25 @@ class SafepointStopHook(object):
+@@ -2126,11 +2369,25 @@ class SafepointStopHook(object):
              trap = safepoint_trap_address(process)
              if trap is None:
                  return True
