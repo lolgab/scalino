@@ -2,6 +2,43 @@
 
 What changed in each scalino release. The section for a version is the body of its GitHub release.
 
+## v0.0.42 (2026-12-31)
+
+### New commands
+
+- `scalino bench` runs benchmarks on Scala Native and Scala.js. A group is an object extending `scalino.bench.Benchmarks` in a `*.bench.scala` file or under `bench/`. It builds in release-fast, warms up, calibrates the iteration count and reports the median time per call, the spread and, on Native, the bytes allocated per call. `--save <name>` and `--compare <name>` keep and check baselines; a change counts when it is over 2% and Mann-Whitney significant, and `--fail-on-regression` exits 1 for CI. On Scala.js each benchmark runs in its own node process.
+- `scalino debug` builds with debug info and starts LLDB with Scala Native's LLDB script loaded: `--break File.scala:N`, `--break Calc.add`, `--test`. `scalino debug --dap` is a debug adapter in front of lldb-dap, used by the VS Code extension (Run | Debug over mains and test classes) and Zed (gutter buttons). `package --native-debug-info` writes a `.dSYM` next to the binary on macOS.
+- `run --profile` and `test --profile` sample the program at 100 Hz (`--profile-rate` to raise it), print the top functions when it exits, and write a flamegraph to `profile/`. `--profile=alloc` samples allocations instead. With `--native-debug-info` the frames get file and line. Any binary run with `SCALANATIVE_PROFILE=<file>` writes a profile that `scalino profile <file>` renders.
+- `--sanitize address|thread|undefined` (or `//> using nativeSanitize`) for `run`, `test` and `package` on Scala Native. Reports show Scala names (`Main$.fill(Ptr, Int)`) and, with debug info on by default, file and line. AddressSanitizer catches out-of-bounds and use-after-free on malloc, stackalloc and C memory; ThreadSanitizer reports races on plain fields and array elements and exits with 66.
+- `scalino fuzz` runs coverage-guided fuzzing with libFuzzer. A target is an object extending `scalino.fuzz.FuzzTarget` in a `*.fuzz.scala` file or under `fuzz/`. An exception escaping the target is a crash, written to `fuzz/artifacts/<target>/`; `scalino fuzz <target> <file>` replays it and `--minimize` shrinks it. AddressSanitizer is on by default.
+- `scalino lint` compiles main and test sources with `-Wall -deprecation -feature` and exits 1 on any warning: unused imports, privates, locals and parameters, value discard, deprecations and more. `--fix` removes unused imports, `--max-warnings <n>` and `--warn-only` relax it, and only changed files are compiled again. `scalino migrate` moves Scala 2 code, or code written for an older Scala 3, to the current version with the compiler's migration rewrites.
+
+### Dependencies
+
+- Every dependency command is now under `scalino deps`: `deps add`, `remove`, `outdated`, `update` and `lock`. The old names fail with a "did you mean" hint.
+- `deps tree` prints the resolved tree with evictions (`2.12.0 -> 2.13.0`); `deps why <dep>` shows which of the project's dependencies pull a library in. `--duplicates` lists libraries the build gets twice and exits 1 if there are any.
+- `deps audit` checks the dependencies against osv.dev, sending only their group:artifact:version. Scala Native and Scala.js artifacts are matched to the JVM names advisories use. It exits 1 on a finding at or above `--severity`, and 2 when it could not check. `//> using audit.ignore "GHSA-...: reason"` accepts one.
+- `deps sbom` and `package --sbom` write a CycloneDX 1.5 bill of materials.
+- `scalino test` on Scala Native resolves the main and test dependencies together. They were resolved separately, so a test binary could get two versions of one library (scala-java-time 2.6.0 and 2.7.0 with http4s-ember-server and munit-cats-effect).
+
+### Shared libraries
+
+`package --native-target dynamic` (or `//> using nativeTarget library-dynamic`) builds a shared library that a host process can load, call from its own threads and unload, as a DAW does with an audio plugin. It needs no main class, exports only the `@exported` functions and `ScalaNativeInit`, and keeps the Scala Native runtime, libunwind and libc++ private, so two Scala Native libraries can live in one process. On Linux the `.so` used to come out empty, and x86_64 dylibs were not signed.
+
+### Faster incremental compiles
+
+- A body-only edit recompiles one file. The files that use it are compiled again only when its API changed, in a second round, as zinc does. On an 80-file project an edit to a method body takes 0.4s instead of 5.5s.
+- Recompiling many files is no slower than a clean build. Removing the old outputs listed each package directory once per class name: 4.4s of a 9.7s compile on that project.
+
+### Windows cross builds
+
+Cross-building for Windows from a Mac with Xcode 16 failed on nativelib's `eh.cpp`: the Windows sysroot's libc++ needs clang 21 or newer. When the clang on PATH is too old, scalino now uses the clang from llvm-mingw, which it already downloads for `ld.lld`.
+
+### Fixes
+
+- A program could abort with "Waiting for 1 thread(s) to reach safepoint" after a laptop slept during a collection: the safepoint timeout counted the time asleep. On macOS and Windows it now uses a clock that stops during sleep.
+- `fuzz --minimize` exited 1 when the crash was already the smallest input that crashes.
+
 ## v0.0.41 (2026-12-19)
 
 ### Scala Native's main branch
