@@ -1,8 +1,8 @@
 diff --git a/tools/src/main/scala/scala/scalanative/checker/Check.scala b/tools/src/main/scala/scala/scalanative/checker/Check.scala
-index 466b8582c..17f12da9f 100644
+index 370648976..d5be7e4c5 100644
 --- a/tools/src/main/scala/scala/scalanative/checker/Check.scala
 +++ b/tools/src/main/scala/scala/scalanative/checker/Check.scala
-@@ -376,8 +376,9 @@ private[scalanative] final class Check(implicit
+@@ -453,8 +453,9 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
    }
  
    def checkZone(zone: nir.Val): Unit = zone match {
@@ -15,10 +15,10 @@ index 466b8582c..17f12da9f 100644
        v.ty match {
          case nir.Type.Ptr | _: nir.Type.RefKind => ()
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/Combine.scala b/tools/src/main/scala/scala/scalanative/interflow/Combine.scala
-index 3007d8b51..be24348f6 100644
+index ce0ba1b27..79096c0f0 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/Combine.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/Combine.scala
-@@ -464,6 +464,49 @@ private[interflow] trait Combine { self: Interflow =>
+@@ -476,6 +476,49 @@ private[interflow] trait Combine { self: Interflow =>
        }
  
      (comp, l, r) match {
@@ -70,10 +70,10 @@ index 3007d8b51..be24348f6 100644
          val (ty, lvalue, rvalue) = alwaysCachedBoxes(l, r).get
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/EscapeAnalysis.scala b/tools/src/main/scala/scala/scalanative/interflow/EscapeAnalysis.scala
 new file mode 100644
-index 000000000..eea2524cf
+index 000000000..1a47179d1
 --- /dev/null
 +++ b/tools/src/main/scala/scala/scalanative/interflow/EscapeAnalysis.scala
-@@ -0,0 +1,1505 @@
+@@ -0,0 +1,1524 @@
 +package scala.scalanative
 +package interflow
 +
@@ -712,7 +712,7 @@ index 000000000..eea2524cf
 +        // remember megamorphic scopes as unknown right away
 +        scopeTargets.getOrElseUpdate(
 +          (scope.name, sig), {
-+            val ts = analysis.targetsOf(scope, sig)
++            val ts = analysis.targets(scope, sig)
 +            if (ts.size > MaxTargets) None else Some(ts.toSeq)
 +          }
 +        )
@@ -1125,10 +1125,29 @@ index 000000000..eea2524cf
 +      op match {
 +        case nir.Op.Call(ty, ptr, args) =>
 +          call(id, ty, ptr, args)
-+        case nir.Op.Load(ty, ptr, _) =>
++        case nir.Op.Load(ty, ptr, _, _) =>
 +          load(res(ty), ptr)
-+        case nir.Op.Store(ty, ptr, v, _) =>
++        case nir.Op.Store(ty, ptr, v, _, _) =>
 +          if (isTrackedTy(v.ty)) store(ptr, v)
++        // The atomics as the plain memory operations they are, see atomicCall
++        case nir.Op.AtomicLoad(ty, ptr, _) =>
++          load(res(ty), ptr)
++        case nir.Op.AtomicStore(ty, ptr, v, _) =>
++          if (isTrackedTy(v.ty)) store(ptr, v)
++        case nir.Op.AtomicUpdate(_, ty, ptr, v, _) =>
++          if (isTrackedTy(v.ty)) store(ptr, v)
++          load(res(ty), ptr)
++        case nir.Op.CmpXchg(_, ptr, _, desired, _, _, _) =>
++          // The result holds the previous value
++          if (isTrackedTy(desired.ty)) store(ptr, desired)
++          load(res(op.resty), ptr)
++        case _: nir.Op.AtomicFence =>
++          ()
++        case nir.Op.Lambda(_, _, captures) =>
++          // Allocated by Lower, on the stack only by its own analysis: what
++          // a lambda captures escapes with it, wherever it goes
++          captures.foreach(globalize(_, "lambda-capture"))
++          flagH(res(op.resty), "lambda")
 +        case nir.Op.Elem(_, ptr, idxs) =>
 +          unifyVals(res(nir.Type.Ptr), nd(ptr))
 +        case nir.Op.Extract(aggr, _) =>
@@ -1579,26 +1598,13 @@ index 000000000..eea2524cf
 +    }
 +  }
 +}
-diff --git a/tools/src/main/scala/scala/scalanative/interflow/Eval.scala b/tools/src/main/scala/scala/scalanative/interflow/Eval.scala
-index 80377eccd..2d1d57f05 100644
---- a/tools/src/main/scala/scala/scalanative/interflow/Eval.scala
-+++ b/tools/src/main/scala/scala/scalanative/interflow/Eval.scala
-@@ -381,7 +381,7 @@ private[interflow] trait Eval { self: Interflow =>
-           case ClassRef(cls) if !sig.isVirtual =>
-             cls.resolve(sig).toSeq
-           case ScopeRef(scope) =>
--            scope.targets(sig)
-+            analysis.targetsOf(scope, sig)
-           case _ =>
-             bailOut
-         }
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/Inline.scala b/tools/src/main/scala/scala/scalanative/interflow/Inline.scala
-index 99174230f..0c8aae642 100644
+index 7cdb3fb5a..835210aeb 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/Inline.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/Inline.scala
-@@ -34,6 +34,23 @@ private[interflow] trait Inline { self: Interflow =>
-         def hintInline = defn.attrs.inlineHint == nir.Attr.InlineHint
-         def isRecursive = inliningBacktrace.contains(name)
+@@ -50,6 +50,23 @@ private[interflow] trait Inline { self: Interflow =>
+         // loops over ranges, is not a recursion
+         def isRecursive = inliningBacktrace.contains(name, lambdaClasses(args))
          def isDenylisted = this.isDenylisted(name)
 +        // Profile guided (SCALANATIVE_PGO_PROFILE): a call is hot when both
 +        // caller and callee are hot in the profile (unknown counts never
@@ -1618,12 +1624,12 @@ index 99174230f..0c8aae642 100644
 +        def hotCalleeLimit =
 +          math.min(maxCalleeSize, smallFunctionSize * Inline.HotSizeFactor)
          def calleeTooBig = defn.insts.size > maxCalleeSize
-         def callerTooBig = mergeProcessor.currentSize() > maxCallerSize
-         def inlineDepthLimitExceeded = inliningBacktrace.size > maxInlineDepth
-@@ -47,15 +64,36 @@ private[interflow] trait Inline { self: Interflow =>
-             !isSmall && !state.inTryRegion
-           case _ => false
-         }
+         def callerTooBig =
+           mergeProcessor.currentSize() > maxCallerSize && !mayExceedCallerSize
+@@ -76,17 +93,38 @@ private[interflow] trait Inline { self: Interflow =>
+         // A throw of an exception that the callee does not allocate, such
+         // as a preallocated signal, becomes a jump to the handler of the call
+         def throwsToHandler = state.inTryRegion && throwsPreallocated(defn)
 -        val shall = mode match {
 +        // Allocation-oriented inlining: callees that take a not yet
 +        // materialized (virtual) object, or that return a fresh object, are
@@ -1651,18 +1657,20 @@ index 99174230f..0c8aae642 100644
 -            alwaysInline || isCtor
 +            alwaysInline || isCtor || allocInline
            case build.Mode.ReleaseFast =>
--            alwaysInline || hintInline || isSmall || isCtor
-+            alwaysInline || hintInline || isSmall || isCtor || allocInline
+             alwaysInline || hintInline || isSmall || isCtor ||
+-              hasVirtualLambdaArgs || throwsToHandler
++              hasVirtualLambdaArgs || throwsToHandler || allocInline
            case build.Mode.ReleaseSize =>
 -            alwaysInline || isSmall || isCtor
 +            alwaysInline || isSmall || isCtor || allocInline
            case build.Mode.ReleaseFull =>
--            alwaysInline || hintInline || isSmall || isCtor || hasVirtualArgs
-+            alwaysInline || hintInline || isSmall || isCtor || hasVirtualArgs || allocInline
+             alwaysInline || hintInline || isSmall || isCtor ||
+-              hasVirtualArgs || throwsToHandler
++              hasVirtualArgs || throwsToHandler || allocInline
          }
          lazy val shallNot = {
            def hardLimits =
-@@ -100,6 +138,22 @@ private[interflow] trait Inline { self: Interflow =>
+@@ -131,6 +169,22 @@ private[interflow] trait Inline { self: Interflow =>
            }
          }
  
@@ -1685,7 +1693,7 @@ index 99174230f..0c8aae642 100644
          shall && !shallNot
        }
    }
-@@ -292,3 +346,46 @@ private[interflow] trait Inline { self: Interflow =>
+@@ -419,3 +473,46 @@ private[interflow] trait Inline { self: Interflow =>
        adapt(res, retty)
      }
  }
@@ -1733,7 +1741,7 @@ index 99174230f..0c8aae642 100644
 +    sys.env.get("SCALANATIVE_INLINE_ALLOC").flatMap(s => scala.util.Try(s.toInt).toOption).filter(_ > 1).getOrElse(64) // not toIntOption: sbt compiles this on Scala 2.12
 +}
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala b/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala
-index 600b0db00..fa9d27149 100644
+index 9f716f840..3307ccd4a 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/Interflow.scala
 @@ -2,9 +2,11 @@ package scala.scalanative
@@ -1757,7 +1765,7 @@ index 600b0db00..fa9d27149 100644
  ) extends Visit
      with Opt
      with NoOpt
-@@ -24,18 +26,213 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
+@@ -24,19 +26,213 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
      with Log {
    implicit val platform: PlatformInfo = PlatformInfo(config)
  
@@ -1788,7 +1796,8 @@ index 600b0db00..fa9d27149 100644
 -  private val done = mutable.Map.empty[nir.Global.Member, nir.Defn.Define]
 -  private val started = mutable.Set.empty[nir.Global.Member]
 -  private val denylist = mutable.Set.empty[nir.Global.Member]
--  private val reached = mutable.HashSet.empty[nir.Global.Member]
+-  private val reached =
+-    java.util.concurrent.ConcurrentHashMap.newKeySet[nir.Global.Member]()
 -  private val modulePurity = mutable.Map.empty[nir.Global.Top, Boolean]
 +  // ---------------------------------------------------------------------
 +  // Incremental reprocessing (patches/scala-native-0049): who asked for
@@ -1977,7 +1986,7 @@ index 600b0db00..fa9d27149 100644
  
    import Interflow.SymbolsStack
  
-@@ -57,84 +254,65 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
+@@ -58,23 +254,25 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
    private val blockFreshTl =
      ThreadLocal.withInitial(() => List.empty[nir.Fresh])
  
@@ -2010,13 +2019,14 @@ index 600b0db00..fa9d27149 100644
 +    if (polled eq null) nir.Global.None else polled
 +  }
    def pushTodo(name: nir.Global.Member): Unit =
--    todo.synchronized {
--      if (!reached.contains(name)) {
--        todo.enqueue(name)
--        reached += name
--      }
--    }
+-    if (reached.add(name)) todo.synchronized { todo.enqueue(name) }
 +    if (reached.add(name)) todo.add(name)
+ 
+   private val visitedTargets = java.util.concurrent.ConcurrentHashMap
+     .newKeySet[(linker.ScopeInfo, nir.Sig, Boolean)]()
+@@ -91,61 +289,45 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
+     visitedTargets.add((scope, sig, asEntries))
+ 
    def allTodo(): Seq[nir.Global.Member] =
 -    todo.synchronized {
 -      todo.toSeq
@@ -2104,7 +2114,7 @@ index 600b0db00..fa9d27149 100644
  
    def contextDepth(): Int =
      contextTl.get.size
-@@ -165,13 +343,23 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
+@@ -176,13 +358,23 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
    // Keeps the order of the input: relinking takes the order of each class's
    // fields, and so the object layout, from the order of these definitions.
    def result(): Seq[nir.Defn] = {
@@ -2134,8 +2144,8 @@ index 600b0db00..fa9d27149 100644
    }
  
    protected def mode: build.Mode = config.compilerConfig.mode
-@@ -207,14 +395,31 @@ object Interflow {
-     }
+@@ -215,14 +407,31 @@ object Interflow {
+       state.exists { case (s, l) => s == symbol && l == lambdas }
    }
  
 +  /** Persisted across calls so scalino's `--long-running` LinkDriver
@@ -2172,42 +2182,38 @@ index 600b0db00..fa9d27149 100644
  
    private[scalanative] object LLVMIntrinsics {
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/MergeProcessor.scala b/tools/src/main/scala/scala/scalanative/interflow/MergeProcessor.scala
-index 164a0a124..aea2a8dfe 100644
+index 6a6a91194..798913845 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/MergeProcessor.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/MergeProcessor.scala
-@@ -42,21 +42,17 @@ private[interflow] final class MergeProcessor(
-     Ordering.by((l: nir.Local) => offsets(l))
-   )
+@@ -98,18 +98,17 @@ private[interflow] final class MergeProcessor(
+     }
+   }
  
--  object currentSize extends Function0[Int] { // context-cached function
--    var lastBlocksHash: Int = _
--    var lastSize: Int = _
--    def apply(): Int = {
--      val hash = blocks.##
--      if (blocks.## == lastBlocksHash) lastSize
--      else {
--        val size = blocks.values.iterator.map { b =>
--          if (b.end == null) 0 else b.end.emit.size
--        }.sum
--        lastSize = size
--        lastBlocksHash = blocks.##
--        size
--      }
+-  // Instructions emitted so far, recounted only when a block is added
+-  private var sizedBlocks = 0
+-  private var lastSize = 0
 +  // Instructions emitted so far by the visited blocks. Summed on every call
 +  // (scalino): it was cached on `blocks.##`, which only changes when a block
 +  // is added, while a revisit replaces `b.end` (and its emit buffer) in
 +  // place, so the cached size went stale and inlining saw a caller smaller
 +  // than it was. The sum is O(blocks), as was the hash.
-+  def currentSize(): Int = {
+   def currentSize(): Int = {
+-    if (blocks.size != sizedBlocks) {
+-      sizedBlocks = blocks.size
+-      lastSize = 0
+-      blocks.foreachValue { block =>
+-        if (block.end != null) lastSize += block.end.emit.size
+-      }
 +    var size = 0
-+    blocks.valuesIterator.foreach { b =>
++    blocks.foreachValue { b =>
 +      if (b.end != null) size += b.end.emit.size
      }
+-    lastSize
 +    size
    }
  
    def findMergeBlock(id: nir.Local): MergeBlock = {
-@@ -158,6 +154,162 @@ private[interflow] final class MergeProcessor(
+@@ -213,6 +212,162 @@ private[interflow] final class MergeProcessor(
          val newEscapes = mutable.Set.empty[Addr]
          val mergedBoxes = mutable.Map.empty[Seq[nir.Val], nir.Val]
          val mergeVirtualNames = mutable.LongMap.empty[nir.LocalName]
@@ -2370,7 +2376,7 @@ index 164a0a124..aea2a8dfe 100644
  
          def isSingleValue(values: Seq[nir.Val]): Boolean =
            if (values.nonEmpty) {
-@@ -308,9 +460,9 @@ private[interflow] final class MergeProcessor(
+@@ -363,9 +518,9 @@ private[interflow] final class MergeProcessor(
          ): nir.Val =
            if (isSingleValue(values)) values.head
            else
@@ -2383,7 +2389,7 @@ index 164a0a124..aea2a8dfe 100644
  
          def mergeMaterialized(
              values: Seq[nir.Val],
-@@ -536,6 +688,9 @@ private[interflow] final class MergeProcessor(
+@@ -619,6 +774,9 @@ private[interflow] final class MergeProcessor(
              newEscapes.clear()
              mergedBoxes.clear()
              mergeVirtualNames.clear()
@@ -2393,19 +2399,6 @@ index 164a0a124..aea2a8dfe 100644
            }
            try computeMerge()
            catch { case MergeProcessor.Restart => () }
-diff --git a/tools/src/main/scala/scala/scalanative/interflow/NoOpt.scala b/tools/src/main/scala/scala/scalanative/interflow/NoOpt.scala
-index 962267f46..694112703 100644
---- a/tools/src/main/scala/scala/scalanative/interflow/NoOpt.scala
-+++ b/tools/src/main/scala/scala/scalanative/interflow/NoOpt.scala
-@@ -93,7 +93,7 @@ private[interflow] trait NoOpt { self: Interflow =>
-         case refty: nir.Type.RefKind =>
-           val name = refty.className
-           val scope = analysis.infos(name).asInstanceOf[ScopeInfo]
--          scope.targets(sig).foreach(visitEntry)
-+          analysis.targetsOf(scope, sig).foreach(visitEntry)
-         case _ =>
-           ()
-       }
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/PgoProfile.scala b/tools/src/main/scala/scala/scalanative/interflow/PgoProfile.scala
 new file mode 100644
 index 000000000..e5e3a0eeb
@@ -2554,10 +2547,10 @@ index 000000000..e5e3a0eeb
 +  }
 +}
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/PolyInline.scala b/tools/src/main/scala/scala/scalanative/interflow/PolyInline.scala
-index 237d06781..04538cde2 100644
+index 5b597e149..10cae90a6 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/PolyInline.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/PolyInline.scala
-@@ -28,7 +28,7 @@ private[interflow] trait PolyInline { self: Interflow =>
+@@ -29,7 +29,7 @@ private[interflow] trait PolyInline { self: Interflow =>
                val implsCount = impls.size
  
                val shallPolyInline =
@@ -2566,23 +2559,8 @@ index 237d06781..04538cde2 100644
                    classesCount <= 8 && implsCount == 2
                  } else {
                    classesCount <= 16 && implsCount >= 2 && implsCount <= 4
-@@ -70,13 +70,7 @@ private[interflow] trait PolyInline { self: Interflow =>
-       case ClassRef(cls) if !sig.isVirtual =>
-         cls.resolve(sig).map(g => (cls, g)).toIndexedSeq
-       case ScopeRef(scope) =>
--        val targets = mutable.UnrolledBuffer.empty[(Class, nir.Global.Member)]
--        scope.implementors.foreach { cls =>
--          if (cls.allocated) {
--            cls.resolve(sig).foreach { g => targets += ((cls, g)) }
--          }
--        }
--        targets.toIndexedSeq
-+        analysis.polyTargetsOf(scope, sig)
-       case _ =>
-         IndexedSeq.empty
-     }
 diff --git a/tools/src/main/scala/scala/scalanative/interflow/Visit.scala b/tools/src/main/scala/scala/scalanative/interflow/Visit.scala
-index ef2da621c..e5f4be557 100644
+index a6454dbdb..1e3cf2ba6 100644
 --- a/tools/src/main/scala/scala/scalanative/interflow/Visit.scala
 +++ b/tools/src/main/scala/scala/scalanative/interflow/Visit.scala
 @@ -24,10 +24,15 @@ private[interflow] trait Visit { self: Interflow =>

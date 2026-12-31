@@ -95,7 +95,7 @@ index 9e1f61a..f9d94ca 100644
 +#endif // !SCALANATIVE_NO_DYLIB_CTOR
 +#endif // SCALANATIVE_DYLIB
 diff --git a/nativelib/src/main/resources/scala-native/exceptions.h b/nativelib/src/main/resources/scala-native/exceptions.h
-index 0f1ef09..ae5b4b1 100644
+index 99acd89..ed571cc 100644
 --- a/nativelib/src/main/resources/scala-native/exceptions.h
 +++ b/nativelib/src/main/resources/scala-native/exceptions.h
 @@ -20,8 +20,9 @@ extern "C" {
@@ -192,10 +192,10 @@ index fca6d03..7863951 100644
      atomic_store_explicit(&runtimeState, RuntimeReady, memory_order_release);
      return 0;
 diff --git a/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c b/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
-index bd9253a..5545279 100644
+index 9555944..cebae22 100644
 --- a/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
 +++ b/nativelib/src/main/resources/scala-native/gc/immix_commix/Synchronizer.c
-@@ -227,12 +227,36 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
+@@ -203,12 +203,36 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
          return;
      }
  
@@ -238,10 +238,10 @@ index bd9253a..5545279 100644
  #endif
  
 diff --git a/tools/src/main/scala/scala/scalanative/build/Config.scala b/tools/src/main/scala/scala/scalanative/build/Config.scala
-index f495ba7..115ae19 100644
+index 613b36d..55f9701 100644
 --- a/tools/src/main/scala/scala/scalanative/build/Config.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/Config.scala
-@@ -280,8 +280,13 @@ sealed trait Config {
+@@ -284,8 +284,13 @@ sealed trait Config {
              .values
              .trapBasedYieldPoints
              .getOrElse(
@@ -257,10 +257,10 @@ index f495ba7..115ae19 100644
                    .contains(Sanitizer.AddressSanitizer))
              )
 diff --git a/tools/src/main/scala/scala/scalanative/build/LLVM.scala b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
-index 28e06e1..1165e2f 100644
+index 95eeded..4f165da 100644
 --- a/tools/src/main/scala/scala/scalanative/build/LLVM.scala
 +++ b/tools/src/main/scala/scala/scalanative/build/LLVM.scala
-@@ -472,6 +472,8 @@ private[scalanative] object LLVM {
+@@ -483,6 +483,8 @@ private[scalanative] object LLVM {
          else Nil
        else Nil
  
@@ -269,7 +269,7 @@ index 28e06e1..1165e2f 100644
      val output = Seq("-o", config.buildPath.abs)
  
      // it's a fix for passing too many file paths to the clang compiler,
-@@ -493,6 +495,7 @@ private[scalanative] object LLVM {
+@@ -504,6 +506,7 @@ private[scalanative] object LLVM {
          debugFlags.foreach(add)
          platformFlags.foreach(add)
          linkNameFlags.foreach(add)
@@ -277,7 +277,7 @@ index 28e06e1..1165e2f 100644
          output.foreach(add)
          sanitizer.foreach(add)
          target.foreach(add)
-@@ -507,6 +510,9 @@ private[scalanative] object LLVM {
+@@ -518,6 +521,9 @@ private[scalanative] object LLVM {
          if (useLdd) add("-Wl,--start-lib")
          objectsPaths.foreach(p => add(p.abs))
          if (useLdd) add("-Wl,--end-lib")
@@ -287,7 +287,7 @@ index 28e06e1..1165e2f 100644
  
          linkopts.foreach(add)
  
-@@ -522,6 +528,81 @@ private[scalanative] object LLVM {
+@@ -533,6 +539,81 @@ private[scalanative] object LLVM {
      Cmd(command, config.workDir.toFile())
    }
  
@@ -369,7 +369,7 @@ index 28e06e1..1165e2f 100644
    private def prepareArchiveCommand(
        objectPaths: Seq[Path]
    )(implicit config: Config) = {
-@@ -812,7 +893,8 @@ private[scalanative] object LLVM {
+@@ -821,7 +902,8 @@ private[scalanative] object LLVM {
          optionalPICflag ++ Seq("--emit-static-lib")
        case BuildTarget.LibraryDynamic =>
          val libFlag = if (config.targetsApple) "-dynamiclib" else "-shared"
@@ -380,10 +380,10 @@ index 28e06e1..1165e2f 100644
    }
  
 diff --git a/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala b/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
-index a897617..2195596 100644
+index 9cb1253..ab9c5f0 100644
 --- a/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
 +++ b/tools/src/main/scala/scala/scalanative/codegen/llvm/AbstractCodeGen.scala
-@@ -948,10 +948,12 @@ private[codegen] abstract class AbstractCodeGen(
+@@ -1068,10 +1068,12 @@ private[codegen] abstract class AbstractCodeGen(
      val mn = mangled(name)
      val id = globalId(name.asInstanceOf[nir.Global.Member], mn)
      val dllStorage =

@@ -1,5 +1,5 @@
 diff --git a/tools/src/main/scala/scala/scalanative/linker/ClassLoader.scala b/tools/src/main/scala/scala/scalanative/linker/ClassLoader.scala
-index 1ffdfa98e..ca3bcde4d 100644
+index 18dbc3bfb..09d740cb5 100644
 --- a/tools/src/main/scala/scala/scalanative/linker/ClassLoader.scala
 +++ b/tools/src/main/scala/scala/scalanative/linker/ClassLoader.scala
 @@ -15,18 +15,28 @@ sealed abstract class ClassLoader {
@@ -33,7 +33,7 @@ index 1ffdfa98e..ca3bcde4d 100644
      new FromMemory(defns)
  
    final class FromDisk(classpath: Seq[ClassPath]) extends ClassLoader {
-@@ -42,9 +52,54 @@ object ClassLoader {
+@@ -46,9 +56,54 @@ object ClassLoader {
          case path if path.contains(global) =>
            path.load(global)
        }.flatten
@@ -90,10 +90,10 @@ index 1ffdfa98e..ca3bcde4d 100644
      private val scopes = {
        val out =
 diff --git a/tools/src/main/scala/scala/scalanative/linker/ClassPath.scala b/tools/src/main/scala/scala/scalanative/linker/ClassPath.scala
-index 98b63367c..da3b40b44 100644
+index 9b30f7a7b..7a731cdae 100644
 --- a/tools/src/main/scala/scala/scalanative/linker/ClassPath.scala
 +++ b/tools/src/main/scala/scala/scalanative/linker/ClassPath.scala
-@@ -20,6 +20,12 @@ sealed trait ClassPath {
+@@ -21,6 +21,12 @@ sealed trait ClassPath {
    /** Load given global and info about its dependencies. */
    private[scalanative] def load(name: nir.Global.Top): Option[Seq[nir.Defn]]
  
@@ -106,7 +106,7 @@ index 98b63367c..da3b40b44 100644
    private[scalanative] def classesWithEntryPoints: Iterable[nir.Global.Top]
  
    private[scalanative] def definedServicesProviders
-@@ -28,70 +34,232 @@ sealed trait ClassPath {
+@@ -29,16 +35,60 @@ sealed trait ClassPath {
  
  object ClassPath {
  
@@ -170,26 +170,36 @@ index 98b63367c..da3b40b44 100644
  
    private final class Impl(directory: VirtualDirectory, log: Logger)
        extends ClassPath {
-     val nirFiles = mutable.Map.empty[nir.Global.Top, Path]
-     val serviceProviders = mutable.Map.empty[nir.Global.Top, Path]
+@@ -47,60 +97,178 @@ object ClassPath {
+     val serviceProviders =
+       mutable.Map.empty[nir.Global.Top, mutable.ArrayBuffer[Path]]
  
 -    directory.files
 -      .foreach {
 -        case path if path.toString.endsWith(".nir") =>
 -          val name = nir.Global.Top(io.packageNameFromPath(path))
 -          nirFiles.update(name, path)
+-
+-        // First variant for jars, seconds for local directories.
+-        // Files in subdirectories count too (documented): a JVM reads only
+-        // META-INF/services/<name>, so providers in for example
+-        // META-INF/services/scala-native/ are seen by Scala Native alone.
+-        case path
+-            if (path.startsWith("/META-INF/services/") ||
+-              path.startsWith("META-INF/services/")) =>
+-          val serviceName = nir.Global.Top(path.getFileName().toString())
+-          serviceProviders.getOrElseUpdate(
+-            serviceName,
+-            mutable.ArrayBuffer.empty[Path]
+-          ) += path
+-
+-        case _ => ()
 +    // (mtime as of last successful parse, parsed result) -- reused across
 +    // `refresh()` calls as long as the backing file's mtime hasn't moved, so
 +    // a recompiled subset of the classpath only reparses that subset.
 +    private val cache =
 +      mutable.Map.empty[nir.Global.Top, (java.nio.file.attribute.FileTime, Option[Seq[nir.Defn]])]
- 
--        // First variant for jars, seconds for local directories
--        case path
--            if (path.startsWith("/META-INF/services/") ||
--              path.startsWith("META-INF/services/")) =>
--          val serviceName = nir.Global.Top(path.getFileName().toString())
--          serviceProviders.update(serviceName, path)
++
 +    // A jar cannot change under a running process short of being rebuilt, so a
 +    // (mtime, size) stamp is enough to skip, on a relink, everything that scales
 +    // with the jar rather than with the edit: walking its zip directory,
@@ -206,8 +216,7 @@ index 98b63367c..da3b40b44 100644
 +    private var providersCache: Map[nir.Global.Top, Seq[nir.Global.Top]] = null
 +    private val entryPointByFile =
 +      mutable.Map.empty[Path, (java.nio.file.attribute.FileTime, Boolean)]
- 
--        case _ => ()
++
 +    /** Re-scans `directory.files` and drops any cached entry whose backing
 +     *  file is gone (deleted/renamed since the last scan) so a stale parsed
 +     *  `Defn` can never linger and be linked in by mistake. Idempotent and
@@ -246,12 +255,18 @@ index 98b63367c..da3b40b44 100644
 +            val name = nir.Global.Top(io.packageNameFromPath(path))
 +            nirFiles.update(name, path)
 +
-+          // First variant for jars, seconds for local directories
++          // First variant for jars, seconds for local directories.
++          // Files in subdirectories count too (documented): a JVM reads only
++          // META-INF/services/<name>, so providers in for example
++          // META-INF/services/scala-native/ are seen by Scala Native alone.
 +          case path
 +              if (path.startsWith("/META-INF/services/") ||
 +                path.startsWith("META-INF/services/")) =>
 +            val serviceName = nir.Global.Top(path.getFileName().toString())
-+            serviceProviders.update(serviceName, path)
++            serviceProviders.getOrElseUpdate(
++              serviceName,
++              mutable.ArrayBuffer.empty[Path]
++            ) += path
 +
 +          case _ => ()
 +        }
@@ -309,7 +324,8 @@ index 98b63367c..da3b40b44 100644
          }
 -      )
 +      }
-+
+ 
+-    lazy val classesWithEntryPoints: Iterable[nir.Global.Top] = {
 +    // Not `lazy val`: `Impl` now outlives a single build (see `registry`
 +    // above), and `refresh()` mutates `nirFiles`/`serviceProviders` in place
 +    // on every incremental relink, so a value memoized from the first build
@@ -320,8 +336,7 @@ index 98b63367c..da3b40b44 100644
 +        if (entryPointsCache == null) entryPointsCache = scanEntryPoints()
 +        entryPointsCache
 +      } else scanEntryPoints()
- 
--    lazy val classesWithEntryPoints: Iterable[nir.Global.Top] = {
++
 +    private def scanEntryPoints(): Iterable[nir.Global.Top] = {
 +      val perFile = jarStamp == null
        nirFiles.filter {
@@ -372,9 +387,9 @@ index 98b63367c..da3b40b44 100644
 +    private def readServicesProviders()
          : Map[nir.Global.Top, Seq[nir.Global.Top]] = {
        serviceProviders.map {
-         case (name, path) =>
+         case (name, paths) =>
 diff --git a/tools/src/main/scala/scala/scalanative/linker/Infos.scala b/tools/src/main/scala/scala/scalanative/linker/Infos.scala
-index fe6eb396a..18997644b 100644
+index ce575ecf3..149fc5d2f 100644
 --- a/tools/src/main/scala/scala/scalanative/linker/Infos.scala
 +++ b/tools/src/main/scala/scala/scalanative/linker/Infos.scala
 @@ -15,7 +15,28 @@ sealed abstract class ScopeInfo extends Info {
@@ -428,7 +443,7 @@ index fe6eb396a..18997644b 100644
      out
    }
  
-@@ -164,22 +185,60 @@ final class Class(
+@@ -184,23 +205,61 @@ final class Class(
  
      isModule && (isAllowlisted || attrs.isExtern || (hasEmptyOrNoCtor && hasNoFields))
    }
@@ -445,7 +460,8 @@ index fe6eb396a..18997644b 100644
 +      parent.exists(_.name == nir.Rt.Object.name) &&
 +      Class.isLambdaClassName(name.id)
    def resolve(sig: nir.Sig): Option[nir.Global.Member] = {
-     responds.get(sig).orElse(defaultResponds.get(sig))
+     val own = responds.get(sig)
+     if (own.isDefined) own else defaultResponds.get(sig)
    }
 +  // `resolve` without the Option(s): `targets` calls it for every allocated
 +  // subclass/implementor, so a megamorphic call site paid a Some per class.
@@ -496,7 +512,7 @@ index fe6eb396a..18997644b 100644
    def is(info: ScopeInfo): Boolean = {
      (info eq this) || {
        info match {
-@@ -193,6 +252,18 @@ final class Class(
+@@ -214,6 +273,18 @@ final class Class(
  }
  
  object Class {
@@ -515,7 +531,7 @@ index fe6eb396a..18997644b 100644
    implicit val classOrdering: Ordering[Class] = new Ordering[Class] {
      override def compare(x: Class, y: Class): Int =
        nir.Global.globalOrdering.compare(x.name, y.name)
-@@ -232,30 +303,99 @@ final class Field(
+@@ -253,27 +324,42 @@ final class Field(
  }
  
  sealed trait ReachabilityAnalysis {
@@ -567,63 +583,6 @@ index fe6eb396a..18997644b 100644
        val resolvedVals: mutable.Map[String, nir.Val],
        val foundServiceProviders: FoundServiceProviders
    ) extends ReachabilityAnalysis {
-+    // `ScopeInfo.targets` walks every subclass/implementor and builds a new
-+    // set; Interflow, the escape analysis and Lower ask it for every virtual
-+    // call they see. Infos no longer change once a Result exists (the
-+    // long-running linker mutates them only in its next Reach, which builds a
-+    // new Result), so the sets are computed once per (scope, sig) and shared.
-+    // Callers must not mutate them.
-+    private val targetsCache = new java.util.concurrent.ConcurrentHashMap[
-+      ReachabilityAnalysis.TargetsKey,
-+      mutable.Set[nir.Global.Member]
-+    ]()
-+    def targetsOf(
-+        scope: ScopeInfo,
-+        sig: nir.Sig
-+    ): mutable.Set[nir.Global.Member] = {
-+      val key = new ReachabilityAnalysis.TargetsKey(scope, sig)
-+      val cached = targetsCache.get(key)
-+      if (cached != null) cached
-+      else {
-+        val computed = scope.targets(sig)
-+        val prev = targetsCache.putIfAbsent(key, computed)
-+        if (prev != null) prev else computed
-+      }
-+    }
-+
-+    // PolyInline's view of the same question: every allocated implementor
-+    // with the method it resolves to, in implementor order. Asked for every
-+    // method op Interflow evaluates in release modes.
-+    private val polyTargetsCache = new java.util.concurrent.ConcurrentHashMap[
-+      ReachabilityAnalysis.TargetsKey,
-+      IndexedSeq[(Class, nir.Global.Member)]
-+    ]()
-+    def polyTargetsOf(
-+        scope: ScopeInfo,
-+        sig: nir.Sig
-+    ): IndexedSeq[(Class, nir.Global.Member)] = {
-+      val key = new ReachabilityAnalysis.TargetsKey(scope, sig)
-+      val cached = polyTargetsCache.get(key)
-+      if (cached != null) cached
-+      else {
-+        val b = IndexedSeq.newBuilder[(Class, nir.Global.Member)]
-+        val it = scope.implementors.iterator
-+        while (it.hasNext) {
-+          val cls = it.next()
-+          if (cls.allocated) {
-+            val impl = cls.resolveOrNull(sig)
-+            if (impl != null) b += ((cls, impl))
-+          }
-+        }
-+        val computed = b.result()
-+        val prev = polyTargetsCache.putIfAbsent(key, computed)
-+        if (prev != null) prev else computed
-+      }
-+    }
-+
-     lazy val ObjectClass = infos(nir.Rt.Object.name).asInstanceOf[Class]
-     lazy val StringClass = infos(nir.Rt.StringName).asInstanceOf[Class]
-     lazy val StringValueField =
 diff --git a/tools/src/main/scala/scala/scalanative/linker/Link.scala b/tools/src/main/scala/scala/scalanative/linker/Link.scala
 index e10d3a6cc..29ede2b5d 100644
 --- a/tools/src/main/scala/scala/scalanative/linker/Link.scala
@@ -699,7 +658,7 @@ index e10d3a6cc..29ede2b5d 100644
      Reach(config, entries, ClassLoader.fromMemory(defns))
  
 diff --git a/tools/src/main/scala/scala/scalanative/linker/LinktimeValueResolver.scala b/tools/src/main/scala/scala/scalanative/linker/LinktimeValueResolver.scala
-index 116e50a40..5d5f47d5c 100644
+index 611d9fd76..0e67980c6 100644
 --- a/tools/src/main/scala/scala/scalanative/linker/LinktimeValueResolver.scala
 +++ b/tools/src/main/scala/scala/scalanative/linker/LinktimeValueResolver.scala
 @@ -26,6 +26,8 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
@@ -712,7 +671,7 @@ index 116e50a40..5d5f47d5c 100644
          conf.gc == GC.Immix ||
          conf.gc == GC.Commix ||
 diff --git a/tools/src/main/scala/scala/scalanative/linker/Reach.scala b/tools/src/main/scala/scala/scalanative/linker/Reach.scala
-index f6d4778e9..770fbf72e 100644
+index ba9a86fa5..702dc5ecd 100644
 --- a/tools/src/main/scala/scala/scalanative/linker/Reach.scala
 +++ b/tools/src/main/scala/scala/scalanative/linker/Reach.scala
 @@ -8,14 +8,23 @@ import scala.collection.mutable
@@ -741,7 +700,7 @@ index f6d4778e9..770fbf72e 100644
    val unreachable = mutable.Map.empty[nir.Global, UnreachableSymbol]
    val unsupported = mutable.Map.empty[nir.Global, UnsupportedFeature]
    val enqueued = mutable.Set.empty[nir.Global]
-@@ -76,6 +85,7 @@ private[linker] class Reach(
+@@ -85,6 +94,7 @@ private[linker] class Reach(
    def result(): ReachabilityAnalysis = {
      cleanup()
      orderFieldsByDeclaration()
@@ -749,7 +708,7 @@ index f6d4778e9..770fbf72e 100644
  
      // Drop nulls from reachUnavailable. Fields of classes follow their
      // ordered members: relinking takes the field order from this sequence.
-@@ -102,21 +112,23 @@ private[linker] class Reach(
+@@ -111,13 +121,15 @@ private[linker] class Reach(
      if (unreachable.isEmpty && unsupported.isEmpty)
        new ReachabilityAnalysis.Result(
          infos = infos,
@@ -769,18 +728,7 @@ index f6d4778e9..770fbf72e 100644
          resolvedVals = resolvedNirValues,
          foundServiceProviders = foundServiceProviders
        )
-     else
-       new ReachabilityAnalysis.Failure(
--        defns = defns.toSeq,
--        unreachable = unreachable.values.toSeq,
--        unsupportedFeatures = unsupported.values.toSeq,
-+        defns = defns,
-+        unreachable = unreachable.values.toVector,
-+        unsupportedFeatures = unsupported.values.toVector,
-         foundServiceProviders = foundServiceProviders
-       )
-   }
-@@ -147,6 +159,24 @@ private[linker] class Reach(
+@@ -157,6 +169,24 @@ private[linker] class Reach(
        case _ => ()
      }
  
@@ -805,7 +753,7 @@ index f6d4778e9..770fbf72e 100644
    def cleanup(): Unit = {
      // Remove all unreachable methods from the
      // responds and defaultResponds of every class.
-@@ -159,6 +189,7 @@ private[linker] class Reach(
+@@ -169,6 +199,7 @@ private[linker] class Reach(
            case (sig, name) =>
              if (!done.contains(name)) {
                cls.responds -= sig
@@ -813,7 +761,7 @@ index f6d4778e9..770fbf72e 100644
              }
          }
  
-@@ -167,6 +198,7 @@ private[linker] class Reach(
+@@ -177,6 +208,7 @@ private[linker] class Reach(
            case (sig, name) =>
              if (!done.contains(name)) {
                cls.defaultResponds -= sig
@@ -821,7 +769,7 @@ index f6d4778e9..770fbf72e 100644
              }
          }
  
-@@ -191,6 +223,7 @@ private[linker] class Reach(
+@@ -202,6 +234,7 @@ private[linker] class Reach(
            val scope = mutable.Map.empty[nir.Global, nir.Defn]
            defns.foreach { defn => scope(defn.name) = defn }
            loaded(owner) = scope
@@ -829,7 +777,7 @@ index f6d4778e9..770fbf72e 100644
          }
      }
  
-@@ -305,12 +338,103 @@ private[linker] class Reach(
+@@ -389,12 +422,103 @@ private[linker] class Reach(
      done(defn.name) = defn
    }
  
@@ -936,7 +884,7 @@ index f6d4778e9..770fbf72e 100644
  
        case _ => defn
      }
-@@ -324,6 +448,93 @@ private[linker] class Reach(
+@@ -408,6 +532,93 @@ private[linker] class Reach(
      else defn
    }
  
@@ -1030,7 +978,7 @@ index f6d4778e9..770fbf72e 100644
    def reachEntry(
        name: nir.Global
    )(implicit srcPosition: nir.SourcePosition): Unit = {
-@@ -411,7 +622,17 @@ private[linker] class Reach(
+@@ -495,7 +706,17 @@ private[linker] class Reach(
        case info: MemberInfo =>
          info.owner match {
            case owner: ScopeInfo =>
@@ -1049,7 +997,7 @@ index f6d4778e9..770fbf72e 100644
            case _ =>
              ()
          }
-@@ -1268,15 +1489,172 @@ private[linker] class Reach(
+@@ -1497,15 +1718,172 @@ private[linker] class Reach(
      )
  
    lazy val injects: Seq[nir.Defn] = UnsupportedFeatureExtractor.injects

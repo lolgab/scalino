@@ -53,6 +53,8 @@ find "$ROOT/vendor/scala3/interfaces/src" -name "*.scala"
 # scala-native's nscplugin (the NIR backend) + its nir/util sources (dependsOnSource in
 # scala-native's Build.scala, not published artifacts). Fixups: patches/scala-native-0002.
 find "$ROOT/vendor/scala-native/nscplugin/src/main/scala-3" -name "*.scala"
+# Sources shared by the Scala 2 and Scala 3 plugins
+find "$ROOT/vendor/scala-native/nscplugin/src/main/scala" -name "*.scala"
 # The compiler-version-specific sources (CompilerCompat) live in scala-between_<from>_<to> /
 # scala-since_<from> directories next to scala-3: take the ones that cover SCALA_VERSION.
 python3 -I - "$ROOT/vendor/scala-native/nscplugin/src/main" "$SCALA_VERSION" <<'PY'

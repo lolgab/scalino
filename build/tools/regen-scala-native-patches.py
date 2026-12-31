@@ -37,6 +37,8 @@ BUCKETS = [
     ("gc-shared-and-runtime-c", lambda p: p.startswith(
         ("nativelib/src/main/resources/", "windowslib/src/main/resources/"))),
     ("docs", lambda p: p.startswith("docs/")),
+    ("lldb-formatter", lambda p: p == "ScalaNativeLLDBFormatter.py"),
+    ("unit-tests", lambda p: p.startswith("unit-tests/")),
 ]
 
 # Hunks of nscplugin/ that only compile against scalino's self-hosted dotc.
