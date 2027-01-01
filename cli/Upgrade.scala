@@ -99,7 +99,7 @@ object Upgrade:
       println(s"scalino ${BuildInfo.scalinoVersion} is not older than the latest release (${target.stripPrefix("v")})")
       return
     if check then
-      println(s"scalino ${target.stripPrefix("v")} is available (this is ${BuildInfo.scalinoVersion}): run `scalino upgrade${wanted.fold("")(_ => " " + target.stripPrefix("v"))}`")
+      println(Color.ticks(s"scalino ${target.stripPrefix("v")} is available (this is ${BuildInfo.scalinoVersion}): run `scalino upgrade${wanted.fold("")(_ => " " + target.stripPrefix("v"))}`", System.out))
       return
 
     detect() match

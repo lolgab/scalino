@@ -21,7 +21,7 @@
 
 import java.nio.file.{Files, Path, Paths}
 import java.nio.charset.StandardCharsets.UTF_8
-import ScalinoCli.{die, fail, dist}
+import ScalinoCli.{Color, die, fail, dist}
 
 object Sysroot:
 
@@ -113,7 +113,7 @@ object Sysroot:
       find(t) match
         case Some(dir) => Some(s"$t=$dir")
         case None if Supported.contains(t) =>
-          println(s"no sysroot for $t -- building it (`scalino sysroot build $t`)")
+          println(Color.ticks(s"no sysroot for $t -- building it (`scalino sysroot build $t`)", System.out))
           Some(s"$t=${SysrootBuild.build(t, force = false)}")
         case None => fail(s"no sysroot for $t: pass --native-sysroot $t=<dir> (`scalino sysroot build` supports ${Supported.mkString(", ")})")
     }
@@ -197,7 +197,7 @@ object Sysroot:
       if addonSupports(lib, t)
     yield
       val dir = findAddon(lib, t).getOrElse {
-        println(s"no static $lib for $t -- installing it (`scalino sysroot build $t --with $lib`)")
+        println(Color.ticks(s"no static $lib for $t -- installing it (`scalino sysroot build $t --with $lib`)", System.out))
         SysrootBuild.buildAddon(lib, t, force = false)
       }
       s"$t=$dir"
@@ -230,7 +230,7 @@ object Sysroot:
           case None => die(s"sysroot lld: no prebuilt lld for ${host.triple}, install lld with your package manager")
       case List("list") =>
         for t <- Supported.filterNot(t => isCosmo(t) && t != "cosmo" || parts(t) != List(t)) do
-          println(s"$t  ${find(t).map(_.toString).getOrElse("(not installed -- `scalino sysroot build " + t + "`)")}")
+          println(Color.ticks(s"$t  ${find(t).map(_.toString).getOrElse("(not installed -- `scalino sysroot build " + t + "`)")}", System.out))
       case List("path", t) =>
         find(t) match
           case Some(p) => println(p)

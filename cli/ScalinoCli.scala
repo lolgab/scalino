@@ -74,6 +74,8 @@ object ScalinoCli:
     private val BOLD_RED = "[1;31m"
     private val BOLD_GREEN = "[1;32m"
     private val BOLD_YELLOW = "[1;33m"
+    private val CYAN = "\u001b[36m"
+    private val GRAY = "\u001b[90m"
 
     /** `isatty(3)` on the given fd (1 = stdout, 2 = stderr), from posixlib (already on
      *  dist/nativelibs.cp). Any failure means no color rather than a crash. */
@@ -98,20 +100,38 @@ object ScalinoCli:
     private def paint(code: String, s: String, stream: java.io.PrintStream): String =
       if enabled(stream) then s"$code$s$RESET" else s
 
+    private val InlineCode = java.util.regex.Pattern.compile("`([^`\\n]+)`")
+
+    /** Inline `code` in a message (a command to run, a directive): cyan without the backticks
+     *  when colored, like the help; left as-is otherwise. `restore` resumes the surrounding style. */
+    def ticks(s: String, stream: java.io.PrintStream = System.err, restore: String = ""): String =
+      if s.indexOf('`') < 0 || !enabled(stream) then s
+      else
+        val m = InlineCode.matcher(s)
+        val sb = new StringBuilder
+        var last = 0
+        while m.find() do
+          sb.append(s.substring(last, m.start)).append(CYAN).append(m.group(1)).append(RESET).append(restore)
+          last = m.end
+        sb.append(s.substring(last)).toString
+
+    private def message(code: String, s: String, stream: java.io.PrintStream): String =
+      paint(code, ticks(s, stream, code), stream)
+
     /** Fatal errors (`die`, a caught `BuildFailed`) -- cargo's bold red. */
-    def error(s: String, stream: java.io.PrintStream = System.err): String = paint(BOLD_RED, s, stream)
+    def error(s: String, stream: java.io.PrintStream = System.err): String = message(BOLD_RED, s, stream)
     /** Recoverable warnings (unsupported directive, scala-version mismatch). */
-    def warn(s: String, stream: java.io.PrintStream = System.err): String = paint(BOLD_YELLOW, s, stream)
+    def warn(s: String, stream: java.io.PrintStream = System.err): String = message(BOLD_YELLOW, s, stream)
     /** Build/run progress and success ("resolving", "compiling", "wrote <path>", ...): cargo's bold green. */
     def action(s: String, stream: java.io.PrintStream = System.err): String = paint(BOLD_GREEN, s, stream)
     /** scala-cli's dim gray for its own "Compiling project (...)" progress lines. */
-    def gray(s: String, stream: java.io.PrintStream = System.err): String = paint("\u001b[90m", s, stream)
+    def gray(s: String, stream: java.io.PrintStream = System.err): String = message(GRAY, s, stream)
     /** scala-cli's plain (non-bold) red/yellow for its `[error]`/`[warn]` tags. */
     def red(s: String, stream: java.io.PrintStream = System.err): String = paint("\u001b[31m", s, stream)
     def yellow(s: String, stream: java.io.PrintStream = System.err): String = paint("\u001b[33m", s, stream)
     def green(s: String, stream: java.io.PrintStream = System.err): String = paint("\u001b[32m", s, stream)
     def magenta(s: String, stream: java.io.PrintStream = System.err): String = paint("\u001b[35m", s, stream)
-    def cyan(s: String, stream: java.io.PrintStream = System.err): String = paint("\u001b[36m", s, stream)
+    def cyan(s: String, stream: java.io.PrintStream = System.err): String = paint(CYAN, s, stream)
     /** Plain emphasis, no color -- section headers in `--help` output. */
     def bold(s: String, stream: java.io.PrintStream = System.out): String = paint(BOLD, s, stream)
 

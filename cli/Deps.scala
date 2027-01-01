@@ -219,7 +219,7 @@ object Deps:
       println(Color.bold(row(header), System.out))
       rows.foreach(r => println(row(r)))
       println()
-      println("`scalino deps update` moves them to the latest version")
+      println(Color.ticks("`scalino deps update` moves them to the latest version", System.out))
 
   def update(args: Array[String]): Unit =
     args.find(_.startsWith("-")).foreach(o => die(s"update: unknown option $o"))
